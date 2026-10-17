@@ -1,5 +1,3 @@
 #!/bin/sh
-
-echo "Running monitorbot..."
-bun install --no-save # Reduce startup times after first run
-bun /app/index.js
+set -eu
+exec node /app/index.js

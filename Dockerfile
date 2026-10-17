@@ -1,27 +1,18 @@
-FROM oven/bun:debian
-
+FROM node:22-alpine
+RUN apk add --no-cache git openssh-client iputils && mkdir -p /app /data && chown node:node /app /data
 WORKDIR /app
-
-RUN apt-get update \
-    && apt-get upgrade -y \
-    && DEBIAN_FRONTEND="noninteractive" TZ="Europe/Berlin" apt-get install -y tzdata git
-
-COPY ./deploy /app/deploy
-COPY ./monitors /app/monitors
-COPY ./utils /app/utils
-RUN mkdir /app/config
-
-COPY ./index.js /app/index.js
-COPY ./package-lock.json /app/package-lock.json
-COPY ./package.json /app/package.json
-
-COPY ./entrypoint.sh /app/entrypoint.sh
-
-RUN groupadd -g 1099 monitor \
-    && useradd --shell /bin/bash --uid 1099 --gid 1099 -m monitor
-RUN chown -R monitor:monitor /app
-
-RUN chmod 744 /app/entrypoint.sh
-USER monitor
-
+COPY --chown=node:node package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
+COPY --chown=node:node api ./api
+COPY --chown=node:node config ./config
+COPY --chown=node:node deploy ./deploy
+COPY --chown=node:node integrations ./integrations
+COPY --chown=node:node monitors ./monitors
+COPY --chown=node:node utils ./utils
+COPY --chown=node:node index.js control.js client.js ./
+COPY --chmod=755 entrypoint.sh ./
+ENV MONITORBOT_STATE_DIR=/data
+USER node
+VOLUME ["/data"]
+EXPOSE 8081
 ENTRYPOINT ["/app/entrypoint.sh"]

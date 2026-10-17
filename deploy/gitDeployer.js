@@ -1,25 +1,31 @@
-const simpleGit = require('simple-git');
-const path = require('path');
+import fs from 'fs';
+import path from 'path';
+import { simpleGit } from 'simple-git';
 
 class GitDeployer {
 	constructor() {
-		this.git = simpleGit(path.join(__dirname, '..', process.env.LOCAL_CSTATE_PATH));
-		// Assumes LOCAL_CSTATE_PATH is the path to the Hugo site
+		if (!process.env.LOCAL_CSTATE_PATH) {
+			throw new Error('LOCAL_CSTATE_PATH is required for Git deployment.');
+		}
+
+		this.repoPath = path.resolve(process.cwd(), process.env.LOCAL_CSTATE_PATH);
+		this.git = simpleGit(this.repoPath);
 	}
 
 	async deploy(content, filePath) {
 		try {
-			const fullPath = path.join(
-				__dirname,
-				'..',
-				process.env.LOCAL_CSTATE_PATH,
-				filePath
-			);
-			require('fs').writeFileSync(fullPath, content);
+			if (!filePath || path.isAbsolute(filePath)) {
+				throw new Error('Deployment filePath must be relative to LOCAL_CSTATE_PATH.');
+			}
+			const fullPath = path.resolve(this.repoPath, filePath);
+			if (fullPath !== this.repoPath && !fullPath.startsWith(this.repoPath + path.sep)) {
+				throw new Error(`Deployment path escapes LOCAL_CSTATE_PATH: ${filePath}`);
+			}
+			fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+			fs.writeFileSync(fullPath, content);
 			await this.git.add(fullPath);
-			await this.git.commit('Automated incident update');
+			if ((await this.git.diff(['--cached', '--', fullPath])).trim()) await this.git.commit('Automated incident update', [fullPath]);
 			await this.git.push(process.env.GIT_REMOTE, process.env.GIT_BRANCH);
-
 			console.log(`Successfully deployed via Git to ${process.env.GIT_REMOTE}`);
 		} catch (err) {
 			console.error('Git deployment error:', err);
@@ -28,4 +34,4 @@ class GitDeployer {
 	}
 }
 
-module.exports = GitDeployer;
+export default GitDeployer;

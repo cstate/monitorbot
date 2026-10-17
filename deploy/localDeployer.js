@@ -1,21 +1,25 @@
-const fs = require('fs');
-const path = require('path');
+import fs from 'fs';
+import path from 'path';
 
 class LocalDeployer {
 	constructor() {
-		this.basePath = path.join(__dirname, '..', process.env.LOCAL_CSTATE_PATH);
+		if (!process.env.LOCAL_CSTATE_PATH) {
+			throw new Error('LOCAL_CSTATE_PATH is required for local deployment.');
+		}
+
+		this.basePath = path.resolve(process.cwd(), process.env.LOCAL_CSTATE_PATH);
 	}
 
 	async deploy(content, filePath) {
 		try {
-			const fullPath = path.join(this.basePath, filePath);
-			const dirName = path.dirname(fullPath);
-
-			// Ensure the directory exists
-			if (!fs.existsSync(dirName)) {
-				fs.mkdirSync(dirName, { recursive: true });
+			if (!filePath || path.isAbsolute(filePath)) {
+				throw new Error('Deployment filePath must be relative to LOCAL_CSTATE_PATH.');
 			}
-
+			const fullPath = path.resolve(this.basePath, filePath);
+			if (fullPath !== this.basePath && !fullPath.startsWith(this.basePath + path.sep)) {
+				throw new Error(`Deployment path escapes LOCAL_CSTATE_PATH: ${filePath}`);
+			}
+			fs.mkdirSync(path.dirname(fullPath), { recursive: true });
 			fs.writeFileSync(fullPath, content);
 			console.log(`Successfully deployed to ${fullPath} locally`);
 		} catch (err) {
@@ -25,4 +29,4 @@ class LocalDeployer {
 	}
 }
 
-module.exports = LocalDeployer;
+export default LocalDeployer;

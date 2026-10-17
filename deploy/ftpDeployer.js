@@ -1,5 +1,6 @@
-const ftp = require('ftp');
-const fs = require('fs');
+import ftp from 'ftp';
+import { PassThrough } from 'stream';
+import path from 'path';
 
 class FTPDeployer {
 	constructor() {
@@ -8,12 +9,20 @@ class FTPDeployer {
 
 	async deploy(content, remotePath) {
 		try {
+			for (const name of ['FTP_HOST', 'FTP_USER', 'FTP_PASSWORD', 'FTP_REMOTE_PATH']) {
+				if (!process.env[name]) throw new Error(`${name} is required for FTP deployment.`);
+			}
+			const normalizedPath = path.posix.normalize(remotePath).replace(/^\/+/, '');
+			if (!normalizedPath || normalizedPath.startsWith('../')) {
+				throw new Error(`Invalid FTP deployment path: ${remotePath}`);
+			}
 			await this.connect();
-			await this.upload(content, remotePath);
-			console.log(`Successfully deployed to ${remotePath} via FTP`);
+			const targetPath = path.posix.join(process.env.FTP_REMOTE_PATH, normalizedPath);
+			await this.upload(content, targetPath);
+			console.log(`Successfully deployed to ${targetPath} via FTP`);
 		} catch (err) {
 			console.error('FTP deployment error:', err);
-			throw err; // Re-throw the error to be handled by the caller
+			throw err;
 		} finally {
 			this.close();
 		}
@@ -23,7 +32,6 @@ class FTPDeployer {
 		return new Promise((resolve, reject) => {
 			this.client.on('ready', resolve);
 			this.client.on('error', reject);
-
 			this.client.connect({
 				host: process.env.FTP_HOST,
 				user: process.env.FTP_USER,
@@ -34,10 +42,8 @@ class FTPDeployer {
 
 	async upload(content, remotePath) {
 		return new Promise((resolve, reject) => {
-			const stream = require('stream');
-			const contentStream = new stream.PassThrough();
+			const contentStream = new PassThrough();
 			contentStream.end(content);
-
 			this.client.put(contentStream, remotePath, (err) => {
 				if (err) {
 					reject(err);
@@ -53,4 +59,4 @@ class FTPDeployer {
 	}
 }
 
-module.exports = FTPDeployer;
+export default FTPDeployer;

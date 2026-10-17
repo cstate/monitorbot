@@ -23,7 +23,7 @@ The cState MonitorBot is a Node.js-based monitoring tool that checks the status 
 
 ## Requirements
 
-*   **Node.js:** Version 14 or higher (recommended to use the latest LTS version).
+*   **Node.js:** Version 20 or higher.
 *   **npm:** Usually comes bundled with Node.js.
 *   **Hugo/cState:** You should have a Hugo site set up with cState installed to display the incident reports.
 
@@ -48,6 +48,15 @@ npm install
 
 Create a `.env` file in the root of the project and configure the following variables based on your deployment method:
 
+MonitorBot starts in dry-run mode. Keep `TESTMODE=true` until the target path and deployment method are verified:
+
+```
+TESTMODE=true
+DEPLOYMENT_METHOD=local  # local, ftp, or git
+CHECK_INTERVAL=5000      # milliseconds, minimum 1000
+RUNNING_METHOD=cron      # cron or single
+```
+
 **Local Deployment:**
 
 ```
@@ -60,7 +69,7 @@ LOCAL_CSTATE_PATH=../cstate  # Relative path to your Hugo/cState site
 FTP_HOST=your_ftp_host
 FTP_USER=your_ftp_username
 FTP_PASSWORD=your_ftp_password
-FTP_REMOTE_PATH=/path/to/remote/cstate/content/issues
+FTP_REMOTE_PATH=/path/to/remote/cstate
 ```
 
 **Git Deployment:**
@@ -151,7 +160,7 @@ export default {
 
 ### Test Mode (Dry Run)
 
-To run the checks without creating/modifying incident files, make sure `testMode` is set to `true` in `config.js`. Then run:
+To run the checks without creating/modifying incident files, keep `TESTMODE=true` (the default). Then run:
 
 ```bash
 node index.js
@@ -163,8 +172,8 @@ This will output the results of the checks to the console in a color-coded forma
 
 ### Deployment Mode to Host (Create/Update Incidents)
 
-*   Set `testMode` to `false` in `config.js`.
-*   Choose your deployment method (`local`, `ftp`, or `git`) in `config.js`.
+*   Set `TESTMODE=false` only after a dry run succeeds.
+*   Choose your deployment method with `DEPLOYMENT_METHOD=local`, `ftp`, `git`, `github`, or `gitlab` (or the equivalent `config.js` field).
 *   Make sure your `.env` file is configured correctly for your chosen deployment method.
 *   Run:
 
@@ -209,23 +218,16 @@ Per-monitor record options:
 }
 ```
 
-`pin: true` lets cState v7 show the record in the global homepage announcement band. Do not use `kind` in frontmatter; MonitorBot writes `recordKind`, while cState's API can continue exposing `kind` to consumers.
+`pin: true` lets cState v7 show the record and its concise `summary` in the global homepage notice above components. Do not use `kind` in frontmatter; MonitorBot writes `recordKind`, while cState's API can continue exposing `kind` to consumers.
 
 #### Scheduling
 
- When the bot uses the `cron` running method, it uses `cron` to run checks periodically. The default interval is set to 60 seconds in `config.js`. You can adjust the `checkInterval` value or modify the cron expression in `index.js` for more advanced scheduling.
+When the bot uses the `cron` running method, it schedules checks using the millisecond `checkInterval`. The default is 5 seconds. Runs never overlap: if one set of checks is still active, the next scheduled run is skipped.
 
 **Example (run every 5 minutes):**
 
-```javascript
-// In index.js
-const job = new CronJob(
-  '0 */5 * * * *', // Cron expression for every 5 minutes
-  runChecks,
-  null,
-  true,
-  'America/Los_Angeles'
-);
+```dotenv
+CHECK_INTERVAL=300000
 ```
 
 ### Deployment Mode in GitLab Pipelines *(experimental)*
@@ -234,8 +236,8 @@ This deployment mode relies on the cron scheduler of GitLab pipelines. The bot w
 
 > **Note**: when a cache miss occurs (e.g. due to a network error), the *incident state* is reset, which may result in false positives in your monitor. Deploying the `incident_state.json` every once in a while should make it more reliable, but for simple monitoring tasks using the cache should suffice most of the times.
 
-*   Set `testMode` to `false` and `runningMode` to `single` in `config.js`.
-*   Choose your deployment method (`local`, `ftp`, or `git`) in `config.js`.
+*   Set `TESTMODE=false` and `RUNNING_METHOD=single`.
+*   Choose your deployment method with `DEPLOYMENT_METHOD=local`, `ftp`, `git`, `github`, or `gitlab`.
 *   Make sure your `.env` file is configured correctly for your chosen deployment method.
 *   When choosing deployment method `git`, make sure to add the git package in the `.gitlab-ci.yml`, by uncommenting the corresponding line.
 
@@ -302,7 +304,9 @@ Run:
 npm test
 ```
 
-The test script snapshots generated incident, experiment, announcement, and maintenance frontmatter so v6 compatibility and v7 reserved-key behavior stay stable.
+The test script verifies generated incident, experiment, announcement, and maintenance frontmatter against the shared cState v7 fixture. It also executes nested local/Git writes in temporary directories, imports and streams through the ESM FTP deployer, rejects escaped/missing paths, and proves SSL incident creation and resolution are awaited exactly once.
+
+The canonical compatibility fixture lives at `cstate/test/fixtures/v7-index.json`. When the repositories are not checked out as siblings, set `CSTATE_V7_FIXTURE` to its absolute path.
 
 ## Contributing
 
@@ -311,3 +315,99 @@ Contributions are welcome! If you find a bug or want to add a new feature, pleas
 ## License
 
 This project is licensed under the MIT License.
+
+## Optional v7 write API and integrations (#198)
+
+Requires Node.js 20 or later. `npm test` covers the HTTP service, all record types, CLI access, restart/replay behavior, webhook validation, and publisher contracts. With Hugo installed and the canonical fixture configured, it also builds the actual published Markdown with the theme.
+
+The Hugo site remains fully static. MonitorBot is a separate trusted backend: it prepares Markdown and publishes through local files, Git, FTP, or the GitHub/GitLab repository APIs. No token, webhook receiver, or running backend is needed to serve the public status page. Keep backend credentials off the public site and out of frontend JavaScript.
+
+### Start privately
+
+```sh
+npm ci
+export MONITORBOT_API_ENABLED=true
+export MONITORBOT_API_TOKEN="$(openssl rand -hex 32)"
+export RUNNING_METHOD=server
+export TESTMODE=true
+npm start
+```
+
+This starts a dry-run API on `127.0.0.1:8081`. `RUNNING_METHOD=cron` also runs configured monitors on their normal schedule; `single` remains available for CI checks without an HTTP listener. Start with dry-run responses, configure a publisher, then explicitly set `TESTMODE=false` to write. API startup fails without a strong token. For remote access use a private network or an HTTPS reverse proxy; the service does not enable browser CORS or cookie authentication.
+
+Tokens can have separate permissions with `MONITORBOT_API_TOKENS='[{"token":"<random-secret>","scopes":["read"]}]'`; supported scopes are `read`, `write`, and `control`. This JSON replaces the single-token shortcut. Generate distinct tokens for each integration and rotate by changing the configuration and restarting. Request bodies are capped at 128 KiB, header/body timeouts are bounded, and each peer is limited to 120 requests per minute. Forwarded-IP headers are ignored.
+
+### Publish and resolve
+
+```sh
+curl -sS http://127.0.0.1:8081/v1/records \
+  -H "Authorization: Bearer $MONITORBOT_API_TOKEN" -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: api-canary-001' \
+  --data '{"id":"api-canary","recordType":"experiment","title":"API cache rollout","affected":["API"],"state":"active","severity":"notice","pin":true,"body":"Testing with a small traffic slice."}'
+```
+
+Use `POST /v1/incidents` for incidents; `POST /v1/records` supports `incident`, `experiment`, `release-note`, `changelog`, `roadmap`, `eval-report`, `agent-run`, `decision`, and `research-note`. Incident state maps to the legacy `resolved`/`resolvedWhen` fields. Operational records use the v7 `recordType`, `recordKind`, `state`, `severity`, `pin`, `summary`, and `affected` contract and never turn into outages. Configured monitors also accept these output modes; announcements/maintenance retain their legacy informational behavior.
+
+`GET /v1/records`, `GET /v1/records/{id}`, and their `/incidents` equivalents list/read only API-managed records. `PATCH /v1/records/{id}` updates fields. `POST /v1/incidents/{id}/resolve` with `{}` resolves an incident. Updates and resolution require `If-Match: "1"` (the latest revision/ETag) and a new `Idempotency-Key`. Publication dates and record types cannot change. Content is written to `content/<section>/monitorbot-<id>.md`; requests cannot choose paths or overwrite existing manually authored files.
+
+Retry failed writes with the exact same body, route, and idempotency key. Results persist for 24 hours. A failed publication reserves its exact content before contacting the publisher and must be retried with the original request before another write can proceed. If the provider committed but the process stopped before acknowledging it, identical GitHub/GitLab content is detected on retry. A filename collision returns 409 without reserving the queue or changing the existing file. Use one MonitorBot process per state directory. A renewable lease prevents concurrent owners across containers; after an abrupt stop, wait 10 seconds before restarting. Graceful shutdown releases it immediately. The private state directory contains records, replay keys, and an outbound outbox; back it up and retain it across restarts. Do not mount it into the public web root. Dry-run requests return a proposal without publishing or adding it to the record listing.
+
+Failed persistence checkpoints restore the prior in-memory reservation, record revision, replay key, pause state, and outbox. A write is acknowledged only after its final save succeeds. Repair the storage error and retry the original request. If `api-state.json.tmp` remains after an interrupted atomic write, stop the service, inspect both files, and restore the intended state before restarting.
+
+### Monitor controls and clients
+
+`GET /v1/monitors` returns configured monitor ids and pause states. `POST /v1/monitors/{id}/run`, `/pause`, and `/resume` require `control` scope. Pause survives restart; an active check finishes before pause takes effect. Runs never overlap. The API cannot add probes or accept arbitrary URLs, commands, credentials, or deployment targets. Run responses describe check execution; consult the generated status JSON for service health.
+
+```sh
+npm run control -- status
+npm run control -- monitors
+npm run control -- create ./experiment.json
+MONITORBOT_REVISION=1 MONITORBOT_REQUEST_ID=finish-canary npm run control -- update api-canary ./completed.json
+npm run control -- run example-site
+```
+
+The CLI reads `MONITORBOT_API_URL` and `MONITORBOT_API_TOKEN`; tokens never appear in command arguments. Preserve `MONITORBOT_REQUEST_ID` when retrying a write. JavaScript integrations can import `MonitorBotClient` from `client.js` and call `create`, `update`, `resolve`, or `monitor`; provide `{ revision, requestId }` for retryable updates. The authenticated OpenAPI schema is at `/v1/openapi.json` and checked in at `api/openapi.json`.
+
+### Monitor identity, history, and failure recovery
+
+Give every configured monitor a unique, stable `id`, including regional probes that share an affected-system `name`. The runtime supplies `<type>-<position>` when an id is omitted; those fallback ids change when the configuration order changes. A display name selects the affected cState system and never joins independent monitors' incident state. Each monitor/check type keeps its own consecutive-failure counter. A passing check resets that counter even when the initial publication threshold has not been reached.
+
+Each new outage or operational-record cycle receives a unique durable id and path. Escalation, recovery, and retries retain that cycle's original path/date; a second outage on the same day cannot replace the resolved document. New-file publication uses create-only protection and refuses to overwrite differing pre-existing content. The private `incident_state.json` journals the exact pending document before publishing. If a publication fails or its acknowledgement is lost, the next check first retries that frozen document before applying the new probe result. Preserve this file across restarts and back it up alongside `api-state.json`. Corrupt/unwritable state causes an execution failure rather than silently starting over. An interrupted atomic state write leaves `incident_state.json.tmp`; stop the service, inspect both files, and repair/restore the intended state before restarting.
+
+Legacy name-keyed open entries migrate to a monitor-id key while retaining their existing document path, initial date, and history. If multiple configured monitors of the same check type share that legacy name, automatic migration fails with an explicit error instead of letting a healthy sibling resolve it. Stop the service, back up state, identify the owner, move the legacy entry (for example `API-http-status`) to its exact `monitor:http-status:<id>:incident` key, then remove the legacy key. For record modes the final key component is the output mode and the legacy key also includes that mode. Keep the entry's original path/date; do not copy an ambiguous open entry to several monitors. If both a legacy entry and a monitor-id entry already own a document, the service also fails closed until the two histories are reconciled. Legacy subthreshold counters with no published document can safely reset.
+
+`checked` means the probe and any required publication finished; a correctly published service outage is a successful execution. `failed` lists monitor ids whose execution, state persistence, or publication failed. Single mode exits nonzero for those errors, so CI cannot report success after a failed publication. Cron mode logs failed ids, keeps scheduling checks, and exposes the latest result through authenticated `GET /v1/status`. HTTP, DNS, ping, port, and SSL probes keep publication failures separate from probe failures, so a failed recovery write never becomes a new outage or an extra failed probe.
+
+`record.published` currently describes API-authored publications. Automatic checks produce `monitor.run.completed` results; adapters that need per-monitor notifications should consume that event and inspect `checked`, `failed`, and `skipped`.
+
+### Incoming webhooks
+
+Configure fixed sources with `MONITORBOT_INBOUND_HOOKS` JSON. Each gets `POST /v1/hooks/<id>`:
+
+```json
+[
+  {"id":"deployments","kind":"github","secret":"<32-plus-character-random-secret>","repository":"your-team/status","ref":"refs/heads/main","monitors":["example-site"]},
+  {"id":"pipeline","kind":"gitlab","secret":"<different-random-secret>","repository":"your-team/status","ref":"refs/heads/main","monitors":["example-site"]},
+  {"id":"automation","kind":"generic","secret":"<another-random-secret>","actions":["record.create","monitor.run"],"recordTypes":["experiment","release-note"],"affected":["API"],"monitors":["example-site"]}
+]
+```
+
+GitHub push hooks use native `X-Hub-Signature-256` validation. GitLab push hooks use `X-Gitlab-Token` over HTTPS. Both require the configured repository and branch and run only the fixed monitor ids. Repeated payloads are deduplicated for 24 hours. Avoid pointing a hook at the same branch that MonitorBot publishes to unless the resulting check is intended.
+
+Generic hooks accept `{"action":"record.create","record":{...}}` or `{"action":"monitor.run","monitor":"example-site"}`. Sign the exact bytes with HMAC-SHA256 over `<unix-seconds>.<delivery-id>.<raw-json>`. Send `X-CState-Timestamp`, `X-CState-Delivery`, and `X-CState-Signature: sha256=<hex>`. Timestamps must be within five minutes. Delivery ids persist across restarts; changed content under the same id is rejected. This can connect CI/CD, n8n, serverless functions, or an external alert adapter without granting a general API token. Hook permissions restrict record types, affected systems, actions, and monitor ids. A busy monitor run returns 409 before reserving the hook delivery, so retry the same signed request after the current run finishes (refresh a generic hook's timestamp/signature if necessary). A repository hook holds one runtime reservation for its entire configured monitor batch. The service freezes the configured monitor list for a reserved delivery and journals each monitor immediately before dispatch and saves its result afterwards. After a crash, a retry resumes only monitors that had not started. A started check without a completed checkpoint appears in `interrupted`; inspect the monitor/incident state before deliberately requesting a new run. Completed checks, including checks with execution errors in `failed`, are not repeated under the same delivery id. Older reserved deliveries without progress metadata remain deduplicated; inspect them and use a new delivery id when another check is intended.
+
+### Outbound integrations
+
+`MONITORBOT_OUTBOUND_HOOKS='[{"id":"automation","url":"https://hooks.example/events","secret":"<random-secret>","events":["record.published","monitor.run.completed"]}]'` sends signed JSON envelopes `{id,type,data}`. Receivers verify the same timestamp/delivery/body HMAC convention and deduplicate delivery ids. Destinations are fixed operator configuration and must use HTTPS. The outbox survives restarts and retries five times with backoff; failed events remain in private state for operator inspection. Delivery failures do not roll back already-published content. No webhooks are sent in dry-run mode. Slack/Discord or other notification services can be connected through an adapter that verifies the signature and translates this envelope.
+
+### Repository publishers
+
+Choose `DEPLOYMENT_METHOD=github` with `GITHUB_REPOSITORY`, `GITHUB_BRANCH`, and `GITHUB_TOKEN`, or `DEPLOYMENT_METHOD=gitlab` with the equivalent `GITLAB_*` settings. Optional `GITHUB_API_URL` / `GITLAB_API_URL` support enterprise/self-hosted HTTPS APIs. These adapters use a repository contents/file API, preserve optimistic provider revisions, and cannot write outside supported content sections. Provider tokens need only the target repository's content-write permission. Local/Git publishing rejects symlink paths; Git commits only the requested file and does not include unrelated staged changes.
+
+The container now installs dependencies at build time and runs Node as a non-root user. Build with `docker build -t cstate-monitorbot:local .`; mount a persistent volume at `/data`, supply the private environment, and bind its API port to loopback. For a mounted site, ensure the non-root container user can write its content directory and trigger your normal Hugo rebuild/deployment after publication. GitHub/GitLab commits normally trigger the site's existing CI pipeline.
+
+### Run from CI without a server
+
+[GitHub Actions](examples/github-monitor.yml) and [GitLab CI](examples/gitlab-monitor.yml) examples run configured monitors on demand or on a schedule and commit through the repository API. Install them explicitly in your status repository, keep its fixed configuration in `monitorbot/config.js`, and set a narrowly scoped private publishing token. Persist state between runs so failure counts and open incidents survive. CI caches are best-effort storage; use a persistent worker/volume when durable state is required. Keep these workflows on trusted branches and out of pull request pipelines. Repository commits trigger your normal static-site deployment. The examples reference the unpublished `v7` branch; pin a reviewed commit or release when adopting them.
+
+Reference contracts: [GitHub repository contents](https://docs.github.com/en/rest/repos/contents), [GitLab repository files](https://docs.gitlab.com/api/repository_files/), [GitHub webhook signatures](https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries).

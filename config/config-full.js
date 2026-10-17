@@ -3,7 +3,7 @@ import dotenv from 'dotenv';
 dotenv.config();
 
 export default {
-	checkInterval: 10 * 1000, // 60 seconds (adjust as needed)
+	checkInterval: 10 * 1000, // 10 seconds (adjust as needed)
 	httpMonitor: {
 		urls: [
 			{

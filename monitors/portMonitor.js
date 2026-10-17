@@ -1,64 +1,25 @@
-import net from 'net';
+import net from 'node:net';
 import config from '../config/config.js';
 import IncidentManager from '../utils/incidentManager.js';
-import chalk from 'chalk';
 
-async function portMonitor(site) {
-	const incidentManager = new IncidentManager();
-	const logStatus = (message, status) => {
-		const color = status === 'success' ? chalk.green : chalk.red;
-		console.log(color(`[${site.name}] ${message}`));
-	};
-	const client = new net.Socket();
-
-	try {
-		await new Promise((resolve, reject) => {
-			client.connect(site.portConfig.port, site.url.replace(/https?:\/\//, ''), () => {
-				logStatus(`Port Check successful`, 'success');
-				resolve();
-			});
-
-			client.on('error', (error) => {
-				logStatus(`Port Check failed: ${error.message}`, 'fail');
-				reject(error);
-			});
-
-			client.setTimeout(config.portMonitor.timeout, () => {
-				logStatus(`Port Check timed out`, 'fail');
-				client.destroy(new Error('Timeout'));
-			});
-		});
-
-		if (!config.testMode) {
-			logStatus('Taking action: resolve incident if existing', 'success');
-			await incidentManager.resolveIncidentIfExisting('port-connectivity', site);
-		} else {
-			console.log(
-				chalk.yellow(
-					'  [TEST MODE] Would resolve incident if existing: port-connectivity'
-				)
-			);
-		}
-	} catch (error) {
-		if (!config.testMode) {
-			logStatus('Taking action: create or update incident', 'fail');
-			await incidentManager.createOrUpdateIncident(
-				'port-connectivity',
-				`${site.name} port connection error!`,
-				`Port Check failed: ${error.message}`,
-				'disrupted',
-				site
-			);
-		} else {
-			console.log(
-				chalk.yellow(
-					'  [TEST MODE] Would create or update incident: port-connectivity'
-				)
-			);
-		}
-	} finally {
-		client.destroy();
-	}
+function inspectPort(site) {
+  return new Promise((resolve, reject) => {
+    const client = new net.Socket();
+    const finish = error => { client.destroy(); error ? reject(error) : resolve(); };
+    client.once('error', finish);
+    client.setTimeout(config.portMonitor.timeout || 15000, () => finish(new Error('Timeout')));
+    client.connect(site.portConfig.port, site.url.replace(/https?:\/\//, ''), () => finish());
+  });
 }
-
+async function portMonitor(site, dependencies = {}) {
+  const incidentManager = dependencies.incidentManager || new IncidentManager();
+  let failure;
+  try { await (dependencies.inspectPort || inspectPort)(site); }
+  catch (error) { failure = error.message; }
+  console.log(`[${site.name}] [PORT] ${failure ? 'Check failed: ' + failure : 'Check successful'}`);
+  if (config.testMode) return;
+  if (failure) return incidentManager.createOrUpdateIncident('port-connectivity', `${site.name} port connection error!`,
+    `Port Check failed: ${failure}`, 'disrupted', site);
+  return incidentManager.resolveIncidentIfExisting('port-connectivity', site);
+}
 export default portMonitor;

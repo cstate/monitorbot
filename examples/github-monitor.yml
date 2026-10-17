@@ -1,0 +1,57 @@
+# Copy into the status site's .github/workflows/ directory after configuring
+# a private STATUS_CONTENTS_TOKEN and monitorbot/config.js in that repository.
+name: Monitor status
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: monitorbot
+  cancel-in-progress: false
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: status
+      - uses: actions/checkout@v4
+        with:
+          repository: cstate/monitorbot
+          ref: v7
+          path: monitorbot
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: monitorbot/package-lock.json
+      - run: npm ci --ignore-scripts
+        working-directory: monitorbot
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            monitorbot/.monitorbot/incident_state.json
+            monitorbot/.monitorbot/api-state.json
+          key: monitorbot-state-${{ github.ref_name }}-${{ github.run_id }}
+          restore-keys: monitorbot-state-${{ github.ref_name }}-
+      - name: Install this site's fixed monitor configuration
+        run: cp status/monitorbot/config.js monitorbot/config/config.js
+      - run: node index.js
+        working-directory: monitorbot
+        env:
+          RUNNING_METHOD: single
+          MONITORBOT_API_ENABLED: 'false'
+          TESTMODE: 'false'
+          DEPLOYMENT_METHOD: github
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_BRANCH: ${{ github.event.repository.default_branch }}
+          GITHUB_TOKEN: ${{ secrets.STATUS_CONTENTS_TOKEN }}
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: |
+            monitorbot/.monitorbot/incident_state.json
+            monitorbot/.monitorbot/api-state.json
+          key: monitorbot-state-${{ github.ref_name }}-${{ github.run_id }}

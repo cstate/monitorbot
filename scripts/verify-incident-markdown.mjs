@@ -1,8 +1,83 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import IncidentManager from '../utils/incidentManager.js';
+import Deployer from '../utils/deployer.js';
+import FTPDeployer from '../deploy/ftpDeployer.js';
+import config from '../config/config.js';
+import sslMonitor from '../monitors/sslMonitor.js';
 
 process.env.LOCAL_CSTATE_PATH = process.env.LOCAL_CSTATE_PATH || '.';
+
+const fixturePath = process.env.CSTATE_V7_FIXTURE
+  || fileURLToPath(new URL('../../../cstate/test/fixtures/v7-index.json', import.meta.url));
+const v7Fixture = JSON.parse(fs.readFileSync(fixturePath, 'utf-8'));
+
+assert.deepEqual(
+  [...new Set(v7Fixture.records.map((record) => record.recordType))].sort(),
+  ['agent-run', 'changelog', 'decision', 'eval-report', 'experiment', 'release-note', 'research-note', 'roadmap']
+);
+
+const originalDeploymentMethod = config.deployment.method;
+const originalTestMode = config.testMode;
+const originalLocalPath = process.env.LOCAL_CSTATE_PATH;
+const deploymentRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cstate-monitorbot-'));
+process.env.LOCAL_CSTATE_PATH = deploymentRoot;
+config.deployment.method = 'local';
+config.testMode = false;
+
+const localDeployer = new Deployer();
+await localDeployer.deploy('experiment', 'content/experiments/first/nested.md');
+assert.equal(fs.readFileSync(path.join(deploymentRoot, 'content/experiments/first/nested.md'), 'utf8'), 'experiment');
+await assert.rejects(
+  localDeployer.deploy('escape', '../outside.md'),
+  /escapes LOCAL_CSTATE_PATH/
+);
+
+const gitCalls = [];
+const gitDeployer = new Deployer({
+  gitFactory(repoPath) {
+    gitCalls.push(['repo', repoPath]);
+    return {
+      async add(file) { gitCalls.push(['add', file]); },
+      async diff() { return 'new content'; },
+      async commit(message) { gitCalls.push(['commit', message]); },
+      async push(remote, branch) { gitCalls.push(['push', remote, branch]); },
+    };
+  },
+});
+await gitDeployer.gitDeploy('roadmap', 'content/roadmap/first.md');
+assert.equal(fs.readFileSync(path.join(deploymentRoot, 'content/roadmap/first.md'), 'utf8'), 'roadmap');
+assert.deepEqual(gitCalls.map((call) => call[0]), ['repo', 'add', 'commit', 'push']);
+
+const ftpDeployer = new FTPDeployer();
+let uploadedFtpContent = '';
+ftpDeployer.client = {
+  put(stream, _remotePath, callback) {
+    stream.on('data', (chunk) => { uploadedFtpContent += chunk.toString(); });
+    stream.on('end', () => callback(null));
+  },
+};
+await ftpDeployer.upload('ftp-content', 'content/issues/incident.md');
+assert.equal(uploadedFtpContent, 'ftp-content');
+
+delete process.env.LOCAL_CSTATE_PATH;
+config.testMode = true;
+const dryRunDeployer = new Deployer();
+await dryRunDeployer.deploy('dry run', 'content/issues/dry-run.md');
+config.testMode = false;
+await assert.rejects(
+  dryRunDeployer.deploy('write', 'content/issues/write.md'),
+  /LOCAL_CSTATE_PATH is required/
+);
+
+process.env.LOCAL_CSTATE_PATH = originalLocalPath || '.';
+config.deployment.method = originalDeploymentMethod;
+config.testMode = originalTestMode;
 
 const manager = new IncidentManager();
 const markdown = manager.generateIncidentMarkdown(
@@ -61,6 +136,11 @@ assert.match(experiment, /affected:\n  - "API"/);
 assert.doesNotMatch(experiment, /^kind:/m);
 assert.doesNotMatch(experiment, /section: issue/);
 assert.doesNotMatch(experiment, /resolved:/);
+
+const fixtureExperiment = v7Fixture.records.find((record) => record.recordType === 'experiment');
+assert.ok(fixtureExperiment, 'shared v7 fixture should include an experiment record');
+assert.match(experiment, new RegExp(`recordType: ${fixtureExperiment.recordType}`));
+assert.match(experiment, new RegExp(`recordKind: ${fixtureExperiment.kind}`));
 
 const announcement = manager.generateInformationalIssueMarkdown({
   id: 'announcement-api',
@@ -153,6 +233,93 @@ assert.equal(deployed.filePath, 'content/issues/2026-05-09-http-status-api.md');
 assert.match(deployed.content, /Earlier update/);
 assert.match(deployed.content, /The issue with our system "API" has been resolved/);
 assert.match(deployed.content, /resolved: true/);
-assert.equal(manager.state['API-http-status'].incidentCreated, false);
+assert.equal(manager.state['API-http-status'], undefined, 'legacy state migrates to its monitor identity');
+assert.equal(manager.state[manager.stateKey('http-status', { name: 'API' })].incidentCreated, undefined);
+
+function fakeTlsConnect({ certificate, error, onOptions }) {
+  return (options, callback) => {
+    onOptions?.(options);
+    const socket = new EventEmitter();
+    socket.getPeerCertificate = () => certificate;
+    socket.end = () => {};
+    socket.destroy = () => {};
+    queueMicrotask(() => {
+      if (error) socket.emit('error', error);
+      else callback();
+    });
+    return socket;
+  };
+}
+
+config.testMode = false;
+let finishCreate;
+let createCalls = 0;
+let sslSettled = false;
+let inspectedOptions;
+const awaitingCreate = sslMonitor(
+  { name: 'API', url: 'https://api.example.com/health' },
+  {
+    connect: fakeTlsConnect({
+      certificate: { valid_to: new Date(Date.now() - 86400000).toUTCString() },
+      onOptions(options) { inspectedOptions = options; },
+    }),
+    incidentManager: {
+      createOrUpdateIncident() {
+        createCalls += 1;
+        return new Promise((resolve) => { finishCreate = resolve; });
+      },
+      async resolveIncidentIfExisting() { assert.fail('expired certificate should not resolve an incident'); },
+    },
+  }
+).then(() => { sslSettled = true; });
+await new Promise((resolve) => setImmediate(resolve));
+assert.equal(sslSettled, false, 'SSL monitor should wait for incident publishing');
+assert.equal(createCalls, 1);
+assert.equal(inspectedOptions.host, 'api.example.com');
+finishCreate();
+await awaitingCreate;
+assert.equal(sslSettled, true);
+
+let resolveCalls = 0;
+let finishResolve;
+let resolveSettled = false;
+const awaitingResolve = sslMonitor(
+  { name: 'API', url: 'https://api.example.com' },
+  {
+    connect: fakeTlsConnect({ certificate: { valid_to: new Date(Date.now() + 90 * 86400000).toUTCString() } }),
+    incidentManager: {
+      async createOrUpdateIncident() { assert.fail('valid certificate should not create an incident'); },
+      resolveIncidentIfExisting() {
+        resolveCalls += 1;
+        return new Promise((resolve) => { finishResolve = resolve; });
+      },
+    },
+  }
+).then(() => { resolveSettled = true; });
+await new Promise((resolve) => setImmediate(resolve));
+assert.equal(resolveSettled, false, 'SSL monitor should wait for incident resolution');
+assert.equal(resolveCalls, 1);
+finishResolve();
+await awaitingResolve;
+
+let errorActionCalls = 0;
+await assert.rejects(
+  sslMonitor(
+    { name: 'API', url: 'https://api.example.com' },
+    {
+      connect: fakeTlsConnect({ error: new Error('socket failed') }),
+      incidentManager: {
+        async createOrUpdateIncident() {
+          errorActionCalls += 1;
+          throw new Error('deployment failed');
+        },
+        async resolveIncidentIfExisting() {},
+      },
+    }
+  ),
+  /deployment failed/
+);
+assert.equal(errorActionCalls, 1, 'a failed SSL incident action must not be launched twice');
+config.testMode = originalTestMode;
 
 console.log('monitorbot cState v7 Markdown verification passed.');

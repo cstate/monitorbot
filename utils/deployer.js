@@ -1,13 +1,24 @@
 import fs from 'fs';
 import path from 'path';
 import ftp from 'ftp';
-import simpleGit from 'simple-git';
+import { PassThrough } from 'stream';
+import { simpleGit } from 'simple-git';
 import config from '../config/config.js';
+import { RepositoryPublisher, validateContentPath } from '../integrations/repository.js';
+
+let publishing = Promise.resolve();
 
 class Deployer {
-	constructor() {
+	constructor(options = {}) {
+		this.gitFactory = options.gitFactory || simpleGit;
+		this.fetchImpl = options.fetchImpl || fetch;
+		this.ftpFactory = options.ftpFactory || (() => new ftp());
 		// Determine the deployment method from config
 		switch (config.deployment.method) {
+			case 'github':
+			case 'gitlab':
+				this.deployMethod = this.repositoryDeploy;
+				break;
 			case 'ftp':
 				this.deployMethod = this.ftpDeploy;
 				break;
@@ -15,13 +26,51 @@ class Deployer {
 				this.deployMethod = this.gitDeploy;
 				break;
 			case 'local':
-			default:
 				this.deployMethod = this.localDeploy;
-				this.basePath = path.join(process.cwd(), process.env.LOCAL_CSTATE_PATH);
+				break;
+			default: throw new Error('Unknown deployment method.');
 		}
 	}
 
-	async deploy(content, filePath) {
+	resolveCstatePath() {
+		if (!process.env.LOCAL_CSTATE_PATH) {
+			throw new Error(
+				'LOCAL_CSTATE_PATH is required for local and git deployment. Set TESTMODE=true for dry runs.'
+			);
+		}
+
+		return path.resolve(process.cwd(), process.env.LOCAL_CSTATE_PATH);
+	}
+
+	resolveTargetPath(basePath, filePath) {
+		if (!filePath || path.isAbsolute(filePath)) {
+			throw new Error('Deployment filePath must be a relative path inside LOCAL_CSTATE_PATH.');
+		}
+
+		const targetPath = path.resolve(basePath, filePath);
+		if (targetPath !== basePath && !targetPath.startsWith(basePath + path.sep)) {
+			throw new Error(`Deployment path escapes LOCAL_CSTATE_PATH: ${filePath}`);
+		}
+		let cursor = basePath;
+		const rejectSymlink = candidate => {
+			try { if (fs.lstatSync(candidate).isSymbolicLink()) throw new Error('Deployment paths must not contain symlinks.'); }
+			catch (error) { if (error.code !== 'ENOENT') throw error; }
+		};
+		rejectSymlink(cursor);
+		for (const part of path.relative(basePath, targetPath).split(path.sep)) {
+			cursor = path.join(cursor, part);
+			rejectSymlink(cursor);
+		}
+		return targetPath;
+	}
+
+	async deploy(content, filePath, options = {}) {
+		const operation = publishing.then(() => this.performDeploy(content, filePath, options));
+		publishing = operation.catch(() => {});
+		return operation;
+	}
+
+	async performDeploy(content, filePath, options) {
 		if (config.testMode) {
 			console.log('--- Test Mode Deployment ---');
 			console.log(`Would deploy to: ${filePath}`);
@@ -33,16 +82,33 @@ class Deployer {
 
 		try {
 			// Use the selected deployment method
-			await this.deployMethod(content, filePath);
+			await this.deployMethod(content, filePath, options);
 		} catch (err) {
 			console.error('Deployment error:', err);
 			throw err;
 		}
 	}
 
+	async repositoryDeploy(content, filePath, options) {
+		const provider = config.deployment.method;
+		const prefix = provider.toUpperCase();
+		const publisher = new RepositoryPublisher({ provider, baseUrl: process.env[`${prefix}_API_URL`],
+			repository: process.env[`${prefix}_REPOSITORY`], branch: process.env[`${prefix}_BRANCH`],
+			token: process.env[`${prefix}_TOKEN`], fetchImpl: this.fetchImpl });
+		return publisher.publish(content, validateContentPath(filePath), options);
+	}
+
 	// FTP Deployment
-	async ftpDeploy(content, remotePath) {
-		const client = new ftp();
+	async ftpDeploy(content, remotePath, options = {}) {
+		for (const name of ['FTP_HOST', 'FTP_USER', 'FTP_PASSWORD', 'FTP_REMOTE_PATH']) {
+			if (!process.env[name]) throw new Error(`${name} is required for FTP deployment.`);
+		}
+		const client = this.ftpFactory();
+		const normalizedPath = path.posix.normalize(remotePath).replace(/^\/+/, '');
+		if (!normalizedPath || normalizedPath.startsWith('../')) {
+			throw new Error(`Invalid FTP deployment path: ${remotePath}`);
+		}
+		const targetPath = path.posix.join(process.env.FTP_REMOTE_PATH, normalizedPath);
 		try {
 			await new Promise((resolve, reject) => {
 				client.on('ready', resolve);
@@ -54,10 +120,23 @@ class Deployer {
 				});
 			});
 
+			if (options.create) {
+				const existing = await new Promise((resolve, reject) => client.get(targetPath, (error, stream) => {
+					if (error) return error.code === 550 ? resolve(null) : reject(new Error('FTP lookup failed.'));
+					const chunks = []; let size = 0;
+					stream.on('data', chunk => { size += chunk.length; if (size > 150000) { stream.destroy(); reject(new Error('FTP content exceeds managed size limit.')); } else chunks.push(chunk); });
+					stream.on('error', reject); stream.on('end', () => resolve(Buffer.concat(chunks).toString()));
+				}));
+				if (existing === content) return;
+				if (existing !== null) throw Object.assign(new Error('An unmanaged content file already exists.'), { status: 409 });
+			}
 			await new Promise((resolve, reject) => {
-				const contentStream = new require('stream').PassThrough();
+				client.mkdir(path.posix.dirname(targetPath), true, error => error ? reject(error) : resolve());
+			});
+			await new Promise((resolve, reject) => {
+				const contentStream = new PassThrough();
 				contentStream.end(content);
-				client.put(contentStream, remotePath, (err) => {
+				client.put(contentStream, targetPath, (err) => {
 					if (err) {
 						reject(err);
 					} else {
@@ -66,7 +145,7 @@ class Deployer {
 				});
 			});
 
-			console.log(`Successfully deployed to ${remotePath} via FTP`);
+			console.log(`Successfully deployed to ${targetPath} via FTP`);
 		} catch (err) {
 			console.error('FTP deployment error:', err);
 			throw err;
@@ -76,17 +155,23 @@ class Deployer {
 	}
 
 	// Git Deployment
-	async gitDeploy(content, filePath) {
-		const git = simpleGit(path.join(process.cwd(), process.env.LOCAL_CSTATE_PATH));
+	async gitDeploy(content, filePath, options = {}) {
+		const repoPath = this.resolveCstatePath();
+		const git = this.gitFactory(repoPath);
 		try {
-			const fullPath = path.join(
-				process.cwd(),
-				process.env.LOCAL_CSTATE_PATH,
-				filePath
-			);
-			fs.writeFileSync(fullPath, content); // Write content to the Git working directory
+			const fullPath = this.resolveTargetPath(repoPath, filePath);
+			if (options.create && fs.existsSync(fullPath)) {
+				if (fs.readFileSync(fullPath, 'utf8') !== content) throw Object.assign(new Error('An unmanaged content file already exists.'), { status: 409 });
+			}
+			fs.mkdirSync(path.dirname(fullPath), { recursive: true });
+			try { fs.writeFileSync(fullPath, content, options.create ? { flag: 'wx' } : {}); }
+			catch (error) {
+				// Recheck a racing creation instead of replacing an external editor's file.
+				if (!options.create || error.code !== 'EEXIST') throw error;
+				if (fs.readFileSync(fullPath, 'utf8') !== content) throw Object.assign(new Error('An unmanaged content file already exists.'), { status: 409 });
+			}
 			await git.add(fullPath);
-			await git.commit('Automated incident update');
+			if ((await git.diff(['--cached', '--', fullPath])).trim()) await git.commit('Automated incident update', [fullPath]);
 			await git.push(process.env.GIT_REMOTE, process.env.GIT_BRANCH);
 			console.log(`Successfully deployed via Git to ${process.env.GIT_REMOTE}`);
 		} catch (err) {
@@ -96,9 +181,10 @@ class Deployer {
 	}
 
 	// Local Deployment
-	async localDeploy(content, filePath) {
+	async localDeploy(content, filePath, options = {}) {
 		try {
-			const fullPath = path.join(this.basePath, filePath);
+			const basePath = this.resolveCstatePath();
+			const fullPath = this.resolveTargetPath(basePath, filePath);
 			const dirName = path.dirname(fullPath);
 
 			// Ensure the directory exists
@@ -106,7 +192,11 @@ class Deployer {
 				fs.mkdirSync(dirName, { recursive: true });
 			}
 
-			fs.writeFileSync(fullPath, content);
+			if (options.create && fs.existsSync(fullPath)) {
+				if (fs.readFileSync(fullPath, 'utf8') === content) return;
+				throw Object.assign(new Error('An unmanaged content file already exists.'), { status: 409 });
+			}
+			fs.writeFileSync(fullPath, content, options.create ? { flag: 'wx' } : {});
 			console.log(`Successfully deployed to ${fullPath} locally`);
 		} catch (err) {
 			console.error('Local deployment error:', err);

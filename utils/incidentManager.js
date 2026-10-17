@@ -3,187 +3,131 @@ import config from '../config/config.js';
 import Deployer from './deployer.js';
 import fs from 'fs';
 import chalk from 'chalk';
+import { normalizeRecord, recordMarkdown, recordSections } from '../api/records.js';
+import { randomUUID } from 'node:crypto';
+import { monitorIdentity } from './monitorIdentity.js';
 
 class IncidentManager {
-	constructor() {
-		this.deployer = new Deployer();
-		this.stateFilePath = path.join(process.cwd(), 'incident_state.json');
+	constructor(options = {}) {
+		this.config = options.config || config;
+		this.deployer = options.deployer || new Deployer();
+		this.newId = options.newId || randomUUID;
+		this.stateFilePath = path.join(options.stateDirectory || process.env.MONITORBOT_STATE_DIR || process.cwd(), 'incident_state.json');
 		this.state = this.loadState();
+	}
+
+	stateKey(type, site, mode = this.getOutputMode(type, site)) {
+		const identity = monitorIdentity(type, site, this.config);
+		const key = `monitor:${type}:${identity.id}:${mode}`;
+		const legacyKey = `${site.name}-${type}${mode === 'incident' ? '' : '-' + mode}`;
+		if (Object.hasOwn(this.state, legacyKey)) {
+			const legacy = this.state[legacyKey];
+			const ownsHistory = legacy.incidentCreated || legacy.recordCreated || legacy.record || legacy.pending;
+			if (identity.ambiguousLegacy && ownsHistory) {
+				throw new Error(`Ambiguous legacy incident state for ${site.name}/${type}. Assign its existing state entry to the correct monitor id before running checks.`);
+			}
+			const current = this.state[key];
+			if (ownsHistory && current && (current.incidentCreated || current.recordCreated || current.record || current.pending)) {
+				throw new Error(`Legacy and monitor-id histories both exist for ${site.name}/${type}; reconcile them before running checks.`);
+			}
+			if (!identity.ambiguousLegacy && (!current || ownsHistory)) {
+				this.state[key] = { ...legacy, incidentId: legacy.incidentId || `${type}-${site.name.replace(/\s+/g, '-').toLowerCase()}` };
+			}
+			// A subthreshold counter has no published history and can safely reset.
+			delete this.state[legacyKey];
+			this.saveState();
+		}
+		return key;
+	}
+
+	slug(value) {
+		return String(value).toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'monitor';
+	}
+
+	newRecordId(type, site) {
+		return `${`${this.slug(type)}-${this.slug(monitorIdentity(type, site, this.config).id)}`.slice(0, 42)}-${this.newId()}`;
+	}
+
+	async finishPending(key) {
+		const pending = this.state[key]?.pending;
+		if (!pending) return;
+		await this.deployer.deploy(pending.content, pending.filePath, { create: pending.create });
+		const reserved = this.state[key];
+		this.state[key] = pending.nextState;
+		try { this.saveState(); } catch (error) { this.state[key] = reserved; throw error; }
+	}
+
+	async publish(key, nextState, content, filePath, create = false) {
+		const previous = this.state[key] || {};
+		this.state[key] = { ...previous, pending: { content, filePath, create, nextState } };
+		this.saveState(); // Freeze the exact document and identity before any external write.
+		try { await this.finishPending(key); }
+		catch (error) {
+			// A create conflict is a proven non-write. Leave the failed check's
+			// counter intact, but allocate a fresh identity on the next attempt.
+			if (error.status === 409 && create) { this.state[key] = previous; this.saveState(); }
+			throw error;
+		}
 	}
 
 	async createOrUpdateIncident(type, title, description, severity, site) {
 		const outputMode = this.getOutputMode(type, site);
-		if (outputMode === 'experiment') {
-			return this.createOrUpdateExperimentRecord(type, title, description, severity, site);
+		const key = this.stateKey(type, site, outputMode);
+		await this.finishPending(key);
+		if (Object.hasOwn(recordSections, outputMode) && !['incident', 'experiment'].includes(outputMode)) {
+			return this.writeOperationalRecord(type, title, description, site, outputMode);
 		}
+		if (outputMode === 'experiment') return this.createOrUpdateExperimentRecord(type, title, description, severity, site);
 		if (outputMode === 'announcement' || outputMode === 'maintenance') {
 			return this.createOrUpdateInformationalIssue(type, title, description, severity, site, outputMode);
 		}
-
-		const incidentKey = `${site.name}-${type}`;
-		const now = Date.now();
-		const thedate = new Date();
-		const dateString = thedate.toISOString().slice(0, 10);
-		const incidentId = `${type}-${site.name.replace(/\s+/g, '-').toLowerCase()}`;
-		const incidentFile = this.state[incidentKey]?.incidentFile || path.join(
-			'content',
-			'issues',
-			`${dateString}-${incidentId}.md`
-		);
-
-		if (!this.state[incidentKey]) {
-			this.state[incidentKey] = {
-				consecutiveFailures: 0,
-				lastFailure: null,
-				severity: 'none',
-				incidentCreated: false,
-				initialIncidentDate: null, // Store the initial incident date
-				incidentFile: null,
-				updates: [],
-			};
-		}
-
-		let state = this.state[incidentKey];
-		state.consecutiveFailures++;
-
-		if (
-			state.consecutiveFailures === config.initialDelay &&
-			!state.incidentCreated
-		) {
-			console.log(
-				chalk.blue(`[${site.name}] [${type}] Creating new incident...`)
-			);
-
-			state.initialIncidentDate = thedate.toISOString(); // Set the initial date
-			state.incidentFile = incidentFile;
-			state.severity = severity;
-			const initialDescription = config.incidentMessages.initial
-				.replace('{{type}}', type)
-				.replace('{{site.name}}', site.name);
-
-			const initialUpdate = this.formatIncidentUpdate(initialDescription, thedate.toISOString());
-			state.updates = [initialUpdate];
-			const incidentData = this.generateIncidentMarkdown(
-				incidentId,
-				title,
-				this.formatIncidentUpdates(state),
-				this.normalizeIncidentSeverity(severity),
-				state.initialIncidentDate,
-				false,
-				null,
-				site
-			);
-
+		const previous = this.state[key] || {};
+		const state = { ...previous, consecutiveFailures: (previous.consecutiveFailures || 0) + 1, lastFailure: Date.now(), updates: [...(previous.updates || [])] };
+		const now = new Date().toISOString();
+		const initialDelay = Math.max(1, this.config.initialDelay || 1);
+		if (!state.incidentCreated && state.consecutiveFailures >= initialDelay) {
+			state.incidentId = this.newRecordId(type, site);
+			state.initialIncidentDate = now;
+			state.incidentFile = `content/issues/${now.slice(0, 10)}-${state.incidentId}.md`;
+			state.severity = this.normalizeIncidentSeverity(severity);
+			state.updates = [this.formatIncidentUpdate(this.config.incidentMessages.initial
+				.replace('{{type}}', () => type).replace('{{site.name}}', () => site.name), now)];
 			state.incidentCreated = true;
-
-			await this.deployer.deploy(incidentData, incidentFile);
-			console.log(
-				chalk.green(
-					`[${site.name}] [${type}] Incident created: ${incidentFile}`
-				)
-			);
-		} else if (
-			state.consecutiveFailures === config.escalationThreshold &&
-			state.severity !== 'down'
-		) {
-			console.log(
-				chalk.blue(
-					`[${site.name}] [${type}] Escalating incident to 'down' status...`
-				)
-			);
-
-			this.prependIncidentUpdate(state, config.incidentMessages.escalated, thedate.toISOString());
-			const incidentData = this.generateIncidentMarkdown(
-				incidentId,
-				title,
-				this.formatIncidentUpdates(state),
-				'down',
-				state.initialIncidentDate, // Use initialIncidentDate
-				false,
-				null,
-				site
-			);
-
-			state.severity = 'down';
-
-			await this.deployer.deploy(incidentData, incidentFile);
-			console.log(
-				chalk.green(
-					`[${site.name}] [${type}] Incident escalated to 'down' status: ${incidentFile}`
-				)
-			);
-		} else if (state.consecutiveFailures < config.initialDelay) {
-			console.log(
-				chalk.yellow(
-					`[${site.name}] [${type}] ${state.consecutiveFailures}/${config.initialDelay} failures recorded (below delay threshold).`
-				)
-			);
-		} else if (
-			state.consecutiveFailures > config.initialDelay &&
-			state.consecutiveFailures < config.escalationThreshold
-		) {
-			console.log(
-				chalk.yellow(
-					`[${site.name}] [${type}] ${state.consecutiveFailures}/${config.escalationThreshold} failures recorded (below escalation threshold).`
-				)
-			);
+			return this.publish(key, state, this.generateIncidentMarkdown(state.incidentId, title,
+				this.formatIncidentUpdates(state), state.severity, now, false, null, site), state.incidentFile, true);
 		}
-
-		state.lastFailure = now;
-		this.saveState(); // Save the state after each update
+		if (state.incidentCreated && state.consecutiveFailures >= this.config.escalationThreshold && state.severity !== 'down') {
+			this.prependIncidentUpdate(state, this.config.incidentMessages.escalated, now);
+			state.severity = 'down';
+			return this.publish(key, state, this.generateIncidentMarkdown(state.incidentId, title,
+				this.formatIncidentUpdates(state), 'down', state.initialIncidentDate, false, null, site), state.incidentFile);
+		}
+		this.state[key] = state;
+		this.saveState();
 	}
 
 	async resolveIncidentIfExisting(type, site) {
-		const incidentKey = `${site.name}-${type}`;
-		const outputMode = this.getOutputMode(type, site);
-
-		if (outputMode === 'experiment') {
-			return this.completeExperimentRecordIfExisting(type, site);
+		const mode = this.getOutputMode(type, site);
+		const key = this.stateKey(type, site, mode);
+		await this.finishPending(key);
+		const previous = this.state[key];
+		if (!previous) return;
+		if (mode === 'experiment') return this.completeExperimentRecordIfExisting(type, site);
+		if (Object.hasOwn(recordSections, mode) && mode !== 'incident') {
+			if (previous.record?.state === 'active') return this.writeOperationalRecord(type, `${site.name} update completed`, 'Checks are passing again.', site, mode, true);
+		} else if (mode === 'incident' && previous.incidentCreated) {
+			if (!previous.incidentFile || !previous.initialIncidentDate) throw new Error('Open incident state has no path/date; inspect incident_state.json before resolving it.');
+			const now = new Date().toISOString();
+			const state = { ...previous, updates: [...(previous.updates || [])] };
+			this.prependIncidentUpdate(state, this.config.incidentMessages.resolved.replace('{{site.name}}', () => site.name), now);
+			return this.publish(key, {}, this.generateIncidentMarkdown(state.incidentId,
+				`${site.name} is back online!`, this.formatIncidentUpdates(state), state.severity,
+				state.initialIncidentDate, true, now, site), state.incidentFile);
 		}
-
-		if (outputMode === 'announcement' || outputMode === 'maintenance') {
-			return;
-		}
-
-		if (this.state[incidentKey] && this.state[incidentKey].incidentCreated) {
-			const thedate = new Date();
-			const dateString = thedate.toISOString().slice(0, 10);
-			const incidentId = `${type}-${site.name.replace(/\s+/g, '-').toLowerCase()}`;
-			const incidentFile = this.state[incidentKey].incidentFile || path.join(
-				'content',
-				'issues',
-				`${dateString}-${incidentId}.md`
-			);
-
-			const resolvedDescription = config.incidentMessages.resolved.replace(
-				'{{site.name}}',
-				site.name
-			);
-			this.prependIncidentUpdate(this.state[incidentKey], resolvedDescription, thedate.toISOString());
-
-			// Use initial incident date for resolved incident
-			const incidentData = this.generateIncidentMarkdown(
-				incidentId,
-				`${site.name} is back online!`,
-				this.formatIncidentUpdates(this.state[incidentKey]),
-				this.state[incidentKey].severity === 'none' ? 'notice' : this.state[incidentKey].severity,
-				this.state[incidentKey].initialIncidentDate,
-				true,
-				thedate,
-				site
-			);
-
-			await this.deployer.deploy(incidentData, incidentFile);
-			console.log(
-				chalk.green(
-					`[${site.name}] [${type}] Incident resolved: ${incidentFile}`
-				)
-			);
-
-			// Reset state on resolution
-			this.resetState(incidentKey);
-			this.saveState();
-		}
+		// A passing probe breaks the consecutive-failure streak even before any
+		// document exists, and ends informational/completed-record cycles.
+		this.state[key] = {};
+		this.saveState();
 	}
 
 	generateIncidentMarkdown(
@@ -216,99 +160,59 @@ ${description}`;
 	}
 
 	async createOrUpdateExperimentRecord(type, title, description, severity, site) {
-		const recordKey = `${site.name}-${type}-experiment`;
-		const now = new Date();
-		const recordId = this.recordId(type, site);
-		const recordFile = this.state[recordKey]?.recordFile || path.join(
-			'content',
-			'experiments',
-			`${now.toISOString().slice(0, 10)}-${recordId}.md`
-		);
-
-		if (!this.state[recordKey]) {
-			this.state[recordKey] = {
-				recordCreated: false,
-				recordFile: null,
-				initialRecordDate: null,
-				state: null,
-			};
-		}
-
-		const state = this.state[recordKey];
+		const key = this.stateKey(type, site, 'experiment');
+		const previous = this.state[key] || {};
+		const now = new Date().toISOString();
+		const id = previous.recordId || (previous.recordCreated ? this.recordId(type, site) : this.newRecordId(type, site));
+		const file = previous.recordFile || `content/experiments/${now.slice(0, 10)}-${id}.md`;
 		const recordConfig = this.getRecordConfig(type, site);
-		const recordData = this.generateExperimentRecordMarkdown({
-			id: recordId,
-			title,
-			description: this.formatRecordBody(description, now.toISOString()),
-			date: state.initialRecordDate || now.toISOString(),
-			state: recordConfig.state || 'active',
-			severity: recordConfig.severity || this.experimentSeverity(severity),
-			pin: recordConfig.pin ?? false,
-			summary: recordConfig.summary || description,
-			site,
-		});
-
-		state.recordCreated = true;
-		state.recordFile = recordFile;
-		state.initialRecordDate = state.initialRecordDate || now.toISOString();
-		state.state = recordConfig.state || 'active';
-
-		await this.deployer.deploy(recordData, recordFile);
-		this.saveState();
-		console.log(chalk.green(`[${site.name}] [${type}] Experiment record written: ${recordFile}`));
+		const next = { recordCreated: true, recordId: id, recordFile: file, initialRecordDate: previous.initialRecordDate || now, state: recordConfig.state || 'active' };
+		const data = this.generateExperimentRecordMarkdown({ id, title,
+			description: this.formatRecordBody(description, now), date: next.initialRecordDate,
+			state: next.state, severity: recordConfig.severity || this.experimentSeverity(severity),
+			pin: recordConfig.pin ?? false, summary: recordConfig.summary || description, site });
+		return this.publish(key, next, data, file, !previous.recordCreated);
 	}
 
 	async completeExperimentRecordIfExisting(type, site) {
-		const recordKey = `${site.name}-${type}-experiment`;
-		const state = this.state[recordKey];
-		if (!state?.recordCreated || !state.recordFile) {
-			return;
-		}
-
-		const now = new Date();
-		const recordConfig = this.getRecordConfig(type, site);
-		const recordData = this.generateExperimentRecordMarkdown({
-			id: this.recordId(type, site),
-			title: recordConfig.resolvedTitle || `${site.name} experiment completed`,
-			description: this.formatRecordBody(recordConfig.resolvedSummary || `"${site.name}" is passing checks again.`, now.toISOString()),
-			date: state.initialRecordDate || now.toISOString(),
-			state: 'completed',
-			severity: 'none',
-			pin: recordConfig.pin ?? false,
-			summary: recordConfig.resolvedSummary || `"${site.name}" is passing checks again.`,
-			site,
-		});
-
-		state.state = 'completed';
-		await this.deployer.deploy(recordData, state.recordFile);
-		this.resetState(recordKey);
-		this.saveState();
-		console.log(chalk.green(`[${site.name}] [${type}] Experiment record completed: ${state.recordFile}`));
+		const key = this.stateKey(type, site, 'experiment');
+		const state = this.state[key];
+		if (!state?.recordCreated || !state.recordFile) return;
+		const now = new Date().toISOString();
+		const options = this.getRecordConfig(type, site);
+		const data = this.generateExperimentRecordMarkdown({ id: state.recordId || this.recordId(type, site),
+			title: options.resolvedTitle || `${site.name} experiment completed`,
+			description: this.formatRecordBody(options.resolvedSummary || `"${site.name}" is passing checks again.`, now),
+			date: state.initialRecordDate || now, state: 'completed', severity: 'none',
+			pin: options.pin ?? false, summary: options.resolvedSummary || `"${site.name}" is passing checks again.`, site });
+		return this.publish(key, {}, data, state.recordFile);
 	}
 
 	async createOrUpdateInformationalIssue(type, title, description, severity, site, recordKind) {
-		const now = new Date();
-		const recordId = this.recordId(type, site);
-		const recordFile = path.join(
-			'content',
-			'issues',
-			`${now.toISOString().slice(0, 10)}-${recordId}.md`
-		);
-		const recordConfig = this.getRecordConfig(type, site);
-		const data = this.generateInformationalIssueMarkdown({
-			id: recordId,
-			title,
-			description: this.formatRecordBody(description, now.toISOString()),
-			date: now.toISOString(),
-			recordKind,
-			severity: this.normalizeIncidentSeverity(recordConfig.severity || 'notice', 'notice'),
-			pin: recordConfig.pin ?? (recordKind === 'announcement'),
-			summary: recordConfig.summary || description,
-			site,
-		});
+		const key = this.stateKey(type, site, recordKind);
+		const previous = this.state[key] || {};
+		const now = new Date().toISOString();
+		const id = previous.recordId || this.newRecordId(type, site);
+		const file = previous.recordFile || `content/issues/${now.slice(0, 10)}-${id}.md`;
+		const options = this.getRecordConfig(type, site);
+		const next = { recordId: id, recordFile: file, initialRecordDate: previous.initialRecordDate || now };
+		return this.publish(key, next, this.generateInformationalIssueMarkdown({ id, title,
+			description: this.formatRecordBody(description, now), date: next.initialRecordDate, recordKind,
+			severity: this.normalizeIncidentSeverity(options.severity || 'notice', 'notice'),
+			pin: options.pin ?? (recordKind === 'announcement'), summary: options.summary || description, site }), file, !previous.recordFile);
+	}
 
-		await this.deployer.deploy(data, recordFile);
-		console.log(chalk.green(`[${site.name}] [${type}] ${recordKind} written: ${recordFile}`));
+	async writeOperationalRecord(type, title, body, site, recordType, completed = false) {
+		const key = this.stateKey(type, site, recordType);
+		const previous = this.state[key]?.record;
+		const options = this.getRecordConfig(type, site);
+		const record = normalizeRecord({ id: previous?.id || this.newRecordId(type, site), recordType,
+			title: options.title || title, body, kind: options.kind || recordType,
+			state: completed ? 'completed' : (options.state || (recordType === 'roadmap' ? 'active' : 'completed')),
+			severity: options.severity || 'none', pin: options.pin ?? false,
+			summary: options.summary || body, affected: [site.name] }, previous);
+		const file = this.state[key]?.recordFile || `content/${recordSections[recordType]}/${record.id}.md`;
+		return this.publish(key, completed ? {} : { record, recordFile: file }, recordMarkdown(record), file, !previous);
 	}
 
 	generateExperimentRecordMarkdown({
@@ -377,10 +281,10 @@ ${description}`;
 			|| site.outputMode
 			|| site.cstate?.outputMode
 			|| site.monitorbot?.outputMode
-			|| config.outputModes?.[type]
-			|| config.outputMode
+			|| this.config.outputModes?.[type]
+			|| this.config.outputMode
 			|| 'incident';
-		return ['incident', 'experiment', 'announcement', 'maintenance'].includes(mode)
+		return [...Object.keys(recordSections), 'announcement', 'maintenance'].includes(mode)
 			? mode
 			: 'incident';
 	}
@@ -446,39 +350,22 @@ ${description}`;
 		return Array.isArray(state.updates) ? state.updates.join('') : '';
 	}
 
-	resetState(incidentKey) {
-		if (this.state[incidentKey]) {
-			this.state[incidentKey] = {
-				consecutiveFailures: 0,
-				lastFailure: null,
-				severity: 'none',
-				incidentCreated: false,
-				initialIncidentDate: null,
-				incidentFile: null,
-				updates: [],
-			};
-		}
-	}
-
 	loadState() {
 		try {
-			if (fs.existsSync(this.stateFilePath)) {
-				const rawData = fs.readFileSync(this.stateFilePath);
-				return JSON.parse(rawData);
-			}
+			const data = JSON.parse(fs.readFileSync(this.stateFilePath, 'utf8'));
+			if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Invalid incident state.');
+			return data;
 		} catch (error) {
-			console.error(chalk.red(`Error loading incident state: ${error}`));
+			if (error.code === 'ENOENT') return {};
+			throw new Error('Cannot load incident_state.json; restore or repair it before running monitors.', { cause: error });
 		}
-		return {};
 	}
 
 	saveState() {
-		try {
-			const data = JSON.stringify(this.state, null, 2);
-			fs.writeFileSync(this.stateFilePath, data);
-		} catch (error) {
-			console.error(chalk.red(`Error saving incident state: ${error}`));
-		}
+		const data = JSON.stringify(this.state, null, 2);
+		fs.mkdirSync(path.dirname(this.stateFilePath), { recursive: true, mode: 0o700 });
+		fs.writeFileSync(this.stateFilePath + '.tmp', data, { mode: 0o600, flag: 'wx' });
+		fs.renameSync(this.stateFilePath + '.tmp', this.stateFilePath);
 	}
 }
 

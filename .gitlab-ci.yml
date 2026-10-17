@@ -1,21 +1,20 @@
 run_monitorbot:
-  image: oven/bun:alpine
+  image: node:22-alpine
+  resource_group: monitorbot
+  variables:
+    RUNNING_METHOD: single
+    MONITORBOT_API_ENABLED: 'false'
+    MONITORBOT_STATE_DIR: $CI_PROJECT_DIR/.monitorbot
   cache:
-    key: monitorbot-cache
+    key: monitorbot-state
     paths:
-      - node_modules/
-      - incident_state.json  # Caches the incident states between job runs
+      - .monitorbot/incident_state.json
+      - .monitorbot/api-state.json
   before_script:
-    - echo "Installing dependencies..."
-    # - apk add git  # Uncomment when using Git deployment method
-    - bun install --no-save
+    - apk add --no-cache git iputils
+    - npm ci --ignore-scripts
   script:
-    - echo "Running monitorbot..."
-    - bun index.js
+    - node index.js
   rules:
-    # Run pipeline from a schedule defined in GitLab
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
-    # Run if manually triggered from GitLab UI
     - if: '$CI_PIPELINE_SOURCE == "web"'
-    # Optional: allow running on manual trigger from another job
-    - when: manual

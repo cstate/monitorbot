@@ -1,58 +1,19 @@
-import { promises as dns } from 'dns';
+import { Resolver } from 'node:dns/promises';
 import config from '../config/config.js';
 import IncidentManager from '../utils/incidentManager.js';
-import chalk from 'chalk';
 
-async function dnsMonitor(site) {
-	const incidentManager = new IncidentManager();
-	const logStatus = (message, status) => {
-		const color = status === 'success' ? chalk.green : chalk.red;
-		console.log(color(`[${site.name}] [DNS] ${message}`));
-	};
-	try {
-		const addresses = await dns.resolve(site.dnsConfig.host, site.dnsConfig.recordType);
-
-		if (!addresses.includes(site.dnsConfig.expectedValue)) {
-			logStatus(`DNS Check failed`, 'fail');
-			if (!config.testMode) {
-				await incidentManager.createOrUpdateIncident(
-					'dns-resolution',
-					`${site.name} DNS resolution error!`,
-					`DNS resolution issue detected.`,
-					'disrupted',
-					site
-				);
-			} else {
-				console.log(
-					chalk.yellow('  [TEST MODE] Would create or update incident: dns-resolution')
-				);
-			}
-		} else {
-			logStatus(`DNS Check successful`, 'success');
-			if (!config.testMode) {
-				await incidentManager.resolveIncidentIfExisting('dns-resolution', site);
-			} else {
-				console.log(
-					chalk.yellow('  [TEST MODE] Would resolve incident if existing: dns-resolution')
-				);
-			}
-		}
-	} catch (error) {
-		logStatus(`DNS Check failed: ${error.message}`, 'fail');
-		if (!config.testMode) {
-			await incidentManager.createOrUpdateIncident(
-				'dns-resolution',
-				`${site.name} DNS resolution error!`,
-				`DNS Check failed: ${error.message}`,
-				'disrupted',
-				site
-			);
-		} else {
-			console.log(
-				chalk.yellow('  [TEST MODE] Would create or update incident: dns-resolution')
-			);
-		}
-	}
+async function dnsMonitor(site, dependencies = {}) {
+  const incidentManager = dependencies.incidentManager || new IncidentManager();
+  const resolver = dependencies.resolver || new Resolver({ timeout: 5000, tries: 2 });
+  let failure;
+  try {
+    const addresses = await resolver.resolve(site.dnsConfig.host, site.dnsConfig.recordType);
+    if (!addresses.includes(site.dnsConfig.expectedValue)) failure = 'Unexpected DNS result';
+  } catch (error) { failure = error.message; }
+  console.log(`[${site.name}] [DNS] ${failure ? 'Check failed: ' + failure : 'Check successful'}`);
+  if (config.testMode) return;
+  if (failure) return incidentManager.createOrUpdateIncident('dns-resolution', `${site.name} DNS resolution error!`,
+    `DNS Check failed: ${failure}`, 'disrupted', site);
+  return incidentManager.resolveIncidentIfExisting('dns-resolution', site);
 }
-
 export default dnsMonitor;

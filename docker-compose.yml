@@ -1,13 +1,22 @@
 services:
   monitorbot:
     container_name: cstate-monitorbot
-    image: cstate-mobitorbot
+    image: cstate-monitorbot:local
     build:
       context: .
       dockerfile: Dockerfile
     restart: "always"
     env_file: .env
+    environment:
+      MONITORBOT_STATE_DIR: /data
+      MONITORBOT_API_HOST: 0.0.0.0
+      MONITORBOT_API_PORT: 8081
+    ports:
+      - "127.0.0.1:8081:8081"
     volumes:
-      - ./config:/app/config
+      - ./config:/app/config:ro
+      - monitorbot-state:/data
       # Mount local cstate folder for incident creation
       #- ./cstate/:/app/cstate
+volumes:
+  monitorbot-state:

@@ -1,0 +1,585 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "cState MonitorBot optional API",
+    "version": "1.0.0",
+    "description": "Separate from the public cState read-only API. Disabled by default. Bearer tokens have read, write, or control scopes. Writes are dry-run until TESTMODE=false. Idempotency results are retained for 24 hours. Use HTTPS and keep tokens on trusted servers."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8081"
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "paths": {
+    "/v1/records": {
+      "get": {
+        "summary": "List managed records",
+        "responses": {
+          "200": {
+            "description": "Managed records"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create a record",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[\\w-]{1,100}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Published or dry-run result; returns ETag"
+          },
+          "409": {
+            "description": "Duplicate id or mismatched idempotency key"
+          },
+          "502": {
+            "description": "Publisher failed; retry original request with the same key"
+          }
+        }
+      }
+    },
+    "/v1/records/{id}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Read a managed record",
+        "responses": {
+          "200": {
+            "description": "Record and ETag"
+          }
+        }
+      },
+      "patch": {
+        "summary": "Update a managed record",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[\\w-]{1,100}$"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "description": "Quoted current record revision, for example \"1\".",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated or dry-run result"
+          },
+          "412": {
+            "description": "Missing or stale revision"
+          }
+        }
+      }
+    },
+    "/v1/incidents": {
+      "get": {
+        "summary": "List managed records",
+        "responses": {
+          "200": {
+            "description": "Managed records"
+          }
+        }
+      },
+      "post": {
+        "summary": "Create a incident",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[\\w-]{1,100}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Published or dry-run result; returns ETag"
+          },
+          "409": {
+            "description": "Duplicate id or mismatched idempotency key"
+          },
+          "502": {
+            "description": "Publisher failed; retry original request with the same key"
+          }
+        }
+      }
+    },
+    "/v1/incidents/{id}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Read a managed record",
+        "responses": {
+          "200": {
+            "description": "Record and ETag"
+          }
+        }
+      },
+      "patch": {
+        "summary": "Update a managed record",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[\\w-]{1,100}$"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "description": "Quoted current record revision, for example \"1\".",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Updated or dry-run result"
+          },
+          "412": {
+            "description": "Missing or stale revision"
+          }
+        }
+      }
+    },
+    "/v1/incidents/{id}/resolve": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Resolve an incident",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[\\w-]{1,100}$"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": true,
+            "description": "Quoted current record revision, for example \"1\".",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Resolved or dry-run incident"
+          }
+        }
+      }
+    },
+    "/v1/status": {
+      "get": {
+        "summary": "Service mode and monitor run status",
+        "responses": {
+          "200": {
+            "description": "Service mode and monitor run status"
+          }
+        }
+      }
+    },
+    "/v1/monitors": {
+      "get": {
+        "summary": "Configured monitor ids and pause state",
+        "responses": {
+          "200": {
+            "description": "Configured monitor ids and pause state"
+          }
+        }
+      }
+    },
+    "/v1/openapi.json": {
+      "get": {
+        "summary": "OpenAPI definition",
+        "responses": {
+          "200": {
+            "description": "OpenAPI definition"
+          }
+        }
+      }
+    },
+    "/v1/monitors/{id}/run": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "run a configured monitor",
+        "responses": {
+          "200": {
+            "description": "Result"
+          },
+          "409": {
+            "description": "Run already in progress"
+          }
+        }
+      }
+    },
+    "/v1/monitors/{id}/pause": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "pause a configured monitor",
+        "responses": {
+          "200": {
+            "description": "Result"
+          },
+          "409": {
+            "description": "Run already in progress"
+          }
+        }
+      }
+    },
+    "/v1/monitors/{id}/resume": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "resume a configured monitor",
+        "responses": {
+          "200": {
+            "description": "Result"
+          },
+          "409": {
+            "description": "Run already in progress"
+          }
+        }
+      }
+    },
+    "/v1/hooks/{id}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Configured signed incoming event or GitHub/GitLab push hook",
+        "description": "Generic: HMAC-SHA256 over timestamp.delivery.rawBody with X-CState-Timestamp, X-CState-Delivery, X-CState-Signature; timestamp tolerance 5 minutes. GitHub: native X-Hub-Signature-256. GitLab: X-Gitlab-Token. Push sources require exact repository and ref. Generic hooks may create allowed record types or run fixed monitor ids.",
+        "security": [
+          {
+            "webhookSignature": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Applied or replayed result"
+          },
+          "401": {
+            "description": "Invalid signature or timestamp"
+          },
+          "403": {
+            "description": "Event is outside configured permissions"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer"
+      },
+      "webhookSignature": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-CState-Signature"
+      }
+    },
+    "schemas": {
+      "RecordInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "title"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+          },
+          "recordType": {
+            "type": "string",
+            "enum": [
+              "incident",
+              "experiment",
+              "release-note",
+              "changelog",
+              "roadmap",
+              "eval-report",
+              "agent-run",
+              "decision",
+              "research-note"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 300
+          },
+          "date": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "active",
+              "completed",
+              "archived"
+            ]
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "none",
+              "notice",
+              "disrupted",
+              "down"
+            ]
+          },
+          "pin": {
+            "type": "boolean"
+          },
+          "affected": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": "string",
+              "maxLength": 200
+            }
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 100000
+          }
+        }
+      },
+      "RecordPatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+          },
+          "recordType": {
+            "type": "string",
+            "enum": [
+              "incident",
+              "experiment",
+              "release-note",
+              "changelog",
+              "roadmap",
+              "eval-report",
+              "agent-run",
+              "decision",
+              "research-note"
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 300
+          },
+          "date": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "active",
+              "completed",
+              "archived"
+            ]
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "none",
+              "notice",
+              "disrupted",
+              "down"
+            ]
+          },
+          "pin": {
+            "type": "boolean"
+          },
+          "affected": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "type": "string",
+              "maxLength": 200
+            }
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "body": {
+            "type": "string",
+            "maxLength": 100000
+          }
+        }
+      }
+    }
+  }
+}

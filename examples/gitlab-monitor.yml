@@ -1,0 +1,31 @@
+# Merge into the status site's .gitlab-ci.yml. Set STATUS_CONTENTS_TOKEN as a
+# masked/protected CI variable; schedule the pipeline on the protected default
+# branch. Keep the monitorbot config in monitorbot/config.js in the status repo.
+monitor-status:
+  image: node:22-alpine
+  resource_group: monitorbot
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+  cache:
+    key: monitorbot-state-$CI_DEFAULT_BRANCH
+    paths:
+      - .monitorbot/incident_state.json
+      - .monitorbot/api-state.json
+  variables:
+    RUNNING_METHOD: single
+    MONITORBOT_API_ENABLED: 'false'
+    TESTMODE: 'false'
+    DEPLOYMENT_METHOD: gitlab
+  before_script:
+    - apk add --no-cache git iputils
+    - git clone --depth 1 --branch v7 https://github.com/cstate/monitorbot.git /tmp/monitorbot
+    - cp monitorbot/config.js /tmp/monitorbot/config/config.js
+    - cd /tmp/monitorbot && npm ci --ignore-scripts
+  script:
+    - export MONITORBOT_STATE_DIR="$CI_PROJECT_DIR/.monitorbot"
+    - export GITLAB_API_URL="$CI_API_V4_URL/"
+    - export GITLAB_REPOSITORY="$CI_PROJECT_ID"
+    - export GITLAB_BRANCH="$CI_DEFAULT_BRANCH"
+    - export GITLAB_TOKEN="$STATUS_CONTENTS_TOKEN"
+    - node index.js
