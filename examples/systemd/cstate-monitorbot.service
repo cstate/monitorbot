@@ -1,0 +1,19 @@
+[Unit]
+Description=cState MonitorBot checks and optional API
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cstate
+Group=cstate
+WorkingDirectory=/opt/cstate-monitorbot
+EnvironmentFile=/etc/cstate/monitorbot.env
+StateDirectory=cstate-monitorbot
+ExecStart=/usr/bin/node /opt/cstate-monitorbot/index.js
+Restart=on-failure
+RestartSec=5
+KillSignal=SIGTERM
+
+[Install]
+WantedBy=multi-user.target

@@ -23,7 +23,9 @@ The cState MonitorBot is a Node.js-based monitoring tool that checks the status 
 
 ## Requirements
 
-*   **Node.js:** Version 20 or higher.
+MonitorBot can run continuously on a Linux server, in Docker, or as a scheduled one-shot job. See the [systemd deployment example](examples/systemd/README.md) for an explicit service unit and environment file. The cState page generator remains independent of this process.
+
+*   **Node.js:** A supported LTS release (Node 24 recommended; Node 22 is also supported). The package's `>=20` engine field is a syntax compatibility floor, not a recommendation to deploy the now end-of-life Node 20 release.
 *   **npm:** Usually comes bundled with Node.js.
 *   **Hugo/cState:** You should have a Hugo site set up with cState installed to display the incident reports.
 
