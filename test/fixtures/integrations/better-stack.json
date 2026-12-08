@@ -1,0 +1,28 @@
+{
+  "fixtureVersion": "2026-10-30",
+  "source": "https://betterstack.com/docs/uptime/api/create-outgoing-webhook-integration/",
+  "shape": "raw",
+  "authentication": "Dedicated write bearer; operator relay required when vendor cannot set Authorization",
+  "failure": {
+    "data": {
+      "id": "cycle-1",
+      "type": "incident",
+      "attributes": {
+        "name": "Public API",
+        "started_at": "2026-10-29T00:00:00Z",
+        "resolved_at": null
+      }
+    }
+  },
+  "recovery": {
+    "data": {
+      "id": "cycle-1",
+      "type": "incident",
+      "attributes": {
+        "name": "Public API",
+        "started_at": "2026-10-29T00:00:00Z",
+        "resolved_at": "2026-10-29T00:10:00Z"
+      }
+    }
+  }
+}

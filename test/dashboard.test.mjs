@@ -1,0 +1,33 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import {once} from 'node:events';
+import {StateStore} from '../api/store.js';
+import {MonitorRuntime} from '../api/runtime.js';
+import {RecordService} from '../api/records.js';
+import {createApiServer} from '../api/server.js';
+import {OnCall} from '../response/oncall.js';
+
+test('dashboard is opt-in, serves modules, supports same-origin controls and keeps heartbeat secrets scoped',async t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'dashboard-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const store=new StateStore(root),token='x'.repeat(32),reader='r'.repeat(32),secret='s'.repeat(32);
+ const runtime=new MonitorRuntime({config:{monitors:[{id:'backup',type:'heartbeat',name:'Backup',period:60,secret}]},store,checks:{}});
+ const config={dashboard:true,tokens:[{token,scopes:['read','control']},{token:reader,scopes:['read']}]};
+ const server=createApiServer({config,records:new RecordService({store,dryRun:true}),runtime,store,oncall:new OnCall({store})}).listen(0,'127.0.0.1');
+ await once(server,'listening');t.after(()=>server.close());const base=`http://127.0.0.1:${server.address().port}`;
+ assert.equal((await fetch(base+'/dashboard',{method:'HEAD'})).status,200);
+ assert.match(await(await fetch(base+'/dashboard')).text(),/Suggest a service/);
+ assert.match((await fetch(base+'/dashboard/app.mjs')).headers.get('content-type'),/javascript/);
+ assert.match((await fetch(base+'/dashboard/form-tools.mjs')).headers.get('content-type'),/javascript/);
+ const headers={Authorization:`Bearer ${token}`,Origin:base,'Content-Type':'application/json'};
+ let res=await fetch(base+'/v1/imports/preview',{method:'POST',headers,body:JSON.stringify({source:'uptimerobot',export:{monitors:[{id:10,type:3,friendly_name:'Loopback',url:'127.0.0.1'}]}})});
+ assert.equal(res.status,200);const preview=await res.json();
+ res=await fetch(base+'/v1/monitors',{method:'POST',headers,body:JSON.stringify({monitors:preview.monitors})});assert.equal(res.status,201);
+ res=await fetch(base+'/v1/monitors/backup/heartbeat',{headers:{Authorization:`Bearer ${reader}`}});assert.equal(res.status,403);
+ res=await fetch(base+'/v1/monitors/backup/heartbeat',{headers});assert.equal(res.status,200);assert.match((await res.json()).path,new RegExp(secret));
+ res=await fetch(base+'/v1/monitors',{headers:{...headers,Origin:'https://other.example'}});assert.equal(res.status,403);
+ res=await fetch(base+'/v1/monitors',{headers:{...headers,Origin:'null'}});assert.equal(res.status,403);
+ config.dashboard=false;res=await fetch(base+'/dashboard');assert.equal(res.status,401);
+});

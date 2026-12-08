@@ -1,0 +1,10 @@
+import httpProbe from '../monitors/httpMonitor.js';import apiProbe from '../monitors/apiMonitor.js';import dnsProbe from '../monitors/dnsMonitor.js';import tcpProbe from '../monitors/portMonitor.js';import pingProbe from '../monitors/pingMonitor.js';import udpProbe from '../monitors/udpMonitor.js';import sslProbe from '../monitors/sslMonitor.js';
+const probes={http:httpProbe,api:apiProbe,dns:dnsProbe,tcp:tcpProbe,port:tcpProbe,ping:pingProbe,udp:udpProbe,ssl:sslProbe};
+export async function workOnce({baseURL,token,id,fetchImpl=fetch}){
+ const url=new URL(baseURL);if(url.protocol!=='https:'&&!(url.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(url.hostname)))throw new Error('Workers require HTTPS, except loopback fixtures.');if(url.username||url.password||url.search||url.hash)throw new Error('Use a coordinator URL without credentials/query.');
+ const request=async(route,body)=>{const r=await fetchImpl(new URL('/v1/workers/'+route,url),{method:body?'POST':'GET',headers:{Authorization:'Bearer '+token,...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(15000)});const data=await r.json();if(!r.ok)throw new Error(data.error || 'Coordinator request failed.');return data;};
+ const {assignment}=await request('pull');if(!assignment)return {idle:true,pollAfterMs:10000};if(assignment.resume)return request('results',{assignmentId:assignment.id,monitorId:assignment.monitorId,workerId:id});const probe=probes[assignment.type];if(!probe)throw new Error('Unsupported assigned probe type.');
+ let failure;const manager={async createOrUpdateIncident(type,title,description){failure=description;},async resolveIncidentIfExisting(){},takePublications(){return [];}};
+ const result=await probe(assignment.site,{dryRun:true,incidentManager:manager});
+ return request('results',{assignmentId:assignment.id,monitorId:assignment.monitorId,workerId:id,sampledAt:new Date().toISOString(),ok:result.ok,latencyMs:result.latencyMs ?? null,...(result.reason||failure?{reason:result.reason||failure}:{}),...(result.diagnostics?{diagnostics:result.diagnostics}:{})});
+}

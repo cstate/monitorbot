@@ -1,0 +1,18 @@
+{
+  "fixtureVersion": "2026-10-30",
+  "source": "https://help.uptimerobot.com/en/articles/14498593-webhook-integration",
+  "shape": "custom-template",
+  "authentication": "Dedicated write bearer; operator relay required when vendor cannot set Authorization",
+  "failure": {
+    "monitorID": "123",
+    "alertType": "1",
+    "incidentStartTime": "1793232000",
+    "monitorFriendlyName": "Public API"
+  },
+  "recovery": {
+    "monitorID": "123",
+    "alertType": "2",
+    "incidentStartTime": "1793232000",
+    "monitorFriendlyName": "Public API"
+  }
+}

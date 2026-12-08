@@ -1,0 +1,87 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import {once} from 'node:events';
+import {OnCall} from '../response/oncall.js';
+import {who,shifts,validateSchedule,routeMatches} from '../response/schedule.js';
+import {Coordination} from '../response/coordination.js';
+import {Maintenance} from '../response/maintenance.js';
+import {RecordService} from '../api/records.js';
+import {StateStore} from '../api/store.js';
+import {EventDispatcher} from '../api/events.js';
+import {Subscribers} from '../response/subscribers.js';
+import IncidentManager from '../utils/incidentManager.js';
+import {publishProbe} from '../monitors/probe.js';
+import {MonitorRuntime} from '../api/runtime.js';
+import {createApiServer} from '../api/server.js';
+const stamp=s=>Date.parse(s),day=86400000;
+function store(t){const root=fs.mkdtempSync(path.join(os.tmpdir(),'response-v7-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));return new StateStore(root);}
+const base={id:'weekday',name:'Weekday',members:['alice','bob'],start:'2026-03-27T09:00:00+02:00',timezone:'Europe/Vilnius',rotation:{unit:'day',every:1},restrictions:[{days:['Mon','Tue','Wed','Thu','Fri'],start:'09:00',end:'17:00'}],overrides:[]};
+test('timezone restrictions, overnight start days, calendar rotations, exclusions and overrides agree across DST',()=>{
+ assert.equal(validateSchedule({...base,start:'2026-03-30T09:00'}).start,'2026-03-30T09:00:00.000+03:00');
+ validateSchedule(base);assert.equal(who(base,stamp('2026-03-27T06:59Z')),null);assert.equal(who(base,stamp('2026-03-27T07:00Z')),'alice');
+ assert.equal(who(base,stamp('2026-03-30T06:00Z')),'bob');assert.equal(who(base,stamp('2026-03-30T14:00Z')),null);
+ const list=shifts(base,stamp('2026-03-27T00:00Z'),stamp('2026-03-31T00:00Z'));
+ assert.ok(list.some(s=>s.start==='2026-03-30T06:00:00.000Z'&&s.end==='2026-03-30T14:00:00.000Z'&&s.memberId==='bob'));
+ const night={...base,restrictions:[{days:['Fri'],start:'22:00',end:'06:00'}]};assert.equal(who(night,stamp('2026-03-28T02:00Z')),'alice');assert.equal(who(night,stamp('2026-03-29T02:00Z')),null);
+ const excluded={...base,exclusions:['2026-03-30']};assert.equal(who(excluded,stamp('2026-03-30T07:00Z')),null);
+ excluded.overrides=[{start:'2026-03-30T06:00Z',end:'2026-03-30T14:00Z',memberId:'alice'}];assert.equal(who(excluded,stamp('2026-03-30T07:00Z')),'alice');
+ const fall={...base,start:'2026-10-24T00:00:00+03:00',restrictions:[{days:['Sun'],start:'03:15',end:'03:45'}]};
+ assert.ok(who(fall,stamp('2026-10-25T00:30Z')));assert.ok(who(fall,stamp('2026-10-25T01:30Z')));assert.equal(who(fall,stamp('2026-10-25T01:46Z')),null);assert.equal(who(fall,stamp('2026-10-25T00:50Z')),null);
+ const repeat=shifts(fall,stamp('2026-10-25T00:00Z'),stamp('2026-10-25T02:00Z')).filter(s=>s.memberId);assert.deepEqual(repeat.map(s=>[s.start,s.end]),[['2026-10-25T00:15:00.000Z','2026-10-25T00:45:00.000Z'],['2026-10-25T01:15:00.000Z','2026-10-25T01:45:00.000Z']]);
+ const spring={...base,start:'2026-03-28T00:00:00+02:00',restrictions:[{days:['Sun'],start:'03:15',end:'03:45'}]};assert.equal(shifts(spring,stamp('2026-03-29T00:00Z'),stamp('2026-03-29T03:00Z')).filter(s=>s.memberId).length,0);
+ assert.throws(()=>validateSchedule({...base,timezone:'Invalid/Zone'}),/timezone/);
+ assert.throws(()=>shifts(base,0,33*day),/32 days/);
+});
+test('routing matches time, component, severity and content, and repeats stop after acknowledgement',async t=>{
+ const st=store(t);let now=stamp('2026-10-26T09:00Z');const oncall=new OnCall({store:st,now:()=>now,dryRun:false,deliver:async()=>{}});
+ for(const id of ['alice','bob'])await oncall.member({id,name:id,email:id+'@example.test',push:{channel:'ntfy',url:'https://push.example/'+id},preferences:{longRunning:[]}});
+ await oncall.schedule({id:'team',name:'Team',members:['alice','bob'],start:'2026-10-26T08:00Z',rotationHours:24,repeat:{count:2,everyMinutes:3},escalations:[{afterMinutes:1,members:['bob']}]});
+ const route={scheduleId:'team',affected:['API'],severities:['down'],kinds:['incident'],timezone:'UTC',restrictions:[{days:['Mon'],start:'08:00',end:'17:00'}]};await oncall.routes([route]);
+ assert.equal(routeMatches(route,{affected:['API'],severity:'disrupted'},now),false);assert.equal(routeMatches(route,{affected:['API'],severity:'down'},now),true);
+ await oncall.result({id:'api',site:{name:'API'}},{ok:false,publications:[{severity:'down',kind:'incident'}]});const page=Object.values(oncall.data.pages)[0];assert.ok(page);
+ now+=4*60000;await oncall.tick();assert.deepEqual(page.repeated,[1]);assert.deepEqual(page.escalated,[0]);
+ await oncall.transition(page.id,'acknowledge','bob');now+=30*60000;await oncall.tick();assert.deepEqual(page.repeated,[1]);assert.ok(oncall.data.notifications.some(n=>n.type==='page.triggered'&&n.status==='cancelled'));
+ const current=oncall.calendar({memberId:'alice'});assert.ok(current.events.length);assert.match(current.ics,/BEGIN:VCALENDAR\r\n/);assert.match(current.ics,/DTSTART:20261026T/);
+ const resumed=new OnCall({store:new StateStore(st.directory),now:()=>now,dryRun:true});assert.equal(resumed.data.pages[page.id].status,'acknowledged');const count=resumed.data.notifications.length;await resumed.tick();assert.equal(resumed.data.notifications.length,count);
+});
+test('private response assignments/tasks/timeline persist, postmortem draft matches CLI headings and excludes private notes',async t=>{
+ const st=store(t);st.data.records.outage={id:'outage',title:'API outage',recordType:'incident',state:'active',date:'2026-01-01T01:00Z',summary:'Public summary'};
+ const oncall={data:{members:{alice:{id:'alice'}},pages:{}}},c=new Coordination({store:st,oncall});
+ await c.update('outage',{lead:'alice',responders:['alice'],note:'Private customer address'});let result=await c.update('outage',{task:{title:'Repair config',assignee:'alice',due:'2026-01-01T02:00Z'}});
+ await c.update('outage',{task:{...result.tasks[0],status:'done'}},'alice');assert.equal(c.get('outage').tasks[0].status,'done');assert.throws(()=>c.postmortem('outage'),/Resolve/);
+ st.data.records.outage.state='completed';st.data.records.outage.resolvedAt='2026-01-01T02:00Z';st.save();const draft=c.postmortem('outage');assert.match(draft.markdown,/## Corrective and Preventative Measures/);assert.doesNotMatch(draft.markdown,/Private customer/);
+ const resumed=new Coordination({store:new StateStore(st.directory),oncall});assert.equal(resumed.get('outage').timeline.length,3);await assert.rejects(c.update('outage',{lead:'unknown'}),/existing responder/);
+});
+test('scheduled maintenance reminder/start/end uses distinct customer events, transitions and survives restart without duplicates',async t=>{
+ const st=store(t);let now=stamp('2026-01-01T00:00Z');const delivered=[],subscriber=new Subscribers({store:st,now:()=>now,dryRun:false,config:{enabled:true,siteURL:'http://localhost/',email:true},deliver:async n=>delivered.push(n)});
+ await subscriber.managed({channel:'email',email:'reader@example.test',consent:true,preferences:{events:['maintenance'],components:['API']}});
+ const events=new EventDispatcher({store:st,dryRun:false,subscribers:subscriber});const files=[],records=new RecordService({store:st,dryRun:false,events,deployer:{async deploy(content,file){files.push({content,file});}}});
+ const result=await records.write({id:'window',title:'API upgrade',kind:'maintenance',affected:['API'],scheduledStart:'2026-01-01T01:00Z',scheduledEnd:'2026-01-01T02:00Z'},{requestKey:'create',fingerprint:'create'});assert.match(files[0].content,/"informational": true/);
+ const m=new Maintenance({store:st,records,events,now:()=>now});await m.configure({recordId:'window',reminders:[30],automatic:true});await subscriber.flush();assert.equal(delivered.length,1);
+ now+=30*60000;await m.tick();await subscriber.flush();assert.equal(delivered.at(-1).event.maintenancePhase,'reminder-30');
+ now+=30*60000;await m.tick();await subscriber.flush();assert.equal(records.get('window').state,'active');assert.equal(delivered.length,3);
+ now+=60*60000;await m.tick();await subscriber.flush();assert.equal(records.get('window').state,'completed');assert.equal(delivered.length,4);
+ const resumed=new Maintenance({store:st,records,events,now:()=>now});await resumed.tick();await subscriber.flush();assert.equal(delivered.length,4);assert.match(resumed.calendar().ics,/SUMMARY:API upgrade/);
+ await assert.rejects(m.configure({recordId:'window',start:'2026-01-02T00:00Z',end:'2026-01-02T01:00Z'}),/Publish/);
+});
+test('probe publication acknowledgements notify subscribers only after the incident threshold, then escalation and recovery',async t=>{
+ const st=store(t),site={id:'api',name:'API',url:'http://localhost/'};const delivered=[],subscribers=new Subscribers({store:st,dryRun:false,config:{enabled:true,siteURL:'http://localhost/',email:true},deliver:async n=>delivered.push(n)});
+ await subscribers.managed({channel:'email',email:'reader@example.test',consent:true});const events=new EventDispatcher({store:st,dryRun:false,subscribers});let healthy=false;
+ const config={monitors:[{...site,type:'http'}],initialDelay:2,escalationThreshold:3,incidentMessages:{initial:'Failed {{site.name}}',escalated:'Still failed',resolved:'Recovered {{site.name}}'}};
+ const files=[],runtime=new MonitorRuntime({store:st,config,events,checks:{http:async()=>publishProbe(site,'http-status',async()=>{if(!healthy)throw new Error('offline');},{dryRun:false,incidentManager:new IncidentManager({config,stateDirectory:st.directory,deployer:{async deploy(content,file){files.push({content,file});}},newId:()=> 'one'})})}});
+ await runtime.run();await subscribers.flush();assert.equal(files.length,0);assert.equal(delivered.length,0);
+ await runtime.run();await subscribers.flush();assert.equal(delivered.length,1);assert.equal(delivered[0].event.state,'active');
+ await runtime.run();await subscribers.flush();assert.equal(delivered.length,2);assert.equal(delivered[1].event.severity,'down');
+ healthy=true;await runtime.run();await subscribers.flush();assert.equal(delivered.length,3);assert.equal(delivered[2].event.state,'completed');await runtime.run();await subscribers.flush();assert.equal(delivered.length,3);
+});
+test('coordination, personal calendar and maintenance endpoints require operator scopes',async t=>{
+ const st=store(t),token='r'.repeat(32);const records=new RecordService({store:st,dryRun:false});st.data.records.done={id:'done',state:'completed',title:'Finished',date:'2026-01-01T00:00Z'};
+ const oncall=new OnCall({store:st,dryRun:true});const coordination=new Coordination({store:st,records,oncall}),maintenance=new Maintenance({store:st,records});
+ const server=createApiServer({store:st,records,runtime:{},oncall,coordination,maintenance,config:{tokens:[{token,scopes:['read']}]}}).listen(0,'127.0.0.1');await once(server,'listening');t.after(()=>server.close());const url=`http://127.0.0.1:${server.address().port}/v1/`,headers={Authorization:'Bearer '+token};
+ assert.equal((await fetch(url+'oncall/calendar',{headers})).status,200);assert.equal((await fetch(url+'responses/done/postmortem',{headers})).status,200);
+ assert.equal((await fetch(url+'responses/done',{method:'PATCH',headers,body:JSON.stringify({note:'not allowed'})})).status,403);
+});

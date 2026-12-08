@@ -1,0 +1,57 @@
+import { requireValue } from '../api/errors.js';
+import { CronTime } from 'cron';
+
+export const monitorTypes = ['http', 'api', 'heartbeat', 'ping', 'tcp', 'udp', 'dns', 'ssl'];
+export const groups = [['http', 'httpMonitor', 'urls'], ['ssl', 'sslMonitor', 'sites'],
+  ['dns', 'dnsMonitor', 'sites'], ['port', 'portMonitor', 'sites'], ['ping', 'pingMonitor', 'sites'],
+  ['api', 'apiMonitor', 'sites'], ['udp', 'udpMonitor', 'sites'], ['heartbeat', 'heartbeatMonitor', 'sites']];
+export function validateMonitor(input) {
+  const site = structuredClone(input);
+  requireValue(site && typeof site === 'object' && !Array.isArray(site), 'Expected a monitor.');
+  if (site.type === 'website') site.type = 'http';
+  if (site.type === 'cron') site.type = 'heartbeat';
+  if (site.type === 'port') site.type = 'tcp';
+  requireValue(/^[a-z0-9][a-z0-9-]{0,79}$/.test(site.id || ''), 'Monitor id must be a slug of up to 80 characters.');
+  requireValue(typeof site.name === 'string' && site.name.trim() && site.name.length <= 200, 'Monitor needs a name.');
+  requireValue(monitorTypes.includes(site.type), 'Unknown monitor type.');
+  requireValue(site.enabled === undefined || typeof site.enabled === 'boolean', 'enabled must be boolean.');
+  if(site.workers!==undefined)requireValue(site.type!=='heartbeat'&&Array.isArray(site.workers)&&site.workers.length<=20&&site.workers.every(id=>typeof id==='string'&&/^[a-z0-9][a-z0-9-]{0,79}$/.test(id)),'Remote workers require up to 20 worker ids and a pull probe.');
+  if (site.diagnostics !== undefined) {
+    requireValue(site.diagnostics && typeof site.diagnostics === 'object' && !Array.isArray(site.diagnostics), 'Invalid diagnostics policy.');
+    requireValue(site.diagnostics.body === undefined || typeof site.diagnostics.body === 'boolean', 'Diagnostic body capture must be boolean.');
+    requireValue(!site.diagnostics.headers || Array.isArray(site.diagnostics.headers) && site.diagnostics.headers.length <= 30 && site.diagnostics.headers.every(h => typeof h === 'string' && /^[a-z0-9-]+$/i.test(h)), 'Choose diagnostic header names.');
+    requireValue(site.diagnostics.maxBodyLength === undefined || Number.isInteger(site.diagnostics.maxBodyLength) && site.diagnostics.maxBodyLength > 0 && site.diagnostics.maxBodyLength <= 16384, 'Diagnostic bodies are limited to 16384 characters.');
+    requireValue(site.diagnostics.retentionDays === undefined || Number.isFinite(site.diagnostics.retentionDays) && site.diagnostics.retentionDays >= 1 && site.diagnostics.retentionDays <= 30, 'Diagnostic retention is 1–30 days.');
+    requireValue(site.diagnostics.maxSamples === undefined || Number.isInteger(site.diagnostics.maxSamples) && site.diagnostics.maxSamples >= 1 && site.diagnostics.maxSamples <= 1000, 'Retain 1–1000 detailed diagnostic samples.');
+  }
+  if (site.interval !== undefined) requireValue(Number.isFinite(site.interval) && site.interval >= 1000, 'Monitor interval is in milliseconds, at least 1000.');
+  if (site.timeout !== undefined) requireValue(Number.isFinite(site.timeout) && site.timeout > 0 && site.timeout <= 300000, 'Invalid timeout.');
+  if (['http', 'api'].includes(site.type)) {
+    let url; try { url = new URL(site.url); } catch { /* report below */ }
+    requireValue(url && ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password, 'Use an HTTP(S) URL without embedded credentials.');
+    requireValue(['GET','HEAD','POST','PUT','PATCH','DELETE','OPTIONS'].includes((site.method || 'GET').toUpperCase()), 'Unsupported HTTP method.');
+    if (site.method) site.method = site.method.toUpperCase();
+    if (site.auth) requireValue(['basic','bearer','apiKey'].includes(site.auth.type), 'Choose a supported authentication type.');
+    if (site.expectStatus !== undefined) {
+      const statuses = Array.isArray(site.expectStatus) ? site.expectStatus : [site.expectStatus];
+      requireValue(statuses.length > 0 && statuses.length <= 30 && statuses.every(value => /^(?:[1-5]\d\d)(?:-[1-5]\d\d)?$/.test(String(value)) && (!String(value).includes('-') || Number(String(value).split('-')[0]) <= Number(String(value).split('-')[1]))), 'Expected status must be an HTTP code, range or list.');
+    }
+    requireValue(!site.assertions || Array.isArray(site.assertions), 'assertions must be an array.');
+    for (const a of site.assertions || []) {
+      requireValue(['status','responseTime','body','header','json'].includes(a.type), 'Invalid assertion type.');
+      requireValue(!a.operator || ['equals','notEquals','contains','notContains','exists','notExists','lessThan','greaterThan'].includes(a.operator), 'Invalid assertion operator.');
+    }
+  } else if (site.type === 'heartbeat') {
+    requireValue(Number.isFinite(site.period) && site.period >= 1, 'Heartbeat period is seconds, at least 1.');
+    requireValue(site.grace === undefined || Number.isFinite(site.grace) && site.grace >= 0, 'Heartbeat grace must be nonnegative seconds.');
+    requireValue(typeof site.secret === 'string' && site.secret.length >= 32, 'Heartbeat needs a secret of at least 32 characters.');
+    if (site.schedule) { try { new CronTime(site.schedule, site.timezone || 'UTC'); } catch { requireValue(false, 'Invalid cron schedule or timezone.'); } }
+  } else if (site.type === 'udp' || site.type === 'tcp') {
+    const options = site.type === 'udp' ? site.udpConfig : site.portConfig;
+    requireValue(options && Number.isInteger(options.port) && options.port > 0 && options.port <= 65535, 'Invalid port.');
+    requireValue(typeof (site.host || site.url) === 'string' && (site.host || site.url).length > 0, 'Monitor needs a host.');
+  } else if (site.type === 'dns') {
+    requireValue(site.dnsConfig?.host && ['A','AAAA','MX','TXT','CNAME','NS','SRV','PTR','SOA','CAA'].includes(site.dnsConfig.recordType), 'Invalid DNS configuration.');
+  } else requireValue(typeof (site.host || site.url) === 'string' && (site.host || site.url).length > 0, 'Monitor needs a host.');
+  return site;
+}

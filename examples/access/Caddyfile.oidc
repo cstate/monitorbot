@@ -1,0 +1,25 @@
+# Caddy >=2.11.2; maintained oauth2-proxy supplies the OIDC session.
+# Keep the identity proxy and MonitorBot on loopback/private interfaces.
+{$CSTATE_OPERATOR_HOST} {
+ handle /oauth2/* {
+  reverse_proxy 127.0.0.1:4180 {
+   header_up X-Real-IP {remote_host}
+   header_up X-Forwarded-Uri {uri}
+  }
+ }
+ handle {
+  route {
+   request_header -X-Auth-Request-User
+   request_header -X-Auth-Request-Email
+   request_header -X-Cstate-Proxy-Key
+   forward_auth 127.0.0.1:4180 {
+    uri /oauth2/auth
+    header_up X-Real-IP {remote_host}
+    copy_headers X-Auth-Request-User
+   }
+   reverse_proxy 127.0.0.1:8081 {
+    header_up X-Cstate-Proxy-Key {$MONITORBOT_IDENTITY_PROXY_SECRET}
+   }
+  }
+ }
+}

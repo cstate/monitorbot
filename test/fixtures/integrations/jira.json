@@ -1,0 +1,18 @@
+{
+  "fixtureVersion": "2026-10-30",
+  "source": "https://support.atlassian.com/cloud-automation/docs/jira-smart-values-issues/",
+  "shape": "custom-template",
+  "authentication": "Dedicated write bearer; operator relay required when vendor cannot set Authorization",
+  "failure": {
+    "cycle": "ISSUE-123",
+    "issueKey": "OPS-1",
+    "state": "open",
+    "title": "Public API"
+  },
+  "recovery": {
+    "cycle": "ISSUE-123",
+    "issueKey": "OPS-1",
+    "state": "resolved",
+    "title": "Public API"
+  }
+}

@@ -1,0 +1,1 @@
+{"issueId":{{json issueId}},"state":{{json state}},"createdAt":{{json issueCreatedAtUtc}},"title":{{json issueTitle}}}

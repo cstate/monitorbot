@@ -1,0 +1,18 @@
+{
+  "fixtureVersion": "2026-10-30",
+  "source": "https://www.checklyhq.com/docs/integrations/alerts/webhooks/",
+  "shape": "custom-template",
+  "authentication": "Dedicated write bearer; operator relay required when vendor cannot set Authorization",
+  "failure": {
+    "checkId": "check-123",
+    "alertType": "ALERT_FAILURE",
+    "startedAt": "2026-10-29T00:00:00Z",
+    "title": "Public API"
+  },
+  "recovery": {
+    "checkId": "check-123",
+    "alertType": "ALERT_RECOVERY",
+    "startedAt": "2026-10-29T00:10:00Z",
+    "title": "Public API"
+  }
+}

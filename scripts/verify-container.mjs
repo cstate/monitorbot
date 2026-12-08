@@ -21,9 +21,11 @@ try {
   docker('volume', 'create', volume);
   docker('run', '-d', '--name', name, '-v', `${volume}:/data`,
     '-e', 'RUNNING_METHOD=server', '-e', 'MONITORBOT_API_ENABLED=true', '-e', 'MONITORBOT_API_HOST=0.0.0.0',
+    '-e', 'MONITORBOT_DASHBOARD=true',
     '-e', 'MONITORBOT_API_TOKEN=container-fixture-token-that-is-never-a-real-credential',
     '-e', 'TESTMODE=false', '-e', 'DEPLOYMENT_METHOD=local', '-e', 'LOCAL_CSTATE_PATH=/data/site', image);
   await ready();
+  assert.equal(request('/v1/imports').body.providers.length,7);
   assert.equal(docker('exec', name, 'id', '-u'), '1000');
   const record = { id: 'container-experiment', recordType: 'experiment', title: 'Container persistence' };
   assert.equal(request('/v1/records', 'POST', record).status, 201);

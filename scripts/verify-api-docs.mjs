@@ -1,0 +1,4 @@
+import fs from 'node:fs';import assert from 'node:assert/strict';import {pathToFileURL} from 'node:url';import {validateMonitor,monitorTypes} from '../monitoring/catalog.js';
+const module=process.env.CSTATE_OPENAPI_MODULE;if(!module)throw Error('Set CSTATE_OPENAPI_MODULE to @apidevtools/swagger-parser/lib/index.js.');
+const {default:parser}=await import(pathToFileURL(module));await parser.validate(new URL('../api/openapi.json',import.meta.url).pathname);
+const configuration=JSON.parse(fs.readFileSync(new URL('../examples/config/monitorbot.json',import.meta.url)));assert.deepEqual(configuration.monitors.map(validateMonitor).map(m=>m.type).sort(),[...monitorTypes].sort());assert.ok(configuration.monitors.every(m=>m.enabled===false));console.log('OpenAPI 3.0 schema/references and all eight paused monitor examples pass.');

@@ -1,5 +1,15 @@
 # cState MonitorBot
 
+The v7 local completion includes subscriptions, public metrics, migrations/upstreams, team access, remote workers, native clients and expanded integrations. Start with the [local runbook and proof limits](docs/local-completion-v7.md) and [configuration reference](docs/configuration-v7.md). These are development source changes after v7-r1; no new release is published.
+
+The local completion work adds customer subscriptions with confirmation, component preferences, unsubscribe, CSV administration and captured-delivery tests. Start a complete temporary status-site/backend/mail-capture demo with `npm run demo`; see [customer subscriptions and development setup](docs/subscriptions-v7.md). This runs the current source and makes no third-party account calls. The static site still needs no backend.
+
+The current v7 development checkout adds seven provider imports, HTTP/API assertions, UDP and Cron/Heartbeat probes, a private dashboard, on-call schedules/pages, notification delivery and cross-platform setup. Read the [v7 monitoring runbook](docs/monitoring-v7.md) for executable setup, curl examples, supported import formats and verification boundaries. These additions are beyond the published v7-r1 snapshot.
+
+The optional `/dashboard/` console uses cState's shared identity and light/dark palette. It opens with API-token connection or configured local account sign-in; the operational workspace appears after connection succeeds. Desktop uses a compact sidebar, and phones use the View selector. API tokens remain in memory, the password field clears after connecting, and Disconnect returns to connection entry. Existing server capabilities and scopes control the available sections and actions. MonitorBot remains the CLI/service backend; the native cState apps are separate clients.
+
+Console icons use the self-hosted Phosphor Regular subset from `@phosphor-icons/core` 2.1.1, matching the Astro site's `/brand/#icons` guidance. Navigation uses 20px icons; action/detail controls use 16px; native disclosure rows use 20px trailing chevrons. Decorative icons remain hidden from assistive technology and controls keep text labels. The included MIT notice is `dashboard/PHOSPHOR-LICENSE.txt`; no icon CDN, icon font or browser runtime dependency is required.
+
 The cState MonitorBot is a Node.js-based monitoring tool that checks the status of websites and services and creates incident reports for your Hugo/cState static site. It's designed to be self-hosted and can deploy incident reports via local file system updates, FTP, or Git.
 
 ## Features

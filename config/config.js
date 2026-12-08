@@ -1,4 +1,5 @@
 import dotenv from 'dotenv';
+import fs from 'node:fs';
 
 dotenv.config();
 
@@ -10,7 +11,7 @@ function envBoolean(name, defaultValue = false) {
 	return ['1', 'true', 'yes', 'on'].includes(String(value).toLowerCase());
 }
 
-export default {
+const defaults = {
 	deployment: {
 		method: process.env.DEPLOYMENT_METHOD || 'local', // local, ftp, git, github, or gitlab
 	},
@@ -76,3 +77,12 @@ export default {
 		resolved: 'The issue with our system "{{site.name}}" has been resolved.',
 	},
 };
+
+let external={};
+if(process.env.MONITORBOT_CONFIG){
+ external=JSON.parse(fs.readFileSync(process.env.MONITORBOT_CONFIG,'utf8'));
+ if(!external || typeof external!=='object' || Array.isArray(external))throw new Error('MONITORBOT_CONFIG must contain a JSON object.');
+}
+export default process.env.MONITORBOT_CONFIG ? {...defaults,httpMonitor:{urls:[]},dnsMonitor:{sites:[]},...external,
+ testMode:envBoolean('TESTMODE',external.testMode ?? true),runningMethod:process.env.RUNNING_METHOD || external.runningMethod || 'cron',
+ checkInterval:Number(process.env.CHECK_INTERVAL || external.checkInterval || 30000)} : defaults;

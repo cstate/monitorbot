@@ -14,6 +14,7 @@ class IncidentManager {
 		this.newId = options.newId || randomUUID;
 		this.stateFilePath = path.join(options.stateDirectory || process.env.MONITORBOT_STATE_DIR || process.cwd(), 'incident_state.json');
 		this.state = this.loadState();
+		this.publications = [];
 	}
 
 	stateKey(type, site, mode = this.getOutputMode(type, site)) {
@@ -48,6 +49,19 @@ class IncidentManager {
 		return `${`${this.slug(type)}-${this.slug(monitorIdentity(type, site, this.config).id)}`.slice(0, 42)}-${this.newId()}`;
 	}
 
+	takePublications() { return this.publications.splice(0); }
+
+	hasOpenCycle(type, site) {
+		const state = this.state[this.stateKey(type, site)];
+		return !!(state?.pending || state?.incidentCreated ||
+			state?.recordCreated && state.state !== 'completed' && state.state !== 'archived' ||
+			state?.record?.state === 'active');
+	}
+
+	publication(id, title, site, recordType, kind, state, severity, summary = '') {
+		return { id, title, recordType, kind, state, severity, affected: [site.name], summary };
+	}
+
 	async finishPending(key) {
 		const pending = this.state[key]?.pending;
 		if (!pending) return;
@@ -55,11 +69,12 @@ class IncidentManager {
 		const reserved = this.state[key];
 		this.state[key] = pending.nextState;
 		try { this.saveState(); } catch (error) { this.state[key] = reserved; throw error; }
+		if (pending.publication) this.publications.push({ ...pending.publication, filePath: pending.filePath });
 	}
 
-	async publish(key, nextState, content, filePath, create = false) {
+	async publish(key, nextState, content, filePath, create = false, publication) {
 		const previous = this.state[key] || {};
-		this.state[key] = { ...previous, pending: { content, filePath, create, nextState } };
+		this.state[key] = { ...previous, pending: { content, filePath, create, nextState, publication } };
 		this.saveState(); // Freeze the exact document and identity before any external write.
 		try { await this.finishPending(key); }
 		catch (error) {
@@ -94,13 +109,13 @@ class IncidentManager {
 				.replace('{{type}}', () => type).replace('{{site.name}}', () => site.name), now)];
 			state.incidentCreated = true;
 			return this.publish(key, state, this.generateIncidentMarkdown(state.incidentId, title,
-				this.formatIncidentUpdates(state), state.severity, now, false, null, site), state.incidentFile, true);
+				this.formatIncidentUpdates(state), state.severity, now, false, null, site), state.incidentFile, true, this.publication(state.incidentId, title, site, 'incident', 'incident', 'active', state.severity));
 		}
 		if (state.incidentCreated && state.consecutiveFailures >= this.config.escalationThreshold && state.severity !== 'down') {
 			this.prependIncidentUpdate(state, this.config.incidentMessages.escalated, now);
 			state.severity = 'down';
 			return this.publish(key, state, this.generateIncidentMarkdown(state.incidentId, title,
-				this.formatIncidentUpdates(state), 'down', state.initialIncidentDate, false, null, site), state.incidentFile);
+				this.formatIncidentUpdates(state), 'down', state.initialIncidentDate, false, null, site), state.incidentFile, false, this.publication(state.incidentId, title, site, 'incident', 'incident', 'active', 'down'));
 		}
 		this.state[key] = state;
 		this.saveState();
@@ -122,7 +137,7 @@ class IncidentManager {
 			this.prependIncidentUpdate(state, this.config.incidentMessages.resolved.replace('{{site.name}}', () => site.name), now);
 			return this.publish(key, {}, this.generateIncidentMarkdown(state.incidentId,
 				`${site.name} is back online!`, this.formatIncidentUpdates(state), state.severity,
-				state.initialIncidentDate, true, now, site), state.incidentFile);
+				state.initialIncidentDate, true, now, site), state.incidentFile, false, this.publication(state.incidentId, `${site.name} is back online!`, site, 'incident', 'incident', 'completed', state.severity));
 		}
 		// A passing probe breaks the consecutive-failure streak even before any
 		// document exists, and ends informational/completed-record cycles.
@@ -171,7 +186,7 @@ ${description}`;
 			description: this.formatRecordBody(description, now), date: next.initialRecordDate,
 			state: next.state, severity: recordConfig.severity || this.experimentSeverity(severity),
 			pin: recordConfig.pin ?? false, summary: recordConfig.summary || description, site });
-		return this.publish(key, next, data, file, !previous.recordCreated);
+		return this.publish(key, next, data, file, !previous.recordCreated, this.publication(id, title, site, 'experiment', 'experiment', next.state, recordConfig.severity || this.experimentSeverity(severity), recordConfig.summary || description));
 	}
 
 	async completeExperimentRecordIfExisting(type, site) {
@@ -185,7 +200,7 @@ ${description}`;
 			description: this.formatRecordBody(options.resolvedSummary || `"${site.name}" is passing checks again.`, now),
 			date: state.initialRecordDate || now, state: 'completed', severity: 'none',
 			pin: options.pin ?? false, summary: options.resolvedSummary || `"${site.name}" is passing checks again.`, site });
-		return this.publish(key, {}, data, state.recordFile);
+		return this.publish(key, {}, data, state.recordFile, false, this.publication(state.recordId, options.resolvedTitle || `${site.name} experiment completed`, site, 'experiment', 'experiment', 'completed', 'none'));
 	}
 
 	async createOrUpdateInformationalIssue(type, title, description, severity, site, recordKind) {
@@ -199,7 +214,7 @@ ${description}`;
 		return this.publish(key, next, this.generateInformationalIssueMarkdown({ id, title,
 			description: this.formatRecordBody(description, now), date: next.initialRecordDate, recordKind,
 			severity: this.normalizeIncidentSeverity(options.severity || 'notice', 'notice'),
-			pin: options.pin ?? (recordKind === 'announcement'), summary: options.summary || description, site }), file, !previous.recordFile);
+			pin: options.pin ?? (recordKind === 'announcement'), summary: options.summary || description, site }), file, !previous.recordFile, this.publication(id, title, site, 'incident', recordKind, 'completed', options.severity || 'notice', options.summary || description));
 	}
 
 	async writeOperationalRecord(type, title, body, site, recordType, completed = false) {
@@ -212,7 +227,7 @@ ${description}`;
 			severity: options.severity || 'none', pin: options.pin ?? false,
 			summary: options.summary || body, affected: [site.name] }, previous);
 		const file = this.state[key]?.recordFile || `content/${recordSections[recordType]}/${record.id}.md`;
-		return this.publish(key, completed ? {} : { record, recordFile: file }, recordMarkdown(record), file, !previous);
+		return this.publish(key, completed ? {} : { record, recordFile: file }, recordMarkdown(record), file, !previous, record);
 	}
 
 	generateExperimentRecordMarkdown({

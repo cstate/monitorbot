@@ -25,10 +25,25 @@ jobs:
         with:
           hugo-version: '0.158.0'
           extended: true
-      - run: npm ci
+      - run: npm ci --ignore-scripts
       - run: npm test
         env:
           CSTATE_V7_FIXTURE: ${{ github.workspace }}/cstate-contract/test/fixtures/v7-index.json
+      - name: Validate API schema and configuration examples
+        run: |
+          npm install --prefix "$RUNNER_TEMP/cstate-openapi" --no-save --ignore-scripts --no-audit --no-fund @apidevtools/swagger-parser@13.1.0
+          CSTATE_OPENAPI_MODULE="$RUNNER_TEMP/cstate-openapi/node_modules/@apidevtools/swagger-parser/lib/index.js" node scripts/verify-api-docs.mjs
+      - run: npm run test:package
+      - uses: actions/checkout@v4
+        with:
+          repository: cstate/html-embed
+          ref: v7
+          path: embed-contract
+      - run: npm run test:acceptance
+        env:
+          MONITORBOT_THEME_ROOT: ${{ github.workspace }}/cstate-contract
+          CSTATE_WIDGET_CONTRACT: ${{ github.workspace }}/embed-contract/status-contract.mjs
+          CSTATE_ACCEPTANCE_OUTPUT: ${{ runner.temp }}/cstate-acceptance
   container:
     runs-on: ubuntu-latest
     steps:
@@ -44,3 +59,17 @@ jobs:
         with:
           node-version: 22
       - run: node scripts/verify-container.mjs cstate-monitorbot:test
+
+  setup-platforms:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: node --test test/setup.test.mjs test/imports.test.mjs test/oncall.test.mjs test/integrations.test.mjs

@@ -1,0 +1,42 @@
+import { requireValue } from '../api/errors.js';
+import { timingSafeEqual, createHash } from 'node:crypto';
+import { publishProbe } from '../monitors/probe.js';
+import { CronTime } from 'cron';
+
+const digest = value => createHash('sha256').update(String(value)).digest();
+export class Heartbeats {
+  constructor({ store, now = Date.now }) { this.store = store; this.now = now; store.data.heartbeats ||= {}; }
+  async signal(site, secret, action = 'success') {
+    requireValue(timingSafeEqual(digest(secret), digest(site.secret)), 'Invalid heartbeat secret.', 401);
+    requireValue(['start','success','fail'].includes(action), 'Unknown heartbeat action.');
+    return this.store.exclusive(() => {
+      const saved=this.store.data.heartbeats[site.id];
+      const previous = saved || {};
+      const stamp = this.now();
+      const entry = { ...previous, lastSignal: stamp, action };
+      if (action === 'start') entry.startedAt = stamp;
+      else {
+        if (previous.startedAt != null) entry.durationMs = stamp - previous.startedAt;
+        entry.startedAt = null;
+        if (action === 'success') entry.lastSuccess = stamp;
+      }
+      this.store.data.heartbeats[site.id] = entry;
+      try{this.store.save();}catch(error){if(saved)this.store.data.heartbeats[site.id]=saved;else delete this.store.data.heartbeats[site.id];throw error;}
+      return { id: site.id, action, receivedAt: new Date(stamp).toISOString() };
+    });
+  }
+  async inspect(site, dependencies = {}) {
+    if (!this.store.data.heartbeats[site.id]) {
+      this.store.data.heartbeats[site.id] = { createdAt: this.now() }; this.store.save();
+    }
+    const entry = this.store.data.heartbeats[site.id];
+    const last = entry.lastSuccess ?? entry.createdAt ?? entry.lastSignal;
+    const next = site.schedule ? new CronTime(site.schedule, site.timezone || 'UTC').getNextDateFrom(new Date(last)).toMillis() : last + site.period * 1000;
+    const due = entry.startedAt != null ? entry.startedAt + (site.maxRuntime || site.period) * 1000 + (site.grace || 0) * 1000
+      : next + (site.grace || 0) * 1000;
+    return publishProbe(site, 'heartbeat', async () => {
+      if (entry.action === 'fail') throw new Error('Job reported a failure');
+      if (this.now() > due) throw new Error(entry.startedAt != null ? 'Job exceeded its completion window' : 'Expected heartbeat was not received');
+    }, dependencies);
+  }
+}

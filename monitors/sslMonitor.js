@@ -32,12 +32,15 @@ function inspectSslCertificate(options, connect = tls.connect) {
 }
 
 async function sslMonitor(site, dependencies = {}) {
+	const started = performance.now();
 	const incidentManager = dependencies.incidentManager || new IncidentManager();
 	const connect = dependencies.connect || tls.connect;
-	const host = site.url.replace(/https?:\/\//, '').replace(/\/.*$/, '');
+	const raw=site.url || site.host;
+	const target=new URL(/^https?:\/\//.test(raw)?raw:'https://'+raw);
+	const host=target.hostname;
 	const options = {
 		host,
-		port: 443,
+		port: Number(target.port) || 443,
 		servername: host,
 	};
 	const logStatus = (message, status) => {
@@ -84,12 +87,12 @@ async function sslMonitor(site, dependencies = {}) {
 			description,
 			'disrupted'
 		);
-		return;
+		return {ok:false,latencyMs:Math.round(performance.now()-started),reason:description,publications:incidentManager.takePublications?.() || []};
 	}
 
 	const validTo = new Date(result.certificate.valid_to);
 	const daysUntilExpiration = Math.round((validTo - new Date()) / (1000 * 60 * 60 * 24));
-	if (daysUntilExpiration < config.sslMonitor.expirationThresholdDays) {
+	if (!Number.isFinite(daysUntilExpiration) || daysUntilExpiration < config.sslMonitor.expirationThresholdDays) {
 		const description = `SSL Check failed: Certificate expires in ${daysUntilExpiration} days`;
 		logStatus(description, 'fail');
 		await createSslIncident(
@@ -101,6 +104,7 @@ async function sslMonitor(site, dependencies = {}) {
 		logStatus('SSL Check successful', 'success');
 		await resolveSslIncident();
 	}
+	return {ok:Number.isFinite(daysUntilExpiration) && daysUntilExpiration >= config.sslMonitor.expirationThresholdDays,latencyMs:Math.round(performance.now()-started),publications:incidentManager.takePublications?.() || []};
 }
 
 export default sslMonitor;

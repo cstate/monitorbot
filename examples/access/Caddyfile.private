@@ -1,0 +1,10 @@
+# Set CSTATE_PRIVATE_HOST, CSTATE_PRIVATE_ROOT, CSTATE_PRIVATE_USER,
+# CSTATE_PRIVATE_PASSWORD_HASH (caddy hash-password). Use a TLS hostname in production.
+{$CSTATE_PRIVATE_HOST} {
+ root * {$CSTATE_PRIVATE_ROOT}
+ basic_auth {
+  {$CSTATE_PRIVATE_USER} {$CSTATE_PRIVATE_PASSWORD_HASH}
+ }
+ header Cache-Control "private, no-store"
+ file_server
+}

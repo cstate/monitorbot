@@ -1,0 +1,18 @@
+{
+  "fixtureVersion": "2026-10-30",
+  "source": "https://docs.hetrixtools.com/uptime-monitoring-webhook-notifications/",
+  "shape": "raw",
+  "authentication": "Dedicated write bearer; operator relay required when vendor cannot set Authorization",
+  "failure": {
+    "monitor_id": "123",
+    "monitor_status": "offline",
+    "timestamp": 1793232000,
+    "monitor_name": "Public API"
+  },
+  "recovery": {
+    "monitor_id": "123",
+    "monitor_status": "online",
+    "timestamp": 1793232600,
+    "monitor_name": "Public API"
+  }
+}

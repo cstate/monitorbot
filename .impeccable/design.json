@@ -1,0 +1,568 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-10-31T17:08:56.959155+00:00",
+  "title": "Design System: cState MonitorBot web console",
+  "extensions": {
+    "colorMeta": {
+      "brand-orange": {
+        "role": "primary",
+        "displayName": "cState orange",
+        "tonalRamp": [
+          "oklch(0.150 0.18118 41.25)",
+          "oklch(0.264 0.18118 41.25)",
+          "oklch(0.379 0.18118 41.25)",
+          "oklch(0.493 0.18118 41.25)",
+          "oklch(0.607 0.18118 41.25)",
+          "oklch(0.721 0.18118 41.25)",
+          "oklch(0.836 0.18118 41.25)",
+          "oklch(0.950 0.18118 41.25)"
+        ]
+      },
+      "accent": {
+        "role": "primary",
+        "displayName": "Ember",
+        "tonalRamp": [
+          "oklch(0.150 0.16804 36.69)",
+          "oklch(0.264 0.16804 36.69)",
+          "oklch(0.379 0.16804 36.69)",
+          "oklch(0.493 0.16804 36.69)",
+          "oklch(0.607 0.16804 36.69)",
+          "oklch(0.721 0.16804 36.69)",
+          "oklch(0.836 0.16804 36.69)",
+          "oklch(0.950 0.16804 36.69)"
+        ]
+      },
+      "accent-hover": {
+        "role": "primary",
+        "displayName": "Deep ember",
+        "tonalRamp": [
+          "oklch(0.150 0.14075 37.17)",
+          "oklch(0.264 0.14075 37.17)",
+          "oklch(0.379 0.14075 37.17)",
+          "oklch(0.493 0.14075 37.17)",
+          "oklch(0.607 0.14075 37.17)",
+          "oklch(0.721 0.14075 37.17)",
+          "oklch(0.836 0.14075 37.17)",
+          "oklch(0.950 0.14075 37.17)"
+        ]
+      },
+      "action": {
+        "role": "primary",
+        "displayName": "Action ink",
+        "tonalRamp": [
+          "oklch(0.150 0.15499 36.74)",
+          "oklch(0.264 0.15499 36.74)",
+          "oklch(0.379 0.15499 36.74)",
+          "oklch(0.493 0.15499 36.74)",
+          "oklch(0.607 0.15499 36.74)",
+          "oklch(0.721 0.15499 36.74)",
+          "oklch(0.836 0.15499 36.74)",
+          "oklch(0.950 0.15499 36.74)"
+        ]
+      },
+      "selection": {
+        "role": "primary",
+        "displayName": "Soft ember selection",
+        "tonalRamp": [
+          "oklch(0.150 0.04570 45.38)",
+          "oklch(0.264 0.04570 45.38)",
+          "oklch(0.379 0.04570 45.38)",
+          "oklch(0.493 0.04570 45.38)",
+          "oklch(0.607 0.04570 45.38)",
+          "oklch(0.721 0.04570 45.38)",
+          "oklch(0.836 0.04570 45.38)",
+          "oklch(0.950 0.04570 45.38)"
+        ]
+      },
+      "paper": {
+        "role": "neutral",
+        "displayName": "Warm paper",
+        "tonalRamp": [
+          "oklch(0.150 0.00569 84.57)",
+          "oklch(0.264 0.00569 84.57)",
+          "oklch(0.379 0.00569 84.57)",
+          "oklch(0.493 0.00569 84.57)",
+          "oklch(0.607 0.00569 84.57)",
+          "oklch(0.721 0.00569 84.57)",
+          "oklch(0.836 0.00569 84.57)",
+          "oklch(0.950 0.00569 84.57)"
+        ]
+      },
+      "surface": {
+        "role": "neutral",
+        "displayName": "Surface",
+        "tonalRamp": [
+          "oklch(0.150 0.00000 0.00)",
+          "oklch(0.264 0.00000 0.00)",
+          "oklch(0.379 0.00000 0.00)",
+          "oklch(0.493 0.00000 0.00)",
+          "oklch(0.607 0.00000 0.00)",
+          "oklch(0.721 0.00000 0.00)",
+          "oklch(0.836 0.00000 0.00)",
+          "oklch(0.950 0.00000 0.00)"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "tonalRamp": [
+          "oklch(0.150 0.00364 164.68)",
+          "oklch(0.264 0.00364 164.68)",
+          "oklch(0.379 0.00364 164.68)",
+          "oklch(0.493 0.00364 164.68)",
+          "oklch(0.607 0.00364 164.68)",
+          "oklch(0.721 0.00364 164.68)",
+          "oklch(0.836 0.00364 164.68)",
+          "oklch(0.950 0.00364 164.68)"
+        ]
+      },
+      "secondary": {
+        "role": "neutral",
+        "displayName": "Secondary ink",
+        "tonalRamp": [
+          "oklch(0.150 0.00694 153.62)",
+          "oklch(0.264 0.00694 153.62)",
+          "oklch(0.379 0.00694 153.62)",
+          "oklch(0.493 0.00694 153.62)",
+          "oklch(0.607 0.00694 153.62)",
+          "oklch(0.721 0.00694 153.62)",
+          "oklch(0.836 0.00694 153.62)",
+          "oklch(0.950 0.00694 153.62)"
+        ]
+      },
+      "line": {
+        "role": "neutral",
+        "displayName": "Divider",
+        "tonalRamp": [
+          "oklch(0.150 0.00690 145.52)",
+          "oklch(0.264 0.00690 145.52)",
+          "oklch(0.379 0.00690 145.52)",
+          "oklch(0.493 0.00690 145.52)",
+          "oklch(0.607 0.00690 145.52)",
+          "oklch(0.721 0.00690 145.52)",
+          "oklch(0.836 0.00690 145.52)",
+          "oklch(0.950 0.00690 145.52)"
+        ]
+      },
+      "hover": {
+        "role": "neutral",
+        "displayName": "Hover wash",
+        "tonalRamp": [
+          "oklch(0.150 0.00540 117.92)",
+          "oklch(0.264 0.00540 117.92)",
+          "oklch(0.379 0.00540 117.92)",
+          "oklch(0.493 0.00540 117.92)",
+          "oklch(0.607 0.00540 117.92)",
+          "oklch(0.721 0.00540 117.92)",
+          "oklch(0.836 0.00540 117.92)",
+          "oklch(0.950 0.00540 117.92)"
+        ]
+      },
+      "healthy": {
+        "role": "semantic",
+        "displayName": "Healthy",
+        "tonalRamp": [
+          "oklch(0.150 0.10053 153.99)",
+          "oklch(0.264 0.10053 153.99)",
+          "oklch(0.379 0.10053 153.99)",
+          "oklch(0.493 0.10053 153.99)",
+          "oklch(0.607 0.10053 153.99)",
+          "oklch(0.721 0.10053 153.99)",
+          "oklch(0.836 0.10053 153.99)",
+          "oklch(0.950 0.10053 153.99)"
+        ]
+      },
+      "danger": {
+        "role": "semantic",
+        "displayName": "Danger",
+        "tonalRamp": [
+          "oklch(0.150 0.18742 17.53)",
+          "oklch(0.264 0.18742 17.53)",
+          "oklch(0.379 0.18742 17.53)",
+          "oklch(0.493 0.18742 17.53)",
+          "oklch(0.607 0.18742 17.53)",
+          "oklch(0.721 0.18742 17.53)",
+          "oklch(0.836 0.18742 17.53)",
+          "oklch(0.950 0.18742 17.53)"
+        ]
+      },
+      "warning": {
+        "role": "semantic",
+        "displayName": "Warning",
+        "tonalRamp": [
+          "oklch(0.150 0.10073 69.35)",
+          "oklch(0.264 0.10073 69.35)",
+          "oklch(0.379 0.10073 69.35)",
+          "oklch(0.493 0.10073 69.35)",
+          "oklch(0.607 0.10073 69.35)",
+          "oklch(0.721 0.10073 69.35)",
+          "oklch(0.836 0.10073 69.35)",
+          "oklch(0.950 0.10073 69.35)"
+        ]
+      },
+      "code-bg": {
+        "role": "neutral",
+        "displayName": "Code plane",
+        "tonalRamp": [
+          "oklch(0.150 0.00691 164.42)",
+          "oklch(0.264 0.00691 164.42)",
+          "oklch(0.379 0.00691 164.42)",
+          "oklch(0.493 0.00691 164.42)",
+          "oklch(0.607 0.00691 164.42)",
+          "oklch(0.721 0.00691 164.42)",
+          "oklch(0.836 0.00691 164.42)",
+          "oklch(0.950 0.00691 164.42)"
+        ]
+      },
+      "code-ink": {
+        "role": "neutral",
+        "displayName": "Code ink",
+        "tonalRamp": [
+          "oklch(0.150 0.00735 132.42)",
+          "oklch(0.264 0.00735 132.42)",
+          "oklch(0.379 0.00735 132.42)",
+          "oklch(0.493 0.00735 132.42)",
+          "oklch(0.607 0.00735 132.42)",
+          "oklch(0.721 0.00735 132.42)",
+          "oklch(0.836 0.00735 132.42)",
+          "oklch(0.950 0.00735 132.42)"
+        ]
+      },
+      "accent-dark": {
+        "role": "primary",
+        "displayName": "Light ember",
+        "tonalRamp": [
+          "oklch(0.150 0.11131 44.51)",
+          "oklch(0.264 0.11131 44.51)",
+          "oklch(0.379 0.11131 44.51)",
+          "oklch(0.493 0.11131 44.51)",
+          "oklch(0.607 0.11131 44.51)",
+          "oklch(0.721 0.11131 44.51)",
+          "oklch(0.836 0.11131 44.51)",
+          "oklch(0.950 0.11131 44.51)"
+        ]
+      },
+      "accent-hover-dark": {
+        "role": "primary",
+        "displayName": "Pale ember hover",
+        "tonalRamp": [
+          "oklch(0.150 0.08053 44.60)",
+          "oklch(0.264 0.08053 44.60)",
+          "oklch(0.379 0.08053 44.60)",
+          "oklch(0.493 0.08053 44.60)",
+          "oklch(0.607 0.08053 44.60)",
+          "oklch(0.721 0.08053 44.60)",
+          "oklch(0.836 0.08053 44.60)",
+          "oklch(0.950 0.08053 44.60)"
+        ]
+      },
+      "selection-dark": {
+        "role": "primary",
+        "displayName": "Deep ember selection",
+        "tonalRamp": [
+          "oklch(0.150 0.07639 42.59)",
+          "oklch(0.264 0.07639 42.59)",
+          "oklch(0.379 0.07639 42.59)",
+          "oklch(0.493 0.07639 42.59)",
+          "oklch(0.607 0.07639 42.59)",
+          "oklch(0.721 0.07639 42.59)",
+          "oklch(0.836 0.07639 42.59)",
+          "oklch(0.950 0.07639 42.59)"
+        ]
+      },
+      "paper-dark": {
+        "role": "neutral",
+        "displayName": "Dark paper",
+        "tonalRamp": [
+          "oklch(0.150 0.00364 164.68)",
+          "oklch(0.264 0.00364 164.68)",
+          "oklch(0.379 0.00364 164.68)",
+          "oklch(0.493 0.00364 164.68)",
+          "oklch(0.607 0.00364 164.68)",
+          "oklch(0.721 0.00364 164.68)",
+          "oklch(0.836 0.00364 164.68)",
+          "oklch(0.950 0.00364 164.68)"
+        ]
+      },
+      "surface-dark": {
+        "role": "neutral",
+        "displayName": "Dark surface",
+        "tonalRamp": [
+          "oklch(0.150 0.00691 164.42)",
+          "oklch(0.264 0.00691 164.42)",
+          "oklch(0.379 0.00691 164.42)",
+          "oklch(0.493 0.00691 164.42)",
+          "oklch(0.607 0.00691 164.42)",
+          "oklch(0.721 0.00691 164.42)",
+          "oklch(0.836 0.00691 164.42)",
+          "oklch(0.950 0.00691 164.42)"
+        ]
+      },
+      "ink-dark": {
+        "role": "neutral",
+        "displayName": "Light ink",
+        "tonalRamp": [
+          "oklch(0.150 0.00539 117.92)",
+          "oklch(0.264 0.00539 117.92)",
+          "oklch(0.379 0.00539 117.92)",
+          "oklch(0.493 0.00539 117.92)",
+          "oklch(0.607 0.00539 117.92)",
+          "oklch(0.721 0.00539 117.92)",
+          "oklch(0.836 0.00539 117.92)",
+          "oklch(0.950 0.00539 117.92)"
+        ]
+      },
+      "secondary-dark": {
+        "role": "neutral",
+        "displayName": "Light secondary ink",
+        "tonalRamp": [
+          "oklch(0.150 0.01670 148.36)",
+          "oklch(0.264 0.01670 148.36)",
+          "oklch(0.379 0.01670 148.36)",
+          "oklch(0.493 0.01670 148.36)",
+          "oklch(0.607 0.01670 148.36)",
+          "oklch(0.721 0.01670 148.36)",
+          "oklch(0.836 0.01670 148.36)",
+          "oklch(0.950 0.01670 148.36)"
+        ]
+      },
+      "line-dark": {
+        "role": "neutral",
+        "displayName": "Dark divider",
+        "tonalRamp": [
+          "oklch(0.150 0.01142 150.42)",
+          "oklch(0.264 0.01142 150.42)",
+          "oklch(0.379 0.01142 150.42)",
+          "oklch(0.493 0.01142 150.42)",
+          "oklch(0.607 0.01142 150.42)",
+          "oklch(0.721 0.01142 150.42)",
+          "oklch(0.836 0.01142 150.42)",
+          "oklch(0.950 0.01142 150.42)"
+        ]
+      },
+      "hover-dark": {
+        "role": "neutral",
+        "displayName": "Dark hover wash",
+        "tonalRamp": [
+          "oklch(0.150 0.01087 156.54)",
+          "oklch(0.264 0.01087 156.54)",
+          "oklch(0.379 0.01087 156.54)",
+          "oklch(0.493 0.01087 156.54)",
+          "oklch(0.607 0.01087 156.54)",
+          "oklch(0.721 0.01087 156.54)",
+          "oklch(0.836 0.01087 156.54)",
+          "oklch(0.950 0.01087 156.54)"
+        ]
+      },
+      "healthy-dark": {
+        "role": "semantic",
+        "displayName": "Light healthy",
+        "tonalRamp": [
+          "oklch(0.150 0.12018 156.62)",
+          "oklch(0.264 0.12018 156.62)",
+          "oklch(0.379 0.12018 156.62)",
+          "oklch(0.493 0.12018 156.62)",
+          "oklch(0.607 0.12018 156.62)",
+          "oklch(0.721 0.12018 156.62)",
+          "oklch(0.836 0.12018 156.62)",
+          "oklch(0.950 0.12018 156.62)"
+        ]
+      },
+      "danger-dark": {
+        "role": "semantic",
+        "displayName": "Light danger",
+        "tonalRamp": [
+          "oklch(0.150 0.13132 8.07)",
+          "oklch(0.264 0.13132 8.07)",
+          "oklch(0.379 0.13132 8.07)",
+          "oklch(0.493 0.13132 8.07)",
+          "oklch(0.607 0.13132 8.07)",
+          "oklch(0.721 0.13132 8.07)",
+          "oklch(0.836 0.13132 8.07)",
+          "oklch(0.950 0.13132 8.07)"
+        ]
+      },
+      "warning-dark": {
+        "role": "semantic",
+        "displayName": "Light warning",
+        "tonalRamp": [
+          "oklch(0.150 0.10464 83.07)",
+          "oklch(0.264 0.10464 83.07)",
+          "oklch(0.379 0.10464 83.07)",
+          "oklch(0.493 0.10464 83.07)",
+          "oklch(0.607 0.10464 83.07)",
+          "oklch(0.721 0.10464 83.07)",
+          "oklch(0.836 0.10464 83.07)",
+          "oklch(0.950 0.10464 83.07)"
+        ]
+      },
+      "code-bg-dark": {
+        "role": "neutral",
+        "displayName": "Deep code plane",
+        "tonalRamp": [
+          "oklch(0.150 0.00767 145.25)",
+          "oklch(0.264 0.00767 145.25)",
+          "oklch(0.379 0.00767 145.25)",
+          "oklch(0.493 0.00767 145.25)",
+          "oklch(0.607 0.00767 145.25)",
+          "oklch(0.721 0.00767 145.25)",
+          "oklch(0.836 0.00767 145.25)",
+          "oklch(0.950 0.00767 145.25)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Workspace headings; phone section headings use the recorded smaller variant."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Secondary section headings."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Ordinary interface text."
+      },
+      "data": {
+        "displayName": "Data",
+        "purpose": "Operational table data."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Visible form labels."
+      },
+      "utility": {
+        "displayName": "Utility",
+        "purpose": "Small timestamps and data labels."
+      },
+      "code": {
+        "displayName": "Code",
+        "purpose": "Structured output and private previews."
+      }
+    },
+    "shadows": [],
+    "motion": [],
+    "breakpoints": [
+      {
+        "name": "phone",
+        "value": "700px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary button",
+      "kind": "button",
+      "description": "Filled action used for Connect and existing workspace actions.",
+      "html": "<button class=\"ds-primary\">Connect</button>",
+      "css": ".ds-primary{font:600 15px/1.5 system-ui,-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:9px 16px;border:1px solid transparent;border-radius:8px;cursor:pointer;text-decoration:none;background:var(--accent,#bb3e16);color:#fff}.ds-primary:hover{background:var(--accent-hover,#963211)}.ds-primary:focus-visible{outline:3px solid var(--action,#a93814);outline-offset:3px}.ds-primary:disabled{opacity:.5;cursor:default}@media(prefers-color-scheme:dark){.ds-primary{background:var(--accent,#ffab86);color:#171918}.ds-primary:hover{background:var(--accent-hover,#ffc1a6)}.ds-primary:focus-visible{outline-color:var(--action,#ffab86)}}",
+      "refersTo": "button-primary"
+    },
+    {
+      "name": "Secondary button",
+      "kind": "button",
+      "description": "Outlined surface control for secondary actions.",
+      "html": "<button class=\"ds-secondary\">Refresh view</button>",
+      "css": ".ds-secondary{font:600 15px/1.5 system-ui,-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:9px 16px;border:1px solid transparent;border-radius:8px;cursor:pointer;text-decoration:none;background:var(--surface,#fff);border-color:var(--line,#d8dcd8);color:var(--ink,#171918)}.ds-secondary:hover{background:var(--hover,#f0f1ed)}.ds-secondary:focus-visible{outline:3px solid var(--action,#a93814);outline-offset:3px}.ds-secondary:disabled{opacity:.5;cursor:default}@media(prefers-color-scheme:dark){.ds-secondary{background:var(--surface,#202422);border-color:var(--line,#424843);color:var(--ink,#f3f4f0)}.ds-secondary:hover{background:var(--hover,#2d332f)}.ds-secondary:focus-visible{outline-color:var(--action,#ffab86)}}",
+      "refersTo": "button-secondary"
+    },
+    {
+      "name": "Text button",
+      "kind": "button",
+      "description": "Leading-aligned action used for selectable record or monitor names.",
+      "html": "<button class=\"ds-text\">Public API</button>",
+      "css": ".ds-text{font:600 15px/1.5 system-ui,-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:9px 16px;border:1px solid transparent;border-radius:8px;cursor:pointer;text-decoration:none;min-height:32px;background:transparent;color:var(--action,#a93814);border:0;padding:0;text-align:left}.ds-text:hover{text-decoration:underline;text-underline-offset:4px}.ds-text:focus-visible{outline:3px solid var(--action,#a93814);outline-offset:3px}@media(prefers-color-scheme:dark){.ds-text{color:var(--action,#ffab86)}.ds-text:focus-visible{outline-color:var(--action,#ffab86)}}",
+      "refersTo": "button-text"
+    },
+    {
+      "name": "Labeled field",
+      "kind": "input",
+      "description": "Visible label and surface field with the shared keyboard focus.",
+      "html": "<label class=\"ds-field\">API token<input class=\"ds-input\" type=\"password\" autocomplete=\"off\"></label>",
+      "css": ".ds-field{display:grid;gap:6px;font:600 14px/1.5 system-ui,-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;color:var(--ink,#171918)}.ds-input{font:400 15px/1.5 system-ui,-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;min-width:0;max-width:100%;min-height:46px;border:1px solid var(--line,#d8dcd8);border-radius:7px;padding:9px 11px;background:var(--surface,#fff);color:inherit;caret-color:var(--action,#a93814)}.ds-input::placeholder{color:var(--secondary,#575b58);opacity:1}.ds-input:focus-visible{outline:3px solid var(--action,#a93814);outline-offset:3px}.ds-input[aria-invalid=true]{border-color:var(--danger,#be2440)}@media(max-width:700px){.ds-input{font-size:16px}}@media(prefers-color-scheme:dark){.ds-field{color:var(--ink,#f3f4f0)}.ds-input{background:var(--surface,#202422);border-color:var(--line,#424843);caret-color:var(--action,#ffab86)}.ds-input::placeholder{color:var(--secondary,#b4beb5)}.ds-input:focus-visible{outline-color:var(--action,#ffab86)}.ds-input[aria-invalid=true]{border-color:var(--danger,#ff93a8)}}",
+      "refersTo": "input"
+    },
+    {
+      "name": "Desktop navigation",
+      "kind": "nav",
+      "description": "Compact rail labels with the fixed ember current-page treatment.",
+      "html": "<nav class=\"ds-nav\" aria-label=\"MonitorBot\"><button class=\"ds-nav-item\" aria-current=\"page\">Monitors</button><button class=\"ds-nav-item\">Incidents &amp; records</button><button class=\"ds-nav-item\">On-call</button></nav>",
+      "css": ".ds-nav{display:flex;flex-direction:column;gap:4px;padding:24px 14px;background:var(--surface,#fff);border-right:1px solid var(--line,#d8dcd8)}.ds-nav-item{font:500 15px/1.3 system-ui,-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;display:inline-flex;align-items:center;justify-content:flex-start;min-height:44px;padding:10px 12px;border:0;border-radius:7px;background:transparent;color:var(--ink,#171918);text-align:left;cursor:pointer}.ds-nav-item:hover{background:var(--hover,#f0f1ed)}.ds-nav-item[aria-current=page]{background:#bb3e16;color:#fff;font-weight:600}.ds-nav-item:focus-visible{outline:3px solid var(--action,#a93814);outline-offset:3px}@media(prefers-color-scheme:dark){.ds-nav{background:var(--surface,#202422);border-color:var(--line,#424843)}.ds-nav-item{color:var(--ink,#f3f4f0)}.ds-nav-item:hover{background:var(--hover,#2d332f)}.ds-nav-item[aria-current=page]{background:#bb3e16;color:#fff}.ds-nav-item:focus-visible{outline-color:var(--action,#ffab86)}}",
+      "refersTo": "navigation-current"
+    },
+    {
+      "name": "Phone View select",
+      "kind": "nav",
+      "description": "Browser-native destination selector used when the desktop rail is hidden.",
+      "html": "<label class=\"ds-view-label\">View<select class=\"ds-view\"><option>Monitors</option><option>Incidents &amp; records</option><option>On-call</option></select></label>",
+      "css": ".ds-view-label{display:grid;gap:6px;font:600 13px/1.5 system-ui,-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;color:var(--ink,#171918)}.ds-view{font:400 16px/1.5 system-ui,-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;width:100%;min-width:0;min-height:44px;padding:9px 11px;border:1px solid var(--line,#d8dcd8);border-radius:7px;background:var(--surface,#fff);color:inherit}.ds-view:focus-visible{outline:3px solid var(--action,#a93814);outline-offset:3px}@media(prefers-color-scheme:dark){.ds-view-label{color:var(--ink,#f3f4f0)}.ds-view{background:var(--surface,#202422);border-color:var(--line,#424843)}.ds-view:focus-visible{outline-color:var(--action,#ffab86)}}"
+    },
+    {
+      "name": "Operational status",
+      "kind": "custom",
+      "description": "Semantic dot paired with a readable state label.",
+      "html": "<span class=\"ds-status\">Healthy</span>",
+      "css": ".ds-status{display:inline-flex;align-items:center;gap:7px;font:400 14px/1.5 system-ui,-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;color:var(--ink,#171918);white-space:nowrap}.ds-status:before{content:\"\";width:7px;height:7px;border-radius:50%;background:var(--healthy,#216b40)}@media(prefers-color-scheme:dark){.ds-status{color:var(--ink,#f3f4f0)}.ds-status:before{background:var(--healthy,#76d49d)}}"
+    },
+    {
+      "name": "Flat operational row",
+      "kind": "custom",
+      "description": "Aligned desktop data with a divider and nearby action.",
+      "html": "<table class=\"ds-table\"><thead><tr><th>Monitor</th><th>State</th><th></th></tr></thead><tbody><tr><td><button class=\"ds-row-name\">Public API</button></td><td><span class=\"ds-row-status\">Healthy</span></td><td><button class=\"ds-row-action\">Pause</button></td></tr></tbody></table>",
+      "css": ".ds-table{width:100%;border-collapse:collapse;text-align:left;font:400 14px/1.5 system-ui,-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;color:var(--ink,#171918)}.ds-table th{font-size:12px;font-weight:500;color:var(--secondary,#575b58);padding:12px 14px;border-bottom:1px solid var(--line,#d8dcd8)}.ds-table td{padding:16px 14px;border-bottom:1px solid var(--line,#d8dcd8);vertical-align:middle}.ds-table td:first-child{font-weight:600}.ds-table td:last-child{text-align:right}.ds-row-name{font:600 15px/1.5 system-ui,-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;min-height:36px;border:0;padding:0;background:transparent;color:var(--action,#a93814);cursor:pointer}.ds-row-name:hover{text-decoration:underline;text-underline-offset:4px}.ds-row-action{font:600 12px/1.5 system-ui,-apple-system,BlinkMacSystemFont,\"Segoe UI\",sans-serif;min-height:36px;padding:5px 10px;border:1px solid var(--line,#d8dcd8);border-radius:8px;background:var(--surface,#fff);color:var(--ink,#171918);cursor:pointer}.ds-row-action:hover{background:var(--hover,#f0f1ed)}.ds-row-name:focus-visible,.ds-row-action:focus-visible{outline:3px solid var(--action,#a93814);outline-offset:3px}.ds-row-status{display:inline-flex;align-items:center;gap:7px}.ds-row-status:before{content:\"\";width:7px;height:7px;border-radius:50%;background:var(--healthy,#216b40)}@media(prefers-color-scheme:dark){.ds-table{color:var(--ink,#f3f4f0)}.ds-table th{color:var(--secondary,#b4beb5)}.ds-table th,.ds-table td{border-color:var(--line,#424843)}.ds-row-name{color:var(--action,#ffab86)}.ds-row-action{border-color:var(--line,#424843);background:var(--surface,#202422);color:var(--ink,#f3f4f0)}.ds-row-action:hover{background:var(--hover,#2d332f)}.ds-row-name:focus-visible,.ds-row-action:focus-visible{outline-color:var(--action,#ffab86)}.ds-row-status:before{background:var(--healthy,#76d49d)}}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The cState operator console",
+    "overview": "Warm paper, clear ink and ember actions bring the established cState identity into a compact browser workspace. Operational information lives in flat rows and open content planes. The cState vector wordmark supplies identity; the console's type and controls support fast reading and direct actions.\n\nThis document records the current `dashboard/` web console only. Its implementation authority is `dashboard/style.css`, `dashboard/index.html` and the existing interaction code. The surface contract remains in `.impeccable/surfaces-dashboard.md`. It does not establish a new product identity, native macOS control system, backend contract, or design system for every cState application. The rejected blue shell is not a visual reference for new console work.",
+    "keyCharacteristics": [
+      "Exact cState vector geometry and the original orange mark.",
+      "Warm neutral content planes with ember actions and selection.",
+      "Compact system typography, flat data rows and restrained borders.",
+      "Focused connection entry followed by the authenticated workspace.",
+      "System light/dark appearance and a distinct phone navigation layout."
+    ],
+    "rules": [
+      {
+        "name": "The Ember Action Rule",
+        "body": "Use ember for actions and current navigation; reserve healthy, danger and warning colors for operational meaning.",
+        "section": "colors"
+      },
+      {
+        "name": "The Appearance Pair Rule",
+        "body": "Resolve every neutral and semantic role through the stylesheet's light/dark variables. Keep the selected desktop navigation treatment stable across appearances.",
+        "section": "colors"
+      },
+      {
+        "name": "The Operational Type Rule",
+        "body": "Establish hierarchy through heading size, label weight and row alignment. Do not turn utility labels into promotional eyebrows or display copy.",
+        "section": "typography"
+      },
+      {
+        "name": "The Flat Row Rule",
+        "body": "Preserve list relationships with alignment, whitespace and divider lines. Do not replace operational rows with descriptive cards.",
+        "section": "layout"
+      },
+      {
+        "name": "The Canonical Mark Rule",
+        "body": "Reuse the exact cState vector geometry. The wordmark originates in `../../cstate-web/public/brand/cstate.svg`; the application icon derives from `../../cstate-macos/Assets/AppIcon.svg`. The web wordmark adapts its lettering through `currentColor`. Do not redraw the logo, substitute text for it, or introduce a shipping raster replacement.",
+        "section": "shapes"
+      }
+    ],
+    "dos": [
+      "Do reuse the canonical cState SVG geometry and preserve the orange mark.",
+      "Do use the established light/dark roles for content, fields, actions and status.",
+      "Do keep operational content in aligned, flat rows with nearby actions.",
+      "Do preserve visible labels, keyboard focus and field-specific error feedback.",
+      "Do verify desktop and phone CSS viewports after meaningful visual changes."
+    ],
+    "donts": [
+      "Don't add descriptions to cards or introduce cards to explain ordinary operational rows.",
+      "Don't add unnecessary secondary labels, promotional eyebrows or generic SaaS copy.",
+      "Don't revive the rejected blue shell or replace cState with an invented identity.",
+      "Don't infer native macOS geometry or suite-wide rules from this browser console.",
+      "Don't turn screenshot backing-pixel dimensions into layout tokens; captures may reflect browser zoom and image scaling."
+    ]
+  }
+}

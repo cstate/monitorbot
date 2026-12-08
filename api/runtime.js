@@ -1,21 +1,144 @@
 import { ApiError, requireValue } from './errors.js';
+import { groups, validateMonitor } from '../monitoring/catalog.js';
+import { MonitorMetrics } from '../monitoring/metrics.js';
+import { Heartbeats } from '../monitoring/heartbeats.js';
+import { randomBytes } from 'node:crypto';
+import { redactDefinition, preserveRedactions } from '../monitoring/diagnostics.js';
 
 export class MonitorRuntime {
-  constructor({ config, checks, store, events }) {
-    Object.assign(this, { config, checks, store, events });
+  constructor({ config, checks, store, events, oncall, hasOpenLocalCycle = () => false }) {
+    Object.assign(this, { config, checks, store, events, oncall, hasOpenLocalCycle });
     this.running = false;
     this.lastRun = null;
     this.monitors = [];
-    for (const [type, group, key] of [['http', 'httpMonitor', 'urls'], ['ssl', 'sslMonitor', 'sites'],
-      ['dns', 'dnsMonitor', 'sites'], ['port', 'portMonitor', 'sites'], ['ping', 'pingMonitor', 'sites']]) {
+    this.metrics = new MonitorMetrics({ store });
+    this.heartbeats = new Heartbeats({ store });
+    this.lastChecked = new Map();
+    for (const [type, group, key] of groups) {
       (config[group]?.[key] || []).forEach((site, index) => {
         const id = site.id || `${type}-${index + 1}`;
         requireValue(typeof id === 'string' && /^[a-z0-9][a-z0-9-]{0,79}$/.test(id) && !this.monitors.some(m => m.id === id), 'Monitor ids must be unique slugs.');
-        this.monitors.push({ id, type, site: { ...site, id } });
+        if (!(store.data.excludedMonitorIds || []).includes(id)) this.monitors.push({ id, type, site: { ...site, id, ...(store.data.monitorOverrides?.[id] || {}) } });
       });
     }
+    for (const input of [...(config.monitors || []), ...(store.data.managedMonitors || [])]) {
+      const site = validateMonitor(input);
+      requireValue(!this.monitors.some(m => m.id === site.id), 'Monitor ids must be unique slugs.');
+      if (!(store.data.excludedMonitorIds || []).includes(site.id)) this.monitors.push({ id: site.id, type: site.type, site: { ...site, ...(store.data.monitorOverrides?.[site.id] || {}) } });
+    }
   }
-  list() { return this.monitors.map(({ id, type, site }) => ({ id, type, name: site.name, paused: this.store.data.paused.includes(id) })); }
+  find(id) { const monitor = this.monitors.find(m => m.id === id); requireValue(monitor, 'Monitor not found.', 404); return monitor; }
+  definition(id, { includeSecrets = false } = {}) {
+    const monitor = this.find(id), site = { ...monitor.site, id, type: monitor.type === 'port' ? 'tcp' : monitor.type };
+    return includeSecrets ? structuredClone(site) : redactDefinition(site);
+  }
+  export({ includeSecrets = false } = {}) { return { schemaVersion: 1, monitors: this.monitors.map(m => this.definition(m.id, { includeSecrets })),
+    archived: Object.values(this.store.data.monitorArchives || {}).map(m => ({ id: m.id, name: m.site.name, type: m.type, archivedAt: m.archivedAt })) }; }
+  async registryChange(action) {
+    return this.store.exclusive(() => {
+      requireValue(!this.running, 'Wait for the current monitor run before editing or archiving a monitor.', 409);
+      const before = this.store.data, monitors = this.monitors;
+      this.store.data = { ...before, managedMonitors: structuredClone(before.managedMonitors || []), monitorOverrides: structuredClone(before.monitorOverrides || {}),
+        monitorArchives: structuredClone(before.monitorArchives || {}), excludedMonitorIds: [...(before.excludedMonitorIds || [])], paused: [...before.paused] };
+      this.monitors = monitors.map(m => ({ ...m, site: structuredClone(m.site) }));
+      try { const result = action(); this.store.save(); return result; } catch (error) { this.store.data = before; this.monitors = monitors; throw error; }
+    });
+  }
+  async update(id, changes) {
+    requireValue(changes && typeof changes === 'object' && !Array.isArray(changes), 'Supply monitor changes.');
+    return this.registryChange(() => {
+      const monitor = this.find(id), type = monitor.type === 'port' ? 'tcp' : monitor.type;
+      this.assertNoPreparedWorkerResult(id);
+      requireValue(!changes.id || changes.id === id, 'Monitor id cannot change; clone it instead.');
+      requireValue(!changes.type || changes.type === type, 'Monitor type cannot change; clone it instead.');
+      const next = validateMonitor({ ...monitor.site, ...preserveRedactions(changes, monitor.site), id, type });this.validateWorkers?.(next);
+      if (!!monitor.site.workers?.length !== !!next.workers?.length) {
+        const remote = this.store.data.workerState?.monitors[id];
+        requireValue(!remote?.recordId || this.store.data.records[remote.recordId]?.state !== 'active',
+          'Finish the current remote incident before switching between worker and local checks. Recover the monitor or resolve its incident, then retry.', 409);
+        requireValue(!this.hasOpenLocalCycle(monitor),
+          'Recover the current local monitoring cycle before switching to workers, then retry.', 409);
+        if (remote) {
+          const workerState = this.store.data.workerState;
+          this.store.data.workerState = { ...workerState, monitors: { ...workerState.monitors } };
+          delete this.store.data.workerState.monitors[id];
+        }
+      }
+      monitor.site = next;
+      const managed = this.store.data.managedMonitors.findIndex(m => m.id === id);
+      if (managed >= 0) this.store.data.managedMonitors[managed] = next;
+      else this.store.data.monitorOverrides[id] = next;
+      if (changes.enabled !== undefined) { this.store.data.paused = this.store.data.paused.filter(value => value !== id); if (!next.enabled) this.store.data.paused.push(id); }
+      return { monitor: this.definition(id) };
+    });
+  }
+  async clone(id, input) {
+    requireValue(input && input.id && !this.monitors.some(m => m.id === input.id) && !this.store.data.monitorArchives?.[input.id], 'Choose an unused clone id.');
+    const site = this.definition(id, { includeSecrets: true });
+    const clone = { ...site, id: input.id, name: input.name || site.name + ' copy', enabled: false };
+    if (site.type === 'heartbeat') clone.secret = randomBytes(32).toString('base64url');
+    return this.addMonitors([clone]);
+  }
+  async archive(id) {
+    return this.registryChange(() => {
+      const monitor = this.find(id);
+      this.assertNoPreparedWorkerResult(id);
+      this.store.data.monitorArchives[id] = { ...monitor, archivedAt: new Date().toISOString() };
+      this.store.data.excludedMonitorIds = [...new Set([...this.store.data.excludedMonitorIds, id])];
+      this.store.data.managedMonitors = this.store.data.managedMonitors.filter(m => m.id !== id);
+      this.store.data.paused = this.store.data.paused.filter(value => value !== id);
+      this.monitors = this.monitors.filter(m => m.id !== id);
+      return { id, archived: true, historyRetained: true, incidentsUnchanged: true };
+    });
+  }
+  assertNoPreparedWorkerResult(id) {
+    requireValue(!Object.values(this.store.data.workerState?.jobs || {}).some(job => job.monitorId === id && job.status === 'prepared'),
+      'Wait for the prepared worker result to finish publishing before editing or archiving this monitor.', 409);
+  }
+  async restore(id) {
+    return this.registryChange(() => {
+      const monitor = this.store.data.monitorArchives[id]; requireValue(monitor && !this.monitors.some(m => m.id === id), 'Archived monitor not found.', 404);
+      const site = validateMonitor({ ...monitor.site, id, type: monitor.type === 'port' ? 'tcp' : monitor.type, enabled: false });
+      this.store.data.excludedMonitorIds = this.store.data.excludedMonitorIds.filter(value => value !== id);
+      this.store.data.monitorOverrides[id] = site;
+      // Persist a managed definition as well when the original came from an import.
+      const configured = groups.some(([type, group, key]) => (this.config[group]?.[key] || []).some((m,index) => (m.id || `${type}-${index+1}`) === id)) || (this.config.monitors || []).some(m => m.id === id);
+      if (!configured) this.store.data.managedMonitors.push(site);
+      this.monitors.push({ id, type: site.type, site }); delete this.store.data.monitorArchives[id];
+      if (!this.store.data.paused.includes(id)) this.store.data.paused.push(id);
+      return { monitor: this.definition(id), restored: true, paused: true };
+    });
+  }
+  async addMonitors(inputs) {
+    requireValue(Array.isArray(inputs) && inputs.length > 0 && inputs.length <= 1000, 'Supply 1–1000 monitors.');
+    const sites = inputs.map(validateMonitor);for(const site of sites)this.validateWorkers?.(site);
+    requireValue(new Set(sites.map(s=>s.id)).size === sites.length, 'Duplicate monitor ids.');
+    const added=sites.filter(s=>!this.monitors.some(m=>m.id===s.id) && !this.store.data.monitorArchives?.[s.id]);
+    await this.store.exclusive(() => {
+      const previous=this.store.data.managedMonitors;
+      this.store.data.managedMonitors = [...(previous || []),...added];
+      try{this.store.save();}catch(error){this.store.data.managedMonitors=previous;throw error;}
+      this.monitors.push(...added.map(site=>({id:site.id,type:site.type,site})));
+    });
+    return {added:added.map(s=>s.id),skipped:sites.filter(s=>!added.includes(s)).map(s=>s.id)};
+  }
+  async setEnabled(id, enabled) {
+    const monitor=this.monitors.find(m=>m.id===id);
+    requireValue(monitor,'Monitor not found.',404);
+    return this.store.exclusive(()=>{
+      const previous=structuredClone({site:monitor.site,managed:this.store.data.managedMonitors,paused:this.store.data.paused,overrides:this.store.data.monitorOverrides});
+      monitor.site.enabled=enabled;
+      const managed=(this.store.data.managedMonitors || []).find(m=>m.id===id);
+      if (managed) managed.enabled=enabled;
+      else this.store.data.monitorOverrides={...(this.store.data.monitorOverrides || {}),[id]:{...monitor.site}};
+      this.store.data.paused=this.store.data.paused.filter(value=>value!==id);
+      if (!enabled) this.store.data.paused.push(id);
+      try{this.store.save();}catch(error){monitor.site=previous.site;this.store.data.managedMonitors=previous.managed;this.store.data.paused=previous.paused;this.store.data.monitorOverrides=previous.overrides;throw error;}return {id,enabled};
+    });
+  }
+  list() { return this.monitors.map(({ id, type, site }) => ({ id, type, name: site.name,
+    interval: site.interval || this.config.checkInterval,workers:site.workers || [],unknown:!!site.workers?.length&&(!this.store.data.samples[id]?.length||Date.now()-this.store.data.samples[id].at(-1).at>Math.max(60000,2*(site.interval || this.config.checkInterval || 30000))), paused: site.enabled===false || this.store.data.paused.includes(id),
+    last: this.store.data.samples[id]?.at(-1) || null })); }
   async pause(id, paused) {
     requireValue(this.monitors.some(m => m.id === id), 'Monitor not found.', 404);
     return this.store.exclusive(() => {
@@ -27,7 +150,26 @@ export class MonitorRuntime {
       return { id, paused };
     });
   }
-  async run(id, lifecycle = {}) {
+  async acceptResult(monitor,value,{remote=false,recordEvents=true}={}){
+    const id=monitor.id;if(typeof value?.ok!=='boolean')return;
+    if(remote&&(this.store.data.samples[id] || []).some(s=>s.assignmentId===value.assignmentId)){await this.oncall?.result(monitor,value);return;}
+    await this.store.exclusive(async()=>{
+              const previousSamples=this.store.data.samples[id],previousEvents=this.store.data.events,previousMessages=structuredClone(this.store.data.subscriberMessages),previousTokens=structuredClone(this.store.data.subscriberTokens);
+              const previous=previousSamples?.at(-1);this.store.data.events=[...previousEvents];
+              try{
+                this.metrics.append(id, value, monitor.site.diagnostics,remote?{at:value.at,workerId:value.workerId,location:value.location,assignmentId:value.assignmentId,maxGapMs:Math.max(60000,2*(monitor.site.interval || this.config.checkInterval || 30000))}:{});
+                if(previous?.ok!==value.ok && (previous || !value.ok))await this.events?.enqueue('monitor.state.changed',{
+                  id,name:monitor.site.name,ok:value.ok,title:`${monitor.site.name}: ${value.ok?'recovered':'check failed'}`});
+                for(const publication of recordEvents?value.publications || []:[]) await this.events?.enqueue('record.published',publication);
+                this.store.save();
+              }catch(error){
+                if(previousSamples)this.store.data.samples[id]=previousSamples;else delete this.store.data.samples[id];
+                this.store.data.events=previousEvents;this.store.data.subscriberMessages=previousMessages;this.store.data.subscriberTokens=previousTokens;throw error;
+              }
+            });
+    await this.oncall?.result(monitor,value);
+  }
+  async run(id, lifecycle = {}, { scheduled = false } = {}) {
     if (this.running) throw new ApiError(409, 'A monitor run is already in progress.');
     const ids = Array.isArray(id) ? id : id ? [id] : this.monitors.map(m => m.id);
     requireValue(ids.every(value => this.monitors.some(m => m.id === value)), 'Monitor not found.', 404);
@@ -41,9 +183,17 @@ export class MonitorRuntime {
         const monitor = this.monitors.find(m => m.id === id);
         await lifecycle.beforeEach?.(id);
         const entry = { id, checked: [], failed: [], skipped: [] };
-        if (this.store.data.paused.includes(id)) { result.skipped.push(id); entry.skipped.push(id); }
+        if (monitor.site.workers?.length || monitor.site.enabled === false || this.store.data.paused.includes(id) ||
+          (scheduled && Date.now() - (this.lastChecked.get(id) || 0) < (monitor.site.interval || this.config.checkInterval || 0))) { result.skipped.push(id); entry.skipped.push(id); }
         else {
-          try { await this.checks[monitor.type](monitor.site); result.checked.push(id); entry.checked.push(id); }
+          try {
+            const checkedAt=Date.now();
+            const value = monitor.type === 'heartbeat' ? await this.heartbeats.inspect(monitor.site)
+              : await this.checks[monitor.type](monitor.site);
+            await this.acceptResult(monitor,value);
+            this.lastChecked.set(id, checkedAt);
+            result.checked.push(id); entry.checked.push(id);
+          }
           catch (error) {
             result.failed.push(id); entry.failed.push(id);
             console.error(`[${id}] Monitor execution/publication failed: ${error.message}`);
@@ -53,7 +203,7 @@ export class MonitorRuntime {
       }
       result.finishedAt = new Date().toISOString();
       this.lastRun = result;
-      await this.store.exclusive(async () => {
+      if(!scheduled || result.checked.length || result.failed.length)await this.store.exclusive(async () => {
         const previous = this.store.data.events;
         this.store.data.events = [...previous];
         try { await this.events?.enqueue('monitor.run.completed', result); this.store.save(); }

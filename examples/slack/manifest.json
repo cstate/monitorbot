@@ -1,0 +1,6 @@
+{
+  "display_information": {"name":"cState","description":"Private status updates and incident response"},
+  "features": {"slash_commands":[{"command":"/cstate","description":"Manage status updates and incident response","usage_hint":"help","url":"https://MONITORBOT_HOST/v1/slack/commands","should_escape":false}]},
+  "oauth_config": {"scopes":{"bot":["commands"]}},
+  "settings": {"interactivity":{"is_enabled":true,"request_url":"https://MONITORBOT_HOST/v1/slack/commands"},"org_deploy_enabled":false,"socket_mode_enabled":false}
+}

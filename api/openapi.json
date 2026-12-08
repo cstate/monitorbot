@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "cState MonitorBot optional API",
-    "version": "1.0.0",
-    "description": "Separate from the public cState read-only API. Disabled by default. Bearer tokens have read, write, or control scopes. Writes are dry-run until TESTMODE=false. Idempotency results are retained for 24 hours. Use HTTPS and keep tokens on trusted servers."
+    "version": "1.1.0-dev.0",
+    "description": "Optional private backend, separate from public static cState API 2.1. Disabled by default; TESTMODE=true previews publication. Operator bearer scopes or named owner/editor/responder/viewer roles are enforced on the server. Local sign-in uses revocable eight-hour HttpOnly SameSite=Strict cookies (Secure by default). Explicit trusted identity-proxy assertions are also optional. Worker bearer credentials only pull/report assigned probes. Record mutations require Idempotency-Key and current If-Match revisions; deduplication is retained for 24 hours. Ordinary JSON bodies are bounded to 128 KiB; imports/metrics 10 MiB, local mail 2 MiB, login/team 8 KiB, worker results 32 KiB. See docs/team-access-v7.md and docs/remote-workers-v7.md."
   },
   "servers": [
     {
@@ -13,6 +13,12 @@
   "security": [
     {
       "bearerAuth": []
+    },
+    {
+      "sessionCookie": []
+    },
+    {
+      "identityProxy": []
     }
   ],
   "paths": {
@@ -22,8 +28,15 @@
         "responses": {
           "200": {
             "description": "Managed records"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
           }
-        }
+        },
+        "x-required-scope": "read"
       },
       "post": {
         "summary": "Create a record",
@@ -57,8 +70,15 @@
           },
           "502": {
             "description": "Publisher failed; retry original request with the same key"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
           }
-        }
+        },
+        "x-required-scope": "write"
       }
     },
     "/v1/records/{id}": {
@@ -77,8 +97,15 @@
         "responses": {
           "200": {
             "description": "Record and ETag"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
           }
-        }
+        },
+        "x-required-scope": "read"
       },
       "patch": {
         "summary": "Update a managed record",
@@ -118,8 +145,15 @@
           },
           "412": {
             "description": "Missing or stale revision"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
           }
-        }
+        },
+        "x-required-scope": "write"
       }
     },
     "/v1/incidents": {
@@ -128,8 +162,15 @@
         "responses": {
           "200": {
             "description": "Managed records"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
           }
-        }
+        },
+        "x-required-scope": "read"
       },
       "post": {
         "summary": "Create a incident",
@@ -163,8 +204,15 @@
           },
           "502": {
             "description": "Publisher failed; retry original request with the same key"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
           }
-        }
+        },
+        "x-required-scope": "write"
       }
     },
     "/v1/incidents/{id}": {
@@ -183,8 +231,15 @@
         "responses": {
           "200": {
             "description": "Record and ETag"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
           }
-        }
+        },
+        "x-required-scope": "read"
       },
       "patch": {
         "summary": "Update a managed record",
@@ -224,8 +279,15 @@
           },
           "412": {
             "description": "Missing or stale revision"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
           }
-        }
+        },
+        "x-required-scope": "write"
       }
     },
     "/v1/incidents/{id}/resolve": {
@@ -274,8 +336,15 @@
         "responses": {
           "200": {
             "description": "Resolved or dry-run incident"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
           }
-        }
+        },
+        "x-required-scope": "write"
       }
     },
     "/v1/status": {
@@ -284,8 +353,15 @@
         "responses": {
           "200": {
             "description": "Service mode and monitor run status"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
           }
-        }
+        },
+        "x-required-scope": "read"
       }
     },
     "/v1/monitors": {
@@ -294,8 +370,44 @@
         "responses": {
           "200": {
             "description": "Configured monitor ids and pause state"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
           }
-        }
+        },
+        "x-required-scope": "read"
+      },
+      "post": {
+        "summary": "Add reviewed monitor definitions (control scope)",
+        "responses": {
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "201": {
+            "description": "Add reviewed monitor definitions (control scope)"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "x-required-scope": "control"
       }
     },
     "/v1/openapi.json": {
@@ -304,8 +416,15 @@
         "responses": {
           "200": {
             "description": "OpenAPI definition"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
           }
-        }
+        },
+        "x-required-scope": "read"
       }
     },
     "/v1/monitors/{id}/run": {
@@ -327,8 +446,15 @@
           },
           "409": {
             "description": "Run already in progress"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
           }
-        }
+        },
+        "x-required-scope": "control"
       }
     },
     "/v1/monitors/{id}/pause": {
@@ -350,8 +476,15 @@
           },
           "409": {
             "description": "Run already in progress"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
           }
-        }
+        },
+        "x-required-scope": "control"
       }
     },
     "/v1/monitors/{id}/resume": {
@@ -373,8 +506,15 @@
           },
           "409": {
             "description": "Run already in progress"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
           }
-        }
+        },
+        "x-required-scope": "control"
       }
     },
     "/v1/hooks/{id}": {
@@ -418,6 +558,2469 @@
           }
         }
       }
+    },
+    "/v1/imports": {
+      "get": {
+        "summary": "List seven import providers and suggestion link",
+        "responses": {
+          "200": {
+            "description": "List seven import providers and suggestion link"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "read"
+      }
+    },
+    "/v1/imports/preview": {
+      "post": {
+        "summary": "Preview a provider export without enabling checks",
+        "responses": {
+          "200": {
+            "description": "Preview a provider export without enabling checks"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "source",
+                  "export"
+                ],
+                "properties": {
+                  "source": {
+                    "type": "string",
+                    "enum": [
+                      "pingdom",
+                      "uptimerobot",
+                      "better-stack",
+                      "uptime-kuma",
+                      "hetrixtools",
+                      "sentry",
+                      "oh-dear"
+                    ]
+                  },
+                  "export": {
+                    "description": "Provider monitor export object or array"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/monitors/{id}/enable": {
+      "post": {
+        "summary": "Enable a monitor (control scope)",
+        "responses": {
+          "200": {
+            "description": "Enable a monitor (control scope)"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/monitors/{id}/disable": {
+      "post": {
+        "summary": "Disable a monitor (control scope)",
+        "responses": {
+          "200": {
+            "description": "Disable a monitor (control scope)"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/monitors/{id}/uptime": {
+      "get": {
+        "summary": "Read observed availability and timestamped samples",
+        "responses": {
+          "200": {
+            "description": "Read observed availability and timestamped samples"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        ],
+        "x-required-scope": "read"
+      }
+    },
+    "/v1/monitors/{id}/metrics": {
+      "get": {
+        "summary": "Read observed availability and timestamped samples",
+        "responses": {
+          "200": {
+            "description": "Read observed availability and timestamped samples"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        ],
+        "x-required-scope": "read"
+      }
+    },
+    "/v1/monitors/{id}/heartbeat": {
+      "get": {
+        "summary": "Read heartbeat URL (control scope; contains secret)",
+        "responses": {
+          "200": {
+            "description": "Read heartbeat URL (control scope; contains secret)"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/heartbeats/{id}/{secret}/{action}": {
+      "get": {
+        "summary": "Signal job start, success or failure",
+        "responses": {
+          "200": {
+            "description": "Signal job start, success or failure"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Insufficient scope"
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "secret",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "action",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "start",
+                "success",
+                "fail"
+              ]
+            }
+          }
+        ],
+        "security": []
+      },
+      "head": {
+        "summary": "Signal job start, success or failure",
+        "responses": {
+          "200": {
+            "description": "Signal job start, success or failure"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Insufficient scope"
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "secret",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "action",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "start",
+                "success",
+                "fail"
+              ]
+            }
+          }
+        ],
+        "security": []
+      },
+      "post": {
+        "summary": "Signal job start, success or failure",
+        "responses": {
+          "200": {
+            "description": "Signal job start, success or failure"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Insufficient scope"
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "secret",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "action",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "start",
+                "success",
+                "fail"
+              ]
+            }
+          }
+        ],
+        "security": []
+      }
+    },
+    "/v1/components": {
+      "get": {
+        "summary": "Read synchronized or monitor-derived components",
+        "responses": {
+          "200": {
+            "description": "Read synchronized or monitor-derived components"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "read"
+      }
+    },
+    "/v1/components/sync": {
+      "post": {
+        "summary": "Publish generated inventory; opt in with params.monitorBotComponents",
+        "responses": {
+          "200": {
+            "description": "Publish generated inventory; opt in with params.monitorBotComponents"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "systems": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "name"
+                      ],
+                      "properties": {
+                        "name": {
+                          "type": "string"
+                        },
+                        "category": {
+                          "type": "string"
+                        },
+                        "link": {
+                          "type": "string",
+                          "format": "uri"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-required-scope": "write"
+      }
+    },
+    "/v1/oncall": {
+      "get": {
+        "summary": "Read members, schedules, pages, covers and delivery status",
+        "responses": {
+          "200": {
+            "description": "Read members, schedules, pages, covers and delivery status"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "read"
+      }
+    },
+    "/v1/oncall/members": {
+      "post": {
+        "summary": "Create or update members (control scope)",
+        "responses": {
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "201": {
+            "description": "Create or update members (control scope)"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/oncall/schedules": {
+      "post": {
+        "summary": "Create or update schedules (control scope)",
+        "responses": {
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "201": {
+            "description": "Create or update schedules (control scope)"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/oncall/pages": {
+      "post": {
+        "summary": "Trigger an on-call page",
+        "responses": {
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "201": {
+            "description": "Create or update pages (control scope)"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "x-required-scope": "respond"
+      }
+    },
+    "/v1/oncall/covers": {
+      "post": {
+        "summary": "Request shift cover",
+        "responses": {
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "201": {
+            "description": "Create or update covers (control scope)"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "x-required-scope": "respond"
+      }
+    },
+    "/v1/oncall/routes": {
+      "post": {
+        "summary": "Create or update routes (control scope)",
+        "responses": {
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "201": {
+            "description": "Create or update routes (control scope)"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/oncall/pages/{id}/acknowledge": {
+      "post": {
+        "summary": "Acknowledge an on-call page",
+        "responses": {
+          "200": {
+            "description": "Acknowledge an on-call page"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-required-scope": "respond"
+      }
+    },
+    "/v1/oncall/pages/{id}/resolve": {
+      "post": {
+        "summary": "Resolve an on-call page",
+        "responses": {
+          "200": {
+            "description": "Resolve an on-call page"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-required-scope": "respond"
+      }
+    },
+    "/v1/oncall/covers/{id}/accept": {
+      "post": {
+        "summary": "Accept cover and apply schedule override",
+        "responses": {
+          "200": {
+            "description": "Accept cover and apply schedule override"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "x-required-scope": "respond"
+      }
+    },
+    "/v1/integrations/{id}/events": {
+      "post": {
+        "summary": "Accept configured provider alert/recovery events (write scope)",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Accepted, replayed or ignored alert transitions"
+          },
+          "400": {
+            "description": "Invalid payload"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Integration not configured"
+          }
+        },
+        "x-required-scope": "write"
+      }
+    },
+    "/v1/heartbeats/{id}/{secret}": {
+      "get": {
+        "summary": "Signal job start, success or failure",
+        "responses": {
+          "200": {
+            "description": "Signal job start, success or failure"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Insufficient scope"
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "secret",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": []
+      },
+      "head": {
+        "summary": "Signal job start, success or failure",
+        "responses": {
+          "200": {
+            "description": "Signal job start, success or failure"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Insufficient scope"
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "secret",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": []
+      },
+      "post": {
+        "summary": "Signal job start, success or failure",
+        "responses": {
+          "200": {
+            "description": "Signal job start, success or failure"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Insufficient scope"
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "secret",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "security": []
+      }
+    },
+    "/v1/public/capabilities": {
+      "get": {
+        "summary": "Get optional public capabilities",
+        "responses": {
+          "200": {
+            "description": "Persisted result or capabilities"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid/expired token"
+          },
+          "403": {
+            "description": "Origin or scope not allowed"
+          }
+        },
+        "security": []
+      }
+    },
+    "/v1/subscriptions": {
+      "post": {
+        "summary": "Request email confirmation; never returns subscriber data",
+        "responses": {
+          "200": {
+            "description": "Persisted result or capabilities"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid/expired token"
+          },
+          "403": {
+            "description": "Origin or scope not allowed"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
+    "/v1/subscriptions/manage": {
+      "post": {
+        "summary": "Inspect, confirm, update or unsubscribe with a single-use management token",
+        "responses": {
+          "200": {
+            "description": "Persisted result or capabilities"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid/expired token"
+          },
+          "403": {
+            "description": "Origin or scope not allowed"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
+    "/v1/subscriptions/push": {
+      "post": {
+        "summary": "Register a browser-issued push subscription",
+        "responses": {
+          "200": {
+            "description": "Persisted result or capabilities"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Invalid/expired token"
+          },
+          "403": {
+            "description": "Origin or scope not allowed"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "security": []
+      }
+    },
+    "/v1/subscribers": {
+      "get": {
+        "summary": "Search private subscribers; control scope required",
+        "responses": {
+          "200": {
+            "description": "Persisted result or capabilities"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "control"
+      },
+      "post": {
+        "summary": "Add a consented configured delivery destination; control scope required",
+        "responses": {
+          "200": {
+            "description": "Persisted result or capabilities"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "201": {
+            "description": "Consented destination created"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/subscribers/import": {
+      "post": {
+        "summary": "Import CSV or JSON without delivery or activation; control scope required",
+        "responses": {
+          "200": {
+            "description": "Persisted result or capabilities"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/subscribers/export": {
+      "get": {
+        "summary": "Export private email subscriber CSV; control scope required",
+        "responses": {
+          "200": {
+            "description": "Persisted result or capabilities"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/subscribers/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "patch": {
+        "summary": "Update private subscriber preferences/status; control scope required",
+        "responses": {
+          "200": {
+            "description": "Persisted result or capabilities"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/metrics": {
+      "get": {
+        "summary": "List private metric definitions and series",
+        "responses": {
+          "200": {
+            "description": "Metric document or operation result"
+          },
+          "400": {
+            "description": "Invalid metric definition"
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "502": {
+            "description": "Collector response rejected"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "x-required-scope": "read"
+      },
+      "post": {
+        "summary": "Ingest numeric or null samples; control scope",
+        "responses": {
+          "200": {
+            "description": "Metric document or operation result"
+          },
+          "400": {
+            "description": "Invalid metric definition"
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "502": {
+            "description": "Collector response rejected"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/metrics/publish": {
+      "post": {
+        "summary": "Publish explicitly public series to the fixed site data path; control scope",
+        "responses": {
+          "200": {
+            "description": "Metric document or operation result"
+          },
+          "400": {
+            "description": "Invalid metric definition"
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "502": {
+            "description": "Collector response rejected"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/metrics/from-monitors": {
+      "post": {
+        "summary": "Prepare selected probe latency/availability aggregates; control scope",
+        "responses": {
+          "200": {
+            "description": "Metric document or operation result"
+          },
+          "400": {
+            "description": "Invalid metric definition"
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "502": {
+            "description": "Collector response rejected"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/metrics/collect": {
+      "post": {
+        "summary": "Run configured read-only metric collectors; control scope",
+        "responses": {
+          "200": {
+            "description": "Metric document or operation result"
+          },
+          "400": {
+            "description": "Invalid metric definition"
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "502": {
+            "description": "Collector response rejected"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/monitors/{id}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Read a redacted monitor definition",
+        "responses": {
+          "200": {
+            "description": "Private operator result; control scope required."
+          },
+          "400": {
+            "description": "Invalid fields"
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Monitor not found"
+          },
+          "409": {
+            "description": "Monitor is running or conflicts with the registry"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "x-required-scope": "control"
+      },
+      "patch": {
+        "summary": "Edit a monitor without changing its id or type",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Private operator result; control scope required."
+          },
+          "400": {
+            "description": "Invalid fields"
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Monitor not found"
+          },
+          "409": {
+            "description": "Monitor is running or conflicts with the registry"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "x-required-scope": "control"
+      },
+      "delete": {
+        "summary": "Archive a monitor, retaining history and public incidents",
+        "responses": {
+          "200": {
+            "description": "Private operator result; control scope required."
+          },
+          "400": {
+            "description": "Invalid fields"
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Monitor not found"
+          },
+          "409": {
+            "description": "Monitor is running or conflicts with the registry"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/monitors/export": {
+      "get": {
+        "summary": "Export active and archived monitors; credentials redacted by default",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "includeSecrets",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            },
+            "description": "Explicit control-only full export. Treat the downloaded file as a credential."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Private operator result; control scope required."
+          },
+          "400": {
+            "description": "Invalid fields"
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Monitor not found"
+          },
+          "409": {
+            "description": "Monitor is running or conflicts with the registry"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/monitors/{id}/clone": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Clone with a new id, paused, and a new heartbeat secret",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Private operator result; control scope required."
+          },
+          "400": {
+            "description": "Invalid fields"
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Monitor not found"
+          },
+          "409": {
+            "description": "Monitor is running or conflicts with the registry"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/monitors/{id}/archive": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Archive without deleting samples or resolving public incidents",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Private operator result; control scope required."
+          },
+          "400": {
+            "description": "Invalid fields"
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Monitor not found"
+          },
+          "409": {
+            "description": "Monitor is running or conflicts with the registry"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/monitors/{id}/restore": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Restore an archived monitor paused",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Private operator result; control scope required."
+          },
+          "400": {
+            "description": "Invalid fields"
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Monitor not found"
+          },
+          "409": {
+            "description": "Monitor is running or conflicts with the registry"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/records/preview": {
+      "post": {
+        "summary": "Normalize and preview Markdown/path without writing or publishing",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecordInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Validated record, markdown, filePath and preview true"
+          },
+          "400": {
+            "description": "Invalid record"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "write"
+      }
+    },
+    "/v1/responses/{id}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Private lead/responders, action items and response timeline",
+        "responses": {
+          "200": {
+            "description": "Private response"
+          },
+          "400": {
+            "description": "Invalid fields"
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "x-required-scope": "read"
+      },
+      "patch": {
+        "summary": "Assign lead/responders, add/update action item or append a private note",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Private response"
+          },
+          "400": {
+            "description": "Invalid fields"
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "x-required-scope": "respond"
+      }
+    },
+    "/v1/responses/{id}/postmortem": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Prepare a resolved incident/page postmortem draft; excludes private response notes",
+        "responses": {
+          "200": {
+            "description": "Private response"
+          },
+          "400": {
+            "description": "Invalid fields"
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "x-required-scope": "read"
+      }
+    },
+    "/v1/oncall/calendar": {
+      "get": {
+        "summary": "Personal/schedule upcoming shift events and UTC iCalendar",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "memberId",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "scheduleId",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "from",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "to",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Private response"
+          },
+          "400": {
+            "description": "Invalid fields"
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "x-required-scope": "read"
+      }
+    },
+    "/v1/oncall/preview": {
+      "post": {
+        "summary": "Validate and preview a seven-day timezone-aware schedule without saving",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Private response"
+          },
+          "400": {
+            "description": "Invalid fields"
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/maintenance": {
+      "get": {
+        "summary": "List private maintenance automation",
+        "responses": {
+          "200": {
+            "description": "Private response"
+          },
+          "400": {
+            "description": "Invalid fields"
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "x-required-scope": "read"
+      },
+      "post": {
+        "summary": "Configure reminders/optional transitions for an existing maintenance record and its published window",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Private response"
+          },
+          "400": {
+            "description": "Invalid fields"
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "x-required-scope": "write"
+      }
+    },
+    "/v1/maintenance/calendar": {
+      "get": {
+        "summary": "Download maintenance iCalendar content",
+        "responses": {
+          "200": {
+            "description": "Private response"
+          },
+          "400": {
+            "description": "Invalid fields"
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Not found"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "x-required-scope": "read"
+      }
+    },
+    "/v1/mail/{source}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "source",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Trusted write-token mail pipe: MIME preview or explicit configured publication; From never authorizes",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "message/rfc822": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Preview or managed incident result"
+          },
+          "400": {
+            "description": "Invalid MIME/thread/action"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "write"
+      }
+    },
+    "/v1/slack/commands": {
+      "post": {
+        "summary": "Optional signed Slack slash commands/block interactions; fixed workspace/user scopes",
+        "security": [],
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-Slack-Request-Timestamp",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Slack-Signature",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Durably queued ephemeral acknowledgement; result follows through signed response URL"
+          },
+          "401": {
+            "description": "Invalid/stale signature"
+          },
+          "403": {
+            "description": "Unknown workspace/user/action scope"
+          }
+        }
+      }
+    },
+    "/v1/subscribers/deliveries": {
+      "get": {
+        "summary": "Private pending customer delivery status without management tokens/body",
+        "responses": {
+          "200": {
+            "description": "Private control-scoped queue"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/migrations/preview": {
+      "post": {
+        "summary": "Validate canonical JSON/CSV or documented Statuspage history without changing data",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "document": {
+                    "$ref": "#/components/schemas/MigrationDocument"
+                  }
+                },
+                "required": [
+                  "document"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Private control-scoped result"
+          },
+          "400": {
+            "description": "Invalid source document"
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "409": {
+            "description": "Preview mismatch, import conflict or dry run"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/migrations/apply": {
+      "post": {
+        "summary": "Apply exact reviewed document: paused monitors, retained history, no notification events",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "document": {
+                    "$ref": "#/components/schemas/MigrationDocument"
+                  },
+                  "expectedHash": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  }
+                },
+                "required": [
+                  "document",
+                  "expectedHash"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Private control-scoped result"
+          },
+          "400": {
+            "description": "Invalid source document"
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "409": {
+            "description": "Preview mismatch, import conflict or dry run"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/upstreams": {
+      "post": {
+        "summary": "Ingest validated private upstream snapshots",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "components": {
+                    "type": "array",
+                    "maxItems": 100,
+                    "items": {
+                      "$ref": "#/components/schemas/Upstream"
+                    }
+                  }
+                },
+                "required": [
+                  "components"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Private control-scoped result"
+          },
+          "400": {
+            "description": "Invalid source document"
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "409": {
+            "description": "Preview mismatch, import conflict or dry run"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "x-required-scope": "control"
+      },
+      "get": {
+        "summary": "Read private upstream snapshots and configured source labels",
+        "responses": {
+          "200": {
+            "description": "Private control-scoped result"
+          },
+          "400": {
+            "description": "Invalid source document"
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "409": {
+            "description": "Preview mismatch, import conflict or dry run"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/upstreams/collect": {
+      "post": {
+        "summary": "Collect configured read-only public JSON/feed sources",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Private control-scoped result"
+          },
+          "400": {
+            "description": "Invalid source document"
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "409": {
+            "description": "Preview mismatch, import conflict or dry run"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/upstreams/publish": {
+      "post": {
+        "summary": "Publish explicitly public upstream snapshots to fixed data path",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Private control-scoped result"
+          },
+          "400": {
+            "description": "Invalid source document"
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "409": {
+            "description": "Preview mismatch, import conflict or dry run"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/migrations/export": {
+      "get": {
+        "summary": "Private canonical backup, excluding tokens/notes/detailed diagnostics; optional explicit full monitor credentials",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "includeSecrets",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Private control-scoped result"
+          },
+          "400": {
+            "description": "Invalid source document"
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "409": {
+            "description": "Preview mismatch, import conflict or dry run"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/auth/capabilities": {
+      "get": {
+        "summary": "Discover enabled sign-in methods",
+        "x-required-scope": "public",
+        "responses": {
+          "200": {
+            "description": "Successful response."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Role or credential cannot perform this action."
+          }
+        },
+        "security": []
+      }
+    },
+    "/v1/auth/login": {
+      "post": {
+        "summary": "Sign in to a provisioned local account",
+        "x-required-scope": "public",
+        "responses": {
+          "200": {
+            "description": "Successful response."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Role or credential cannot perform this action."
+          },
+          "429": {
+            "description": "Sign-in rate limit; wait one minute."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Login"
+              }
+            }
+          }
+        },
+        "security": [],
+        "description": "At most five attempts per username and client per minute. Returns user and Set-Cookie; no password/token in JSON. 8 KiB body limit."
+      }
+    },
+    "/v1/auth/me": {
+      "get": {
+        "summary": "Read the current principal and capabilities",
+        "x-required-scope": "read",
+        "responses": {
+          "200": {
+            "description": "Successful response."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Role or credential cannot perform this action."
+          }
+        }
+      }
+    },
+    "/v1/auth/logout": {
+      "post": {
+        "summary": "Revoke the current cookie session",
+        "x-required-scope": "read",
+        "responses": {
+          "200": {
+            "description": "Successful response."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Role or credential cannot perform this action."
+          }
+        },
+        "description": "Scripts retain bearer tokens until operator configuration revokes them."
+      }
+    },
+    "/v1/team": {
+      "get": {
+        "summary": "List private local account metadata",
+        "x-required-scope": "admin",
+        "responses": {
+          "200": {
+            "description": "Successful response."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Role or credential cannot perform this action."
+          }
+        }
+      },
+      "post": {
+        "summary": "Create/update/disable a local account; revoke its sessions",
+        "x-required-scope": "admin",
+        "responses": {
+          "200": {
+            "description": "Successful response."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Role or credential cannot perform this action."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UserInput"
+              }
+            }
+          }
+        },
+        "description": "Owner role required. New users need a password. Keep an active owner. 8 KiB body limit. Offline CLI provisioning requires stopping daemon first."
+      }
+    },
+    "/v1/team/audit": {
+      "get": {
+        "summary": "Read the bounded private mutation audit",
+        "x-required-scope": "admin",
+        "responses": {
+          "200": {
+            "description": "Successful response."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Role or credential cannot perform this action."
+          }
+        }
+      }
+    },
+    "/v1/workers": {
+      "get": {
+        "summary": "Read configured worker freshness and monitor observations",
+        "x-required-scope": "read",
+        "responses": {
+          "200": {
+            "description": "Successful response."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Role or credential cannot perform this action."
+          }
+        }
+      }
+    },
+    "/v1/workers/pull": {
+      "get": {
+        "summary": "Pull one assigned probe",
+        "x-required-scope": "worker",
+        "responses": {
+          "200": {
+            "description": "Successful response."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Role or credential cannot perform this action."
+          }
+        },
+        "security": [
+          {
+            "workerAuth": []
+          }
+        ],
+        "description": "Only this worker token. Returns assignment or null; missing workers are Unknown. Request secrets stay private to worker/coordinator."
+      }
+    },
+    "/v1/workers/results": {
+      "post": {
+        "summary": "Report or resume an assigned result",
+        "x-required-scope": "worker",
+        "responses": {
+          "200": {
+            "description": "Successful response."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Role or credential cannot perform this action."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerResult"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "workerAuth": []
+          }
+        ],
+        "description": "32 KiB limit. Rejects wrong worker/monitor, expired lease or invalid timestamp. Prepared results survive restart; completed assignment replay returns accepted without duplicate publication."
+      }
     }
   },
   "components": {
@@ -430,6 +3033,23 @@
         "type": "apiKey",
         "in": "header",
         "name": "X-CState-Signature"
+      },
+      "sessionCookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "cstate_session",
+        "description": "Optional local sign-in; provision users with monitorbot user set. Revoked on password/role/disable changes."
+      },
+      "workerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Dedicated configured worker token; no operator routes."
+      },
+      "identityProxy": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-CState-Proxy-Key",
+        "description": "Only explicit trusted network peers plus X-Auth-Request-User mapped identities. Never accept user-supplied forwarding headers."
       }
     },
     "schemas": {
@@ -505,6 +3125,21 @@
           "body": {
             "type": "string",
             "maxLength": 100000
+          },
+          "scheduledStart": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Maintenance window with explicit timezone; requires kind maintenance and both ends."
+          },
+          "scheduledEnd": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Maintenance window with explicit timezone; requires kind maintenance and both ends."
+          },
+          "resolvedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Optional original resolution timestamp for completed incidents; immutable after resolution."
           }
         }
       },
@@ -579,6 +3214,399 @@
             "maxLength": 100000
           }
         }
+      },
+      "Monitor": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "type"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "http",
+              "api",
+              "heartbeat",
+              "ping",
+              "tcp",
+              "udp",
+              "dns",
+              "ssl"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "url": {
+            "type": "string"
+          },
+          "interval": {
+            "type": "number",
+            "minimum": 1000,
+            "description": "Milliseconds"
+          },
+          "period": {
+            "type": "number",
+            "minimum": 1,
+            "description": "Heartbeat period in seconds"
+          },
+          "grace": {
+            "type": "number",
+            "minimum": 0
+          },
+          "assertions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "workers": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "description": "Configured worker ids; empty uses local probes. Heartbeats cannot use workers."
+          }
+        }
+      },
+      "User": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "owner",
+              "editor",
+              "responder",
+              "viewer"
+            ]
+          },
+          "memberId": {
+            "type": "string",
+            "nullable": true
+          },
+          "disabled": {
+            "type": "boolean"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "username",
+          "role"
+        ]
+      },
+      "UserInput": {
+        "type": "object",
+        "properties": {
+          "username": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "owner",
+              "editor",
+              "responder",
+              "viewer"
+            ]
+          },
+          "password": {
+            "type": "string",
+            "minLength": 12,
+            "maxLength": 1024,
+            "writeOnly": true
+          },
+          "memberId": {
+            "type": "string",
+            "nullable": true
+          },
+          "disabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "username",
+          "name",
+          "role"
+        ]
+      },
+      "Login": {
+        "type": "object",
+        "properties": {
+          "username": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "password": {
+            "type": "string",
+            "maxLength": 1024,
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "username",
+          "password"
+        ],
+        "additionalProperties": false
+      },
+      "WorkerAssignment": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "monitorId": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "http",
+              "api",
+              "tcp",
+              "port",
+              "udp",
+              "dns",
+              "ping",
+              "ssl"
+            ]
+          },
+          "site": {
+            "type": "object",
+            "description": "Configured probe only; contains request secrets needed by this trusted worker. Never publish or log it."
+          },
+          "resume": {
+            "type": "boolean"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "monitorId",
+          "type",
+          "site",
+          "expiresAt"
+        ]
+      },
+      "WorkerResult": {
+        "type": "object",
+        "properties": {
+          "assignmentId": {
+            "type": "string"
+          },
+          "monitorId": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+          },
+          "workerId": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+          },
+          "sampledAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "latencyMs": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 300000,
+            "nullable": true
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 1000
+          },
+          "diagnostics": {
+            "type": "object",
+            "properties": {
+              "statusCode": {
+                "type": "integer",
+                "minimum": 100,
+                "maximum": 599
+              },
+              "headers": {
+                "type": "object"
+              },
+              "body": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "statusCode"
+            ]
+          }
+        },
+        "required": [
+          "assignmentId",
+          "monitorId",
+          "workerId"
+        ],
+        "additionalProperties": false,
+        "description": "Fresh results also require sampledAt, ok and latencyMs. A prepared assignment can resume with the three identifiers only; frozen result is replayed without re-probing."
+      },
+      "MigrationDocument": {
+        "type": "object",
+        "properties": {
+          "schemaVersion": {
+            "type": "integer",
+            "enum": [
+              1
+            ]
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "cstate-export"
+            ]
+          },
+          "records": {
+            "type": "array",
+            "maxItems": 1000,
+            "items": {
+              "$ref": "#/components/schemas/RecordInput"
+            }
+          },
+          "monitors": {
+            "type": "array",
+            "maxItems": 1000,
+            "items": {
+              "$ref": "#/components/schemas/Monitor"
+            }
+          },
+          "samples": {
+            "type": "array",
+            "maxItems": 100000,
+            "items": {
+              "type": "object",
+              "properties": {
+                "monitorId": {
+                  "type": "string",
+                  "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+                },
+                "at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "ok": {
+                  "type": "boolean"
+                },
+                "latencyMs": {
+                  "type": "number",
+                  "nullable": true
+                }
+              }
+            }
+          },
+          "subscribers": {
+            "type": "array",
+            "maxItems": 10000,
+            "items": {
+              "type": "object"
+            }
+          },
+          "incidentCSV": {
+            "type": "string"
+          },
+          "sampleCSV": {
+            "type": "string"
+          },
+          "subscriberCSV": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "schemaVersion",
+          "kind"
+        ],
+        "description": "Private export/import. Records need explicit ids and original dates. Preview returns hash/conflicts; apply requires matching expectedHash, writes no events, restores monitors paused, active imported subscribers become pending."
+      },
+      "Upstream": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string",
+            "format": "uri"
+          },
+          "source": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "notice",
+              "disrupted",
+              "down",
+              "unknown"
+            ]
+          },
+          "observedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "maxAgeSeconds": {
+            "type": "number",
+            "minimum": 60,
+            "default": 900
+          },
+          "public": {
+            "type": "boolean",
+            "default": false
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "url",
+          "status",
+          "observedAt"
+        ]
       }
     }
   }

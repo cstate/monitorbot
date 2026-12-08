@@ -1,0 +1,93 @@
+{
+  "runningMethod": "server",
+  "checkInterval": 30000,
+  "testMode": true,
+  "monitors": [
+    {
+      "id": "website",
+      "name": "Website",
+      "type": "http",
+      "url": "http://127.0.0.1:9000/health",
+      "expectStatus": 200,
+      "enabled": false,
+      "interval": 30000
+    },
+    {
+      "id": "api",
+      "name": "API",
+      "type": "api",
+      "url": "http://127.0.0.1:9000/ready",
+      "assertions": [
+        {
+          "type": "json",
+          "path": "ready",
+          "operator": "equals",
+          "value": true
+        }
+      ],
+      "enabled": false,
+      "interval": 30000
+    },
+    {
+      "id": "backup",
+      "name": "Backup",
+      "type": "heartbeat",
+      "period": 3600,
+      "grace": 120,
+      "secret": "replace-this-fixture-with-a-random-secret-before-enabling",
+      "enabled": false,
+      "interval": 30000
+    },
+    {
+      "id": "ping",
+      "name": "Ping",
+      "type": "ping",
+      "host": "127.0.0.1",
+      "enabled": false,
+      "interval": 30000
+    },
+    {
+      "id": "tcp",
+      "name": "TCP",
+      "type": "tcp",
+      "host": "127.0.0.1",
+      "portConfig": {
+        "port": 9000
+      },
+      "enabled": false,
+      "interval": 30000
+    },
+    {
+      "id": "udp",
+      "name": "UDP",
+      "type": "udp",
+      "host": "127.0.0.1",
+      "udpConfig": {
+        "port": 9001,
+        "payload": "ping",
+        "expect": "pong"
+      },
+      "enabled": false,
+      "interval": 30000
+    },
+    {
+      "id": "dns",
+      "name": "DNS",
+      "type": "dns",
+      "dnsConfig": {
+        "host": "localhost",
+        "recordType": "A"
+      },
+      "enabled": false,
+      "interval": 30000
+    },
+    {
+      "id": "tls",
+      "name": "TLS",
+      "type": "ssl",
+      "url": "https://localhost:9443",
+      "enabled": false,
+      "interval": 30000
+    }
+  ]
+}

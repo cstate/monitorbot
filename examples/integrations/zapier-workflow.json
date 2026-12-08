@@ -1,0 +1,7 @@
+{
+  "format":"cstate-workflow-recipe-v1",
+  "name":"cState incident round trip",
+  "installed":false,
+  "inbound":{"app":"Webhooks by Zapier","event":"Custom Request","method":"POST","url":"https://MONITORBOT_HOST/v1/integrations/zapier/events","headers":{"Authorization":"Bearer WRITE_SCOPED_TOKEN","Content-Type":"application/json"},"failure":{"id":"UNIQUE_OUTAGE_CYCLE","ok":false,"title":"Public API failure"},"recovery":{"id":"UNIQUE_OUTAGE_CYCLE","ok":true,"title":"Public API recovered"}},
+  "outbound":{"app":"Webhooks by Zapier","event":"Catch Hook","sourceEvent":"record.published","fields":["id","type","data.title","data.state","data.affected"],"note":"MonitorBot signs outbound events. Verify the raw signature in an operator-controlled relay before sending to a workflow that requires authenticated source proof."}
+}

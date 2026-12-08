@@ -1,0 +1,16 @@
+{
+  "fixtureVersion": "2026-10-30",
+  "source": "https://docs.dynatrace.com/docs/analyze-explore-automate/notifications-and-alerting/problem-notifications/webhook-integration",
+  "shape": "custom-template",
+  "authentication": "Dedicated write bearer; operator relay required when vendor cannot set Authorization",
+  "failure": {
+    "PID": "cycle-1",
+    "State": "OPEN",
+    "ProblemTitle": "Public API"
+  },
+  "recovery": {
+    "PID": "cycle-1",
+    "State": "RESOLVED",
+    "ProblemTitle": "Public API"
+  }
+}

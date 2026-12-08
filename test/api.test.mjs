@@ -52,6 +52,8 @@ test('authenticated write API, all v7 records, edits, recovery and durable repla
     assert.equal((await f.request('/v1/status', { headers: { Origin: 'https://evil.invalid' } })).status, 403);
     assert.equal((await f.request('/v1/records', { method: 'POST', body: { title: 'No' }, headers: { Authorization: 'Bearer ' + 'read-only-'.repeat(5) } })).status, 403);
     assert.equal((await f.request('/v1/status')).data.dryRun, false);
+    const preview = await f.request('/v1/records/preview', { method: 'POST', body: { record: { id: 'preview-only', title: 'Preview without publication', recordType: 'agent-run', body: 'Local draft.' } } });
+    assert.equal(preview.status, 200); assert.equal(preview.data.preview, true); assert.match(preview.data.markdown, /Local draft/); assert.equal(f.writes.length, 0); assert.equal(f.records.list().length, 0);
     for (const recordType of Object.keys(recordSections)) {
       const result = await f.request('/v1/records', { method: 'POST', body: { id: recordType, recordType, title: 'A "quoted" title\n---', affected: ['API'], body: 'A public update.', pin: true } });
       assert.equal(result.status, 201, JSON.stringify(result));

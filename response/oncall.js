@@ -1,0 +1,206 @@
+import { randomUUID } from 'node:crypto';
+import {serviceAccess} from '../api/access.js';
+import { requireValue } from '../api/errors.js';
+import {validateSchedule,who,shifts,routeMatches} from './schedule.js';
+import {calendar} from './calendar.js';
+
+const minute = 60000;
+const slug = /^[a-z0-9][a-z0-9-]{0,79}$/;
+function timestamp(value, name) { const parsed=Date.parse(value);requireValue(Number.isFinite(parsed),`Invalid ${name}.`);return parsed; }
+export class OnCall {
+  constructor({store,now=Date.now,deliver,dryRun=true}) {
+    Object.assign(this,{store,now,deliver,dryRun});
+    store.data.oncall ||= {members:{},schedules:{},routes:[],pages:{},covers:{},notifications:[],sent:{},lastTick:null};
+    this.running=false;
+  }
+  get data(){return this.store.data.oncall;}
+  async change(action){
+    return this.store.exclusive(()=>{
+      const previous=structuredClone(this.data);
+      try{const result=action();this.store.save();return result;}
+      catch(error){this.store.data.oncall=previous;throw error;}
+    });
+  }
+  list(){return {...this.data,notifications:this.data.notifications.map(n=>({...n,lastError:n.lastError?'Delivery failed; verify the configured channel.':undefined})),
+    current:Object.values(this.data.schedules).map(s=>({scheduleId:s.id,member:this.who(s,this.now()),shifts:this.shifts(s,this.now(),this.now()+7*86400000)}))};}
+  async member(input,principal){serviceAccess(principal,'control');return this.change(()=>{
+    requireValue(slug.test(input.id || '') && input.name,'Member needs an id and name.');
+    requireValue(typeof input.email==='string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email),'Member needs an email address.');
+    requireValue(input.push?.channel==='ntfy' && input.push.url,'Configure an ntfy push topic for on-call members.');
+    const values=input.preferences?.reminders || [];
+    requireValue(Array.isArray(values) && values.every(n=>Number.isFinite(n) && n>=0&&n<=10080),'Reminders are minutes before the shift.');
+    requireValue(!input.preferences?.longRunning || input.preferences.longRunning.every(n=>Number.isFinite(n)&&n>0),'Long-running thresholds are positive minutes.');
+    const member={...input,preferences:{shifts:true,changes:true,reminders:[],longRunning:[30,60],...input.preferences}};
+    this.data.members[input.id]=member;return member;
+  });}
+  async schedule(input,principal){serviceAccess(principal,'control');return this.change(()=>{
+    requireValue(slug.test(input.id || '') && input.name,'Schedule needs an id and name.');
+    requireValue(Array.isArray(input.members) && input.members.length && input.members.every(id=>this.data.members[id]),'Choose existing members.');
+    input=validateSchedule(input);
+    timestamp(input.start,'start');if(input.end) requireValue(timestamp(input.end,'end')>timestamp(input.start,'start'),'Schedule end must follow its start.');
+
+    const schedule={...input,overrides:input.overrides || []};
+    for(const override of schedule.overrides){
+      requireValue(!override.memberId || this.data.members[override.memberId],'Unknown cover member.');
+      requireValue(timestamp(override.end,'override end')>timestamp(override.start,'override start'),'Invalid override window.');
+    }
+    for(const step of input.escalations || []){
+      requireValue(Number.isFinite(step.afterMinutes)&&step.afterMinutes>0,'Escalation delay must be positive minutes.');
+      requireValue(step.members?.length && step.members.every(id=>this.data.members[id]),'Escalations need existing members.');
+    }
+    const previous=this.data.schedules[input.id];this.data.schedules[input.id]=schedule;
+    if(previous)for(const memberId of new Set([...previous.members,...schedule.members]))this.enqueue(memberId,'rotation.changed',`Rotation changed: ${schedule.name}`,`rotation:${schedule.id}:${randomUUID()}`);
+    return schedule;
+  });}
+  async routes(input,principal){serviceAccess(principal,'control');return this.change(()=>{
+    requireValue(Array.isArray(input) && input.every(r=>this.data.schedules[r.scheduleId]),'Routes need an existing schedule.');
+    for(const r of input){
+      requireValue(!r.severities || Array.isArray(r.severities)&&r.severities.every(s=>['none','notice','disrupted','down'].includes(s)),'Invalid route severities.');
+      for(const key of ['monitors','affected','kinds'])requireValue(!r[key] || Array.isArray(r[key])&&r[key].every(v=>typeof v==='string'&&v.length<=200),'Invalid route filters.');
+      validateSchedule({start:new Date(this.now()).toISOString(),rotationHours:24,timezone:r.timezone,restrictions:r.restrictions});
+    }
+    this.data.routes=input;return input;
+  });}
+  who(schedule,at){return who(schedule,at);}
+  shifts(schedule,from,to){return shifts(schedule,from,to);}
+  calendar({memberId,scheduleId,from=this.now(),to=from+14*86400000}={}){
+    requireValue(!memberId || this.data.members[memberId],'Member not found.',404);
+    requireValue(!scheduleId || this.data.schedules[scheduleId],'Schedule not found.',404);
+    const events=Object.values(this.data.schedules).filter(s=>!scheduleId||s.id===scheduleId).flatMap(s=>this.shifts(s,from,to).filter(w=>w.memberId&&(!memberId||w.memberId===memberId)).map(w=>({...w,id:`${s.id}-${w.memberId}-${w.start}`,title:`${s.name}: ${this.data.members[w.memberId].name}`,description:s.timezone || 'UTC'})));
+    return {events,ics:calendar(events,{name:'cState on-call',now:this.now()})};
+  }
+  enqueue(memberId,type,title,key,pageId){
+    const member=this.data.members[memberId];if(!member)return;
+    if(type.startsWith('shift.')&&member.preferences.shifts===false&&type!=='shift.reminder')return;
+    if(['rotation.changed','cover.requested','cover.accepted'].includes(type)&&member.preferences.changes===false)return;
+    const channels=['email','push'];
+    if(type==='page.triggered'&&member.preferences.phoneCalls&&member.phone)channels.push('phone');
+    for(const channel of channels){
+      const id=`${key}:${memberId}:${channel}`;
+      if(this.data.sent[id] || this.data.notifications.some(n=>n.id===id))continue;
+      this.data.notifications.push({id,memberId,channel,type,title,pageId,createdAt:this.now(),attempts:0,nextAt:this.now(),status:'queued'});
+    }
+  }
+  async cover(input,principal){serviceAccess(principal,'respond');return this.change(()=>{
+    const schedule=this.data.schedules[input.scheduleId];requireValue(schedule,'Schedule not found.',404);
+    if(principal?.memberId&&principal.role!=='owner')requireValue(principal.memberId===input.requestedBy,'Request cover as yourself.',403);
+    requireValue(this.data.members[input.requestedBy]&&this.data.members[input.memberId],'Choose existing members.');
+    requireValue(timestamp(input.end,'end')>timestamp(input.start,'start'),'Cover end must follow start.');
+    const cover={...input,id:randomUUID(),state:'requested'};this.data.covers[cover.id]=cover;
+    this.enqueue(cover.memberId,'cover.requested',`Cover requested: ${schedule.name}`,`cover:${cover.id}:requested`);return cover;
+  });}
+  async acceptCover(id,principal){serviceAccess(principal,'respond');return this.change(()=>{
+    const cover=this.data.covers[id];requireValue(cover,'Cover request not found.',404);
+    if(principal?.memberId&&principal.role!=='owner')requireValue(principal.memberId===cover.memberId,'Only the requested member can accept this cover.',403);
+    if(cover.state==='accepted')return cover;
+    cover.state='accepted';const schedule=this.data.schedules[cover.scheduleId];
+    schedule.overrides.push({memberId:cover.memberId,start:cover.start,end:cover.end});
+    for(const memberId of [cover.requestedBy,cover.memberId])this.enqueue(memberId,'cover.accepted',`Cover confirmed: ${schedule.name}`,`cover:${id}:accepted`);
+    return cover;
+  });}
+  async page(input,principal){serviceAccess(principal,'respond');return this.change(()=>{
+    const id=input.id || randomUUID();requireValue(slug.test(id),'Invalid page id.');
+    if(this.data.pages[id])return this.data.pages[id];
+    const schedule=this.data.schedules[input.scheduleId];requireValue(schedule,'Schedule not found.',404);
+    requireValue(typeof input.title==='string'&&input.title.trim(),'Page needs a title.');
+    const page={id,title:input.title,scheduleId:schedule.id,monitorId:input.monitorId || null,status:'triggered',createdAt:this.now(),escalated:[],recipients:[]};
+    this.data.pages[id]=page;const memberId=this.who(schedule,this.now());
+    if(memberId){page.recipients.push(memberId);this.enqueue(memberId,'page.triggered',page.title,`page:${id}:initial`,id);}
+    return page;
+  });}
+  async transition(id,action,memberId,principal){serviceAccess(principal,'respond');return this.change(()=>{
+    const page=this.data.pages[id];requireValue(page,'Page not found.',404);
+    requireValue(['acknowledge','resolve'].includes(action),'Unknown page action.');
+    if(action==='acknowledge'){
+      if(principal?.memberId&&principal.role!=='owner')requireValue(memberId===principal.memberId,'Acknowledge as your own member identity.',403);
+      requireValue(this.data.members[memberId],'Choose the acknowledging member.');
+      if(page.status!=='resolved'){page.status='acknowledged';page.acknowledgedBy=memberId;page.acknowledgedAt=this.now();}
+    }else if(page.status!=='resolved'){
+      page.status='resolved';page.resolvedAt=this.now();
+      for(const id of page.recipients)this.enqueue(id,'page.resolved',`Resolved: ${page.title}`,`page:${page.id}:resolved`,page.id);
+    }return page;
+  });}
+  async result(monitor,result){
+    if(typeof result?.ok!=='boolean')return;
+    const open=Object.values(this.data.pages).filter(p=>p.monitorId===monitor.id&&p.status!=='resolved');
+    if(result.ok){for(const page of open)await this.transition(page.id,'resolve');return;}
+    if(open.length)return;
+    for(const route of this.data.routes){
+      if(!routeMatches(route,{monitorId:monitor.id,affected:[monitor.site.name],severity:result.publications?.at(-1)?.severity || monitor.site.severity || 'disrupted',kind:result.publications?.at(-1)?.kind || monitor.site.outputMode || 'incident'},this.now()))continue;
+      await this.page({title:`${monitor.site.name} check failed`,scheduleId:route.scheduleId,monitorId:monitor.id});
+    }
+  }
+  async tick(){
+    if(this.running)return;this.running=true;
+    try{
+      await this.change(()=>{
+        const now=this.now(),previous=Math.max(this.data.lastTick ?? now-1000,now-7*86400000);
+        for(const schedule of Object.values(this.data.schedules)){
+          if(schedule.end && Date.parse(schedule.end)<=now)continue;
+          const current=this.who(schedule,now),old=this.who(schedule,previous);
+          if(current!==old){
+            if(old)this.enqueue(old,'shift.ended',`Shift ended: ${schedule.name}`,`shift:${schedule.id}:${previous}:${now}:end`);
+            if(current)this.enqueue(current,'shift.started',`On call: ${schedule.name}`,`shift:${schedule.id}:${previous}:${now}:start`);
+          }
+          const routed=this.data.routes.some(r=>r.scheduleId===schedule.id);
+          const upcoming=this.shifts(schedule,now,now+86400000);
+          const gaps=upcoming.filter(s=>!s.memberId);
+          if(!routed || !current || gaps.length){
+            const gapKey=`gap:${schedule.id}:${!routed?'unrouted':!current?'current':gaps[0]?.start || 'now'}:${new Date(now).toISOString().slice(0,10)}`;
+            for(const memberId of schedule.members)this.enqueue(memberId,'schedule.gap',!routed?`No paging route: ${schedule.name}`:`On-call gap: ${schedule.name}`,gapKey);
+          }
+          const longest=Math.max(0,...schedule.members.flatMap(id=>this.data.members[id].preferences.reminders));
+          for(const shift of this.shifts(schedule,previous-7*86400000,now+(longest+1)*minute)){
+            if(!shift.memberId)continue;
+            for(const before of this.data.members[shift.memberId].preferences.reminders){
+              const at=Date.parse(shift.start)-before*minute;
+              if(at>previous&&at<=now)this.enqueue(shift.memberId,'shift.reminder',`Shift in ${before} min: ${schedule.name}`,`reminder:${schedule.id}:${shift.start}:${before}`);
+            }
+          }
+        }
+        for(const page of Object.values(this.data.pages)){
+          if(page.status==='resolved')continue;
+          const schedule=this.data.schedules[page.scheduleId];
+          if(page.status==='triggered')for(const [i,step] of (schedule.escalations || []).entries()){
+            if(now-page.createdAt>=step.afterMinutes*minute&&!page.escalated.includes(i)){
+              for(const id of step.members){if(!page.recipients.includes(id))page.recipients.push(id);this.enqueue(id,'page.triggered',`Escalated: ${page.title}`,`page:${page.id}:escalate:${i}`,page.id);}
+              page.escalated.push(i);
+            }
+          }
+          if(page.status==='triggered'&&schedule.repeat){
+            page.repeated ||= [];
+            const last=Math.max(0,...(schedule.escalations || []).map(s=>s.afterMinutes));
+            for(let i=1;i<=schedule.repeat.count;i++)if(now-page.createdAt>=(last+i*schedule.repeat.everyMinutes)*minute&&!page.repeated.includes(i)){
+              for(const id of page.recipients)this.enqueue(id,'page.triggered',`Repeat ${i}: ${page.title}`,`page:${page.id}:repeat:${i}`,page.id);
+              page.repeated.push(i);
+            }
+          }
+          for(const id of page.recipients)for(const after of this.data.members[id].preferences.longRunning){
+            if(now-page.createdAt>=after*minute)this.enqueue(id,'page.long-running',`Active ${after} min: ${page.title}`,`page:${page.id}:long:${after}`,page.id);
+          }
+        }
+        this.data.lastTick=now;
+      });
+      await this.flush();
+    }finally{this.running=false;}
+  }
+  async flush(){
+    // Like the existing event outbox, send a bounded batch before the next tick.
+    for(const item of this.data.notifications.filter(n=>!['delivered','dry-run','cancelled'].includes(n.status)&&n.nextAt<=this.now()).slice(0,5)){
+      if(this.stopping)break;
+      if(item.status==='delivered'||item.status==='dry-run'||item.nextAt>this.now())continue;
+      // Acknowledged/resolved pages must not send stale queued page/escalation calls.
+      if(item.type==='page.triggered'&&this.data.pages[item.pageId]?.status!=='triggered'){
+        await this.change(()=>{item.status='cancelled';this.data.sent[item.id]=this.now();});continue;
+      }
+      if(item.status==='cancelled')continue;
+      if(this.dryRun){await this.change(()=>{item.status='dry-run';});continue;}
+      try{
+        await this.deliver(item,this.data.members[item.memberId]);
+        await this.change(()=>{item.status='delivered';this.data.sent[item.id]=this.now();delete item.lastError;});
+      }catch{
+        await this.change(()=>{item.attempts++;item.status='failed';item.lastError='Delivery failed';item.nextAt=this.now()+Math.min(3600000,30000*2**Math.min(item.attempts,7));});
+      }
+    }
+  }
+}

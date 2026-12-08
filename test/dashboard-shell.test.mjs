@@ -1,0 +1,8 @@
+import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import vm from 'node:vm';
+test('installable dashboard caches only the raw shell, never private API bodies or mutations',async()=>{
+ const manifest=JSON.parse(fs.readFileSync(new URL('../dashboard/manifest.webmanifest',import.meta.url)));assert.equal(manifest.start_url,'/dashboard/');assert.equal(manifest.display,'standalone');const listeners={};let fetched=0,responded=0;const stored=[];
+ vm.runInNewContext(fs.readFileSync(new URL('../dashboard/sw.js',import.meta.url),'utf8'),{URL,Response,self:{location:{origin:'https://operator.example.test'},clients:{claim:async()=>{}},addEventListener:(name,fn)=>listeners[name]=fn},caches:{open:async()=>({addAll:async files=>stored.push(...files),put:async()=>{}}),keys:async()=>[],match:async()=>undefined},fetch:async()=>{fetched++;return new Response('shell');}});
+ let install;listeners.install({waitUntil:p=>install=p});await install;assert.ok(stored.includes('/dashboard/'));assert.ok(stored.every(p=>p.startsWith('/dashboard/')));
+ for(const [method,route]of [['GET','/v1/records'],['GET','/v1/auth/me'],['POST','/v1/records'],['GET','/dashboard/?token=secret'],['GET','https://other.example.test/dashboard/']]){listeners.fetch({request:{method,url:route.startsWith('https:')?route:'https://operator.example.test'+route},respondWith:()=>responded++});}assert.equal(responded,0);assert.equal(fetched,0);
+ let response;listeners.fetch({request:{method:'GET',url:'https://operator.example.test/dashboard/app.mjs'},respondWith:p=>response=p});assert.equal(await (await response).text(),'shell');assert.equal(fetched,1);
+});

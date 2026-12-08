@@ -1,3 +1,4 @@
+import {WorkerCoordinator} from './workers/coordinator.js';
 import config from './config/config.js';
 import apiConfig from './config/api.js';
 import httpMonitor from './monitors/httpMonitor.js';
@@ -5,13 +6,27 @@ import sslMonitor from './monitors/sslMonitor.js';
 import dnsMonitor from './monitors/dnsMonitor.js';
 import portMonitor from './monitors/portMonitor.js';
 import pingMonitor from './monitors/pingMonitor.js';
+import apiMonitor from './monitors/apiMonitor.js';
+import udpMonitor from './monitors/udpMonitor.js';
 import Deployer from './utils/deployer.js';
+import IncidentManager from './utils/incidentManager.js';
 import { StateStore } from './api/store.js';
 import { RecordService } from './api/records.js';
 import { EventDispatcher } from './api/events.js';
 import { MonitorRuntime } from './api/runtime.js';
 import { createApiServer } from './api/server.js';
 import { lockState } from './api/lock.js';
+import {TeamAccess} from './api/team.js';
+import {Upstreams} from './monitoring/upstreams.js';
+import {SlackApp} from './integrations/slack.js';
+import {Coordination} from './response/coordination.js';
+import {Maintenance} from './response/maintenance.js';
+import { OnCall } from './response/oncall.js';
+import { createDelivery } from './response/delivery.js';
+import { ComponentService } from './api/components.js';
+import { Subscribers } from './response/subscribers.js';
+import { createSubscriberDelivery } from './response/subscriber-delivery.js';
+import { PublicMetrics } from './monitoring/public-metrics.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -26,19 +41,34 @@ process.env.MONITORBOT_STATE_DIR = store.directory;
 const legacyState = path.resolve('incident_state.json');
 const incidentState = path.join(store.directory, 'incident_state.json');
 if (fs.existsSync(legacyState) && !fs.existsSync(incidentState)) fs.copyFileSync(legacyState, incidentState, fs.constants.COPYFILE_EXCL);
-const events = new EventDispatcher({ store, targets: apiConfig.outbound, dryRun: config.testMode });
+const team=new TeamAccess({store,config:apiConfig.team});
+const subscribers = new Subscribers({ store, config: apiConfig.subscriptions, dryRun: config.testMode,
+  deliver: createSubscriberDelivery({ targets: apiConfig.subscriptions.targets }) });
+const events = new EventDispatcher({ store, targets: apiConfig.outbound, dryRun: config.testMode, subscribers });
 const records = new RecordService({ store, deployer: new Deployer(), dryRun: config.testMode, events });
-const runtime = new MonitorRuntime({ config, store, events, checks: {
-  http: httpMonitor, ssl: sslMonitor, dns: dnsMonitor, port: portMonitor, ping: pingMonitor,
+const oncall = new OnCall({store,dryRun:config.testMode,deliver:createDelivery()});
+const coordination=new Coordination({store,records,oncall});
+const maintenance=new Maintenance({store,records,events});
+const slack=new SlackApp({store,records,oncall,coordination,maintenance,config:apiConfig.slack});
+const cycleTypes = { http: 'http-status', api: 'api-response', ssl: 'ssl-certificate', dns: 'dns-resolution',
+  tcp: 'port-connectivity', port: 'port-connectivity', ping: 'ping', udp: 'udp-response' };
+const runtime = new MonitorRuntime({ config, store, events, oncall,
+  hasOpenLocalCycle: monitor => new IncidentManager({ config, stateDirectory: store.directory }).hasOpenCycle(cycleTypes[monitor.type], monitor.site), checks: {
+  http: httpMonitor, api: apiMonitor, udp: udpMonitor, tcp: portMonitor,
+  ssl: sslMonitor, dns: dnsMonitor, port: portMonitor, ping: pingMonitor,
 } });
+const workers=new WorkerCoordinator({store,runtime,records,workers:apiConfig.workers});
+const components=new ComponentService({store,runtime,deployer:new Deployer(),dryRun:config.testMode});
+const publicMetrics = new PublicMetrics({store,runtime,deployer:new Deployer(),dryRun:config.testMode,sources:apiConfig.metricSources,pollIntervalSeconds:apiConfig.metricPollSeconds,autoPublish:apiConfig.metricAutoPublish});
+const upstreams=new Upstreams({store,deployer:new Deployer(),dryRun:config.testMode,sources:apiConfig.upstreamSources,pollSeconds:apiConfig.upstreamPollSeconds,autoPublish:apiConfig.upstreamAutoPublish});
 let server, scheduler, outbox;
 let stopping = false;
 async function stop() {
   if (stopping) return; stopping = true;
-  clearInterval(scheduler); clearInterval(outbox);
+  clearInterval(scheduler); clearInterval(outbox); oncall.stopping=true; subscribers.stopping=true; publicMetrics.stopping=true; slack.stopping=true; upstreams.stopping=true;
   if (server) await new Promise(resolve => { server.close(resolve); server.closeIdleConnections(); });
   await store.tail;
-  while (runtime.running || events.running) await new Promise(resolve => setTimeout(resolve, 50));
+  while (runtime.running || events.running || oncall.running || subscribers.running || publicMetrics.running || maintenance.running || slack.running || upstreams.running) await new Promise(resolve => setTimeout(resolve, 50));
   unlock();
 }
 process.once('SIGTERM', () => { stop().then(() => process.exit(0)); });
@@ -46,7 +76,7 @@ process.once('SIGINT', () => { stop().then(() => process.exit(0)); });
 try {
   if (apiConfig.enabled) {
     if (!Number.isInteger(apiConfig.port) || apiConfig.port < 1 || apiConfig.port > 65535) throw new Error('Invalid API port.');
-    server = createApiServer({ config: apiConfig, records, runtime, store });
+    server = createApiServer({ config: apiConfig, records, runtime, store, oncall,components,subscribers,publicMetrics,coordination,maintenance,slack,upstreams,team,workers });
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(apiConfig.port, apiConfig.host, resolve); });
     console.log(`MonitorBot API listening on ${apiConfig.host}:${apiConfig.port} (dry-run: ${config.testMode}).`);
   }
@@ -59,8 +89,17 @@ try {
   };
   if (config.runningMethod !== 'server') await runtime.run().then(report);
   if (config.runningMethod === 'cron') scheduler = setInterval(() => {
-    runtime.run().then(report).catch(error => console.error(error.status === 409 ? 'Skipping overlapping monitor run.' : 'Monitor run failed.'));
-  }, config.checkInterval);
-  if (config.runningMethod === 'single') { await events.flush(); await stop(); }
-  else outbox = setInterval(() => events.flush().catch(() => console.error('Outbound delivery failed; event remains queued.')), 1000);
+    if(runtime.running)return;
+    runtime.run(undefined, {}, { scheduled: true }).then(report).catch(error => console.error(error.status === 409 ? 'Skipping overlapping monitor run.' : 'Monitor run failed.'));
+  }, 1000);
+  if (config.runningMethod === 'single') { await events.flush(); await oncall.tick(); await subscribers.flush(); await stop(); }
+  else outbox = setInterval(() => {
+    events.flush().catch(() => console.error('Outbound delivery failed; event remains queued.'));
+    upstreams.tick().catch(()=>console.error('Upstream collection failed; previous snapshot retained.'));
+    slack.flush().catch(()=>console.error('Slack processing failed; inspect private state.'));
+    maintenance.tick().catch(()=>console.error('Maintenance processing failed; inspect private state.'));
+    oncall.tick().catch(() => console.error('On-call processing failed; inspect the private state and delivery configuration.'));
+    subscribers.flush().catch(() => console.error('Subscriber delivery remains queued; inspect private delivery configuration.'));
+    publicMetrics.tick().catch(() => console.error('Metric collection failed; existing public data was retained.'));
+  }, 1000);
 } catch (error) { console.error('MonitorBot startup failed:', error.message); await stop(); process.exitCode = 1; }

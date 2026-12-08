@@ -1,0 +1,18 @@
+{
+  "fixtureVersion": "2026-10-30",
+  "source": "https://www.site24x7.com/help/admin/configuration-profiles/incident-parameters.html",
+  "shape": "custom-template",
+  "authentication": "Dedicated write bearer; operator relay required when vendor cannot set Authorization",
+  "failure": {
+    "monitor": "Public API",
+    "status": "DOWN",
+    "outageTime": "1793232000",
+    "title": "Public API"
+  },
+  "recovery": {
+    "monitor": "Public API",
+    "status": "UP",
+    "outageTime": "1793232000",
+    "title": "Public API"
+  }
+}

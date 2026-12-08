@@ -1,0 +1,33 @@
+{
+  "fixtureVersion": "2026-10-30",
+  "source": "https://updown.io/api",
+  "shape": "raw",
+  "authentication": "Dedicated write bearer; operator relay required when vendor cannot set Authorization",
+  "failure": [
+    {
+      "event": "check.down",
+      "check": {
+        "token": "sample",
+        "alias": "Public API"
+      },
+      "downtime": {
+        "id": "cycle-1",
+        "started_at": "2026-10-29T00:00:00Z"
+      }
+    }
+  ],
+  "recovery": [
+    {
+      "event": "check.up",
+      "check": {
+        "token": "sample",
+        "alias": "Public API"
+      },
+      "downtime": {
+        "id": "cycle-1",
+        "started_at": "2026-10-29T00:00:00Z",
+        "ended_at": "2026-10-29T00:10:00Z"
+      }
+    }
+  ]
+}

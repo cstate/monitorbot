@@ -1,28 +1,77 @@
 {
   "name": "cstate-monitorbot",
-  "version": "1.0.0",
+  "version": "1.1.0-dev.0",
   "main": "index.js",
   "type": "module",
   "scripts": {
+    "demo": "node bin/monitorbot.mjs demo",
     "test": "node scripts/verify-incident-markdown.mjs && node --test test/*.test.mjs",
     "start": "node index.js",
-    "control": "node control.js"
+    "control": "node control.js",
+    "import": "node import.js",
+    "setup": "node bin/monitorbot.mjs init",
+    "doctor": "node bin/monitorbot.mjs doctor",
+    "test:package": "node scripts/verify-package.mjs",
+    "test:acceptance": "node scripts/local-acceptance.mjs"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "description": "",
   "dependencies": {
+    "@hapi/iron": "7.0.1",
+    "@inquirer/password": "4.0.23",
     "axios": "1.20.0",
     "chalk": "^5.4.1",
     "cron": "^3.3.1",
     "dotenv": "^16.4.7",
+    "fast-xml-parser": "5.11.2",
     "ftp": "^0.3.10",
+    "luxon": "3.7.2",
+    "mailparser": "3.14.1",
+    "nodemailer": "10.3.1",
     "ping": "^0.4.4",
     "proper-lockfile": "4.1.2",
-    "simple-git": "4.0.2"
+    "simple-git": "4.0.2",
+    "web-push": "3.6.7",
+    "yaml": "2.9.1"
   },
   "engines": {
     "node": ">=20"
-  }
+  },
+  "bin": {
+    "monitorbot": "bin/monitorbot.mjs"
+  },
+  "files": [
+    "api/",
+    "bin/",
+    "config/",
+    "dashboard/",
+    "deploy/",
+    "imports/",
+    "integrations/",
+    "migrations/",
+    "monitoring/",
+    "monitors/",
+    "response/",
+    "setup/",
+    "utils/",
+    "workers/",
+    "examples/",
+    "docs/",
+    "Formula/",
+    "index.js",
+    "client.js",
+    "control.js",
+    "import.js",
+    "mail.js",
+    "migrate.js",
+    "worker.js",
+    "entrypoint.sh",
+    "Dockerfile",
+    ".env.example",
+    "README.md",
+    "CHANGELOG.md",
+    "package-lock.json"
+  ]
 }

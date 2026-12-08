@@ -1,0 +1,18 @@
+{
+  "fixtureVersion": "2026-10-30",
+  "source": "https://www.pingdom.com/resources/webhooks/",
+  "shape": "raw",
+  "authentication": "Dedicated write bearer; operator relay required when vendor cannot set Authorization",
+  "failure": {
+    "check_id": 123,
+    "check_name": "Public API",
+    "current_state": "DOWN",
+    "state_changed_timestamp": 1793232000
+  },
+  "recovery": {
+    "check_id": 123,
+    "check_name": "Public API",
+    "current_state": "UP",
+    "state_changed_timestamp": 1793232600
+  }
+}

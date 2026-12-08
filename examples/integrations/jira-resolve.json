@@ -1,0 +1,1 @@
+{"cycle":"{{issue.id}}","issueKey":"{{issue.key}}","state":"resolved","title":{{issue.summary.asJsonString}}}

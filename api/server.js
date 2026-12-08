@@ -3,8 +3,15 @@ import fs from 'node:fs';
 const apiSchema = JSON.parse(fs.readFileSync(new URL('./openapi.json', import.meta.url), 'utf8'));
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { ApiError, requireValue } from './errors.js';
-import { fingerprint } from './records.js';
+import { fingerprint, normalizeRecord, recordMarkdown, contentPath, recordSections } from './records.js';
 import { sign } from './events.js';
+import {validateSchedule,shifts} from '../response/schedule.js';
+import {TeamAccess} from './team.js';
+import {roles,allowed,authorize} from './access.js';
+import {MigrationService} from '../migrations/service.js';
+import {MailIntake} from '../integrations/mail.js';
+import { AlertReceiver } from '../integrations/alerts.js';
+import { providers, previewImport, suggestServiceURL } from '../imports/providers.js';
 
 function equal(a, b) {
   return timingSafeEqual(createHash('sha256').update(String(a)).digest(), createHash('sha256').update(String(b)).digest());
@@ -19,8 +26,8 @@ function parseJson(raw) {
   requireValue(parsed && typeof parsed === 'object' && !Array.isArray(parsed), 'Expected a JSON object.');
   return parsed;
 }
-async function body(req, max, parse = true) {
-  requireValue(/^application\/json(?:;|$)/i.test(req.headers['content-type'] || ''), 'Use application/json.', 415);
+async function body(req, max, parse = true, contentType = /^application\/json(?:;|$)/i) {
+  requireValue(contentType.test(req.headers['content-type'] || ''), 'Unsupported content type.', 415);
   requireValue(!req.headers['content-encoding'], 'Content encoding is not supported.', 415);
   requireValue(!req.headers['content-length'] || Number(req.headers['content-length']) <= max, 'Request too large.', 413);
   const chunks = []; let size = 0;
@@ -28,10 +35,12 @@ async function body(req, max, parse = true) {
   const raw = Buffer.concat(chunks);
   return { raw, parsed: parse ? parseJson(raw) : null };
 }
-export function createApiServer({ config, records, runtime, store }) {
-  const tokens = config.tokens || [];
-  requireValue(tokens.length && tokens.every(t => typeof t.token === 'string' && t.token.length >= 32 &&
-    Array.isArray(t.scopes) && t.scopes.every(s => ['read', 'write', 'control'].includes(s))), 'API tokens require at least 32 characters and explicit read/write/control scopes.');
+export function createApiServer({ config, records, runtime, store, oncall, components, subscribers, publicMetrics, coordination, maintenance, slack, upstreams, team, workers }) {
+  requireValue(Array.isArray(config.tokens || []),'API tokens must be an array.');
+  const tokens = (config.tokens || []).map((t,i)=>({...t,id:t.id || `token-${i+1}`,scopes:t.role?roles[t.role]:t.scopes}));
+  requireValue((tokens.length || config.team?.enabled || config.team?.proxy?.enabled) && tokens.every(t => typeof t.token === 'string' && t.token.length >= 32 &&
+    Array.isArray(t.scopes) && t.scopes.every(s => ['read', 'write', 'control','respond','admin'].includes(s))), 'API tokens require at least 32 characters and explicit read/write/control scopes.');
+  team ||= new TeamAccess({store,config:config.team});
   const hooks = config.hooks || [];
   requireValue(Array.isArray(hooks) && new Set(hooks.map(h => h.id)).size === hooks.length, 'Hooks need unique ids.');
   for (const hook of hooks) {
@@ -39,18 +48,61 @@ export function createApiServer({ config, records, runtime, store }) {
     requireValue(['generic', 'github', 'gitlab'].includes(hook.kind), 'Unknown hook kind.');
     if (hook.kind !== 'generic') requireValue(hook.repository && hook.ref && Array.isArray(hook.monitors), 'Git hooks need repository, ref, and fixed monitor ids.');
   }
+  const alertReceiver=new AlertReceiver({records,oncall,bindings:config.integrations || []});
+  const mailIntake=new MailIntake({records,oncall,sources:config.mailSources || []});
+  const migrations=new MigrationService({store,records,runtime,subscribers});
   const clients = new Map();
   const rate = config.rateLimit || 120;
   const server = http.createServer({ maxHeaderSize: 16384 }, async (req, res) => {
     try {
       const pathname = new URL(req.url, 'http://localhost').pathname;
+      let actor;res.once('finish',()=>{if(actor&&['POST','PATCH','DELETE','PUT'].includes(req.method))team.audit({principal:actor.id,action:req.method+' '+pathname,status:res.statusCode}).catch(()=>console.error('Private audit checkpoint failed.'));});
       const ip = req.socket.remoteAddress;
+      const workerClient=pathname.startsWith('/v1/workers/')&&workers?.authenticate(req.headers.authorization);
+      const clientKey=workerClient?'worker:'+workerClient.id+':'+ip:ip;
       const now = Date.now();
       for (const [key, value] of clients) if (value.until <= now) clients.delete(key);
-      requireValue(clients.has(ip) || clients.size < 10000, 'Too many clients.', 429);
-      const client = clients.get(ip) || { count: 0, until: now + 60000 }; clients.set(ip, client);
+      requireValue(clients.has(clientKey) || clients.size < 10000, 'Too many clients.', 429);
+      const client = clients.get(clientKey) || { count: 0, until: now + 60000 }; clients.set(clientKey, client);
       requireValue(++client.count <= rate, 'Rate limit exceeded.', 429);
-      requireValue(!req.headers.origin, 'Browser-origin requests are not enabled.', 403);
+      const origin=req.headers.origin;
+      let originURL;try{if(origin)originURL=new URL(origin);}catch{}
+      const publicSubscription = /^\/v1\/(?:public\/capabilities|subscriptions(?:\/manage|\/push)?)$/.test(pathname);
+      const sameOrigin=originURL && (config.dashboard || publicSubscription) && ['http:','https:'].includes(originURL.protocol) && originURL.host===req.headers.host;
+      const allowedPublicOrigin = publicSubscription && origin && (config.subscriptions?.publicOrigins || []).includes(origin);
+      if (allowedPublicOrigin) { res.setHeader('Access-Control-Allow-Origin', origin); res.setHeader('Vary', 'Origin'); }
+      requireValue(!origin || sameOrigin || allowedPublicOrigin, 'Browser-origin requests are not enabled.', 403);
+      if (req.method === 'OPTIONS' && publicSubscription && (sameOrigin || allowedPublicOrigin)) {
+        res.writeHead(204, { 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Max-Age': '600' }); return res.end();
+      }
+      if (req.method === 'GET' && pathname === '/v1/public/capabilities') return send(res, 200, { subscriptions: subscribers?.capabilities() || { enabled: false } });
+      if (publicSubscription) {
+        requireValue(subscribers, 'Subscriptions are not enabled.', 404); requireValue(req.method === 'POST', 'Method not allowed.', 405);
+        const { parsed } = await body(req, config.maxBodyBytes || 131072);
+        return send(res, 200, await subscribers[pathname.endsWith('/manage') ? 'manage' : pathname.endsWith('/push') ? 'push' : 'signup'](parsed));
+      }
+      if(config.dashboard&&req.method==='GET'&&pathname==='/dashboard'){res.writeHead(302,{Location:'/dashboard/','Cache-Control':'no-store'});res.end();return;}
+      const dashboardAssets={'/dashboard':['index.html','text/html; charset=utf-8'],
+        '/dashboard/':['index.html','text/html; charset=utf-8'],'/dashboard/app.mjs':['app.mjs','text/javascript; charset=utf-8'],
+        '/dashboard/operations.mjs':['operations.mjs','text/javascript; charset=utf-8'],
+        '/dashboard/form-tools.mjs':['form-tools.mjs','text/javascript; charset=utf-8'],
+        '/dashboard/monitor-form.mjs':['monitor-form.mjs','text/javascript; charset=utf-8'],
+        '/dashboard/response-view.mjs':['response-view.mjs','text/javascript; charset=utf-8'],
+        '/dashboard/team-view.mjs':['team-view.mjs','text/javascript; charset=utf-8'],
+        '/dashboard/sw.js':['sw.js','text/javascript; charset=utf-8'],
+        '/dashboard/manifest.webmanifest':['manifest.webmanifest','application/manifest+json'],
+        '/dashboard/icon.svg':['icon.svg','image/svg+xml'],
+        '/dashboard/style.css':['style.css','text/css; charset=utf-8']};
+      if(['GET','HEAD'].includes(req.method) && config.dashboard && Object.hasOwn(dashboardAssets,pathname)){
+        const [file,type]=dashboardAssets[pathname];res.writeHead(200,{'Content-Type':type,'Cache-Control':'no-store'});
+        res.end(fs.readFileSync(new URL('../dashboard/'+file,import.meta.url)));return;
+      }
+      const heartbeat = pathname.match(/^\/v1\/heartbeats\/([a-z0-9-]+)\/([^/]+)(?:\/(start|success|fail))?$/);
+      if (heartbeat && ['GET','HEAD','POST'].includes(req.method)) {
+        const monitor = runtime.monitors.find(m => m.id === heartbeat[1] && m.type === 'heartbeat');
+        requireValue(monitor, 'Heartbeat not found.', 404);
+        return send(res, 200, await runtime.heartbeats.signal(monitor.site, heartbeat[2], heartbeat[3]));
+      }
       const hook = hooks.find(h => pathname === `/v1/hooks/${h.id}`);
       if (hook && req.method === 'POST') {
         // Authentication precedes JSON parsing. HMAC uses the exact transmitted bytes.
@@ -92,18 +144,165 @@ export function createApiServer({ config, records, runtime, store }) {
         } else result = await runHook(key, digest, hook.monitors);
         return send(res, 200, result);
       }
+      if(req.method==='POST'&&pathname==='/v1/slack/commands'){
+        requireValue(slack,'Slack is not enabled.',404);const {raw}=await body(req,config.maxBodyBytes || 131072,false,/^application\/x-www-form-urlencoded(?:;|$)/i);return send(res,200,await slack.receive(raw,req.headers));
+      }
+      if(pathname==='/v1/auth/capabilities'&&req.method==='GET')return send(res,200,{localSignIn:!!team.config.enabled,identityProxy:!!team.config.proxy?.enabled});
+      if(pathname==='/v1/auth/login'&&req.method==='POST'){
+        const {parsed}=await body(req,8192);const result=await team.login(parsed,{client:ip});actor=result.user;return send(res,200,{user:result.user},{'Set-Cookie':result.cookie});
+      }
+      if(['/v1/workers/pull','/v1/workers/results'].includes(pathname)){requireValue(workers,'Workers are disabled.',404);const worker=workers.authenticate(req.headers.authorization);requireValue(worker,'Worker authentication required.',401);if(pathname.endsWith('/pull')&&req.method==='GET')return send(res,200,await workers.pull(worker));if(pathname.endsWith('/results')&&req.method==='POST'){const {parsed}=await body(req,32768);return send(res,200,await workers.receive(worker,parsed));}throw new ApiError(405,'Method not allowed.');}
       const authorization = req.headers.authorization || '';
-      const principal = tokens.find(t => equal(authorization, `Bearer ${t.token}`));
+      const principal = authorization?tokens.find(t => equal(authorization, `Bearer ${t.token}`)):await team.principal(req) || team.proxy(req);
+      actor=principal;
       requireValue(principal, 'Bearer authentication required.', 401);
-      const scope = req.method === 'GET' ? 'read' : pathname.startsWith('/v1/monitors') ? 'control' : 'write';
-      requireValue(principal.scopes.includes(scope), 'Token scope does not allow this action.', 403);
+      const scope = pathname==='/v1/auth/logout'?'read':/^\/v1\/(?:responses|oncall\/(?:pages|covers))(?:\/|$)/.test(pathname)&&req.method!=='GET'?'respond':/^\/v1\/(?:subscribers|migrations|upstreams)(?:\/|$)/.test(pathname) || /^\/v1\/monitors\/(?:export|[a-z0-9-]+)$/.test(pathname) || pathname.endsWith('/heartbeat') ? 'control' : req.method === 'GET' ? 'read' : /^\/v1\/(monitors|imports|oncall|metrics)/.test(pathname) ? 'control' : 'write';
+      authorize(principal,scope);
+      if(req.method==='GET'&&pathname==='/v1/auth/me')return send(res,200,{user:{id:principal.id,name:principal.name || principal.id,role:principal.role || null,memberId:principal.memberId || null,scopes:principal.scopes}});
+      if(req.method==='POST'&&pathname==='/v1/auth/logout'){const result=await team.logout(principal);return send(res,200,{signedOut:true},{'Set-Cookie':result.cookie});}
+      if(pathname==='/v1/team'||pathname==='/v1/team/audit'){
+        authorize(principal,'admin');if(req.method==='GET')return send(res,200,pathname.endsWith('/audit')?{audit:store.data.audit}:{users:team.list()});
+        requireValue(req.method==='POST'&&pathname==='/v1/team','Method not allowed.',405);const {parsed}=await body(req,8192);return send(res,200,{user:await team.user(parsed,{principal})});
+      }
+      if (/^\/v1\/metrics(?:\/|$)/.test(pathname)) {
+        requireValue(publicMetrics, 'Public metric management is unavailable.', 503);
+        if (req.method === 'GET' && pathname === '/v1/metrics') return send(res, 200, { series: publicMetrics.list(), collection: publicMetrics.lastCollection,
+          collectors: publicMetrics.sources.map(source=>({id:source.id,title:source.title,kind:source.kind})) });
+        requireValue(principal.scopes.includes('control'), 'Metric changes require control scope.', 403);
+        requireValue(req.method === 'POST', 'Method not allowed.', 405);
+        const { parsed } = await body(req, config.maxImportBytes || 10 * 1024 * 1024);
+        if (pathname === '/v1/metrics') return send(res, 200, await publicMetrics.ingest(parsed));
+        if (pathname === '/v1/metrics/publish') return send(res, 200, await publicMetrics.publish());
+        if (pathname === '/v1/metrics/from-monitors') return send(res, 200, await publicMetrics.fromMonitors(parsed));
+        if (pathname === '/v1/metrics/collect') return send(res, 200, await publicMetrics.collect(parsed.id, { ...(parsed.from ? {from: Date.parse(parsed.from)} : {}), ...(parsed.to ? {to: Date.parse(parsed.to)} : {}) }));
+        requireValue(false, 'Endpoint not found.', 404);
+      }
+      if (/^\/v1\/subscribers(?:\/|$)/.test(pathname)) {
+        requireValue(subscribers, 'Subscriptions are not enabled.', 404); subscribers.assertEnabled();
+        const query = new URL(req.url, 'http://localhost').searchParams;
+        if (req.method === 'GET' && pathname === '/v1/subscribers') return send(res, 200, { subscribers: subscribers.list({ q: query.get('q') || '', status: query.get('status') }) });
+        if(req.method==='GET'&&pathname==='/v1/subscribers/deliveries')return send(res,200,{deliveries:store.data.subscriberMessages.map(m=>({id:m.id,subscriberId:m.subscriberId,title:m.title,type:m.type,status:m.status,attempts:m.attempts,nextAttempt:m.nextAttempt,createdAt:m.createdAt}))});
+        if (req.method === 'GET' && pathname === '/v1/subscribers/export') return send(res, 200, { csv: subscribers.exportCSV() });
+        const { parsed } = await body(req, pathname.endsWith('/import') ? config.maxImportBytes || 10 * 1024 * 1024 : config.maxBodyBytes || 131072);
+        if (req.method === 'POST' && pathname === '/v1/subscribers/import') return send(res, 200, await subscribers.import(parsed));
+        if (req.method === 'POST' && pathname === '/v1/subscribers') return send(res, 201, await subscribers.managed(parsed));
+        const edit = pathname.match(/^\/v1\/subscribers\/([\w-]+)$/);
+        requireValue(edit && req.method === 'PATCH', 'Endpoint not found.', 404); return send(res, 200, await subscribers.update(edit[1], parsed));
+      }
+      if(pathname==='/v1/upstreams'||pathname.startsWith('/v1/upstreams/')){
+        requireValue(upstreams,'Upstream collection is unavailable.',503);
+        if(req.method==='GET'&&pathname==='/v1/upstreams')return send(res,200,{components:upstreams.list(),sources:upstreams.sources.map(s=>({id:s.id,name:s.name,kind:s.kind}))});
+        requireValue(req.method==='POST','Method not allowed.',405);const {parsed}=await body(req,config.maxBodyBytes || 131072);
+        if(pathname==='/v1/upstreams')return send(res,200,await upstreams.ingest(parsed));
+        if(pathname==='/v1/upstreams/collect')return send(res,200,await upstreams.collect(parsed.id));
+        if(pathname==='/v1/upstreams/publish')return send(res,200,await upstreams.publish());
+        throw new ApiError(404,'Endpoint not found.');
+      }
+      if(pathname.startsWith('/v1/migrations/')){
+        if(req.method==='GET'&&pathname==='/v1/migrations/export')return send(res,200,migrations.export({includeSecrets:new URL(req.url,'http://localhost').searchParams.get('includeSecrets')==='true'}));
+        requireValue(req.method==='POST','Method not allowed.',405);const {parsed}=await body(req,config.maxImportBytes || 10*1024*1024);
+        if(pathname==='/v1/migrations/preview')return send(res,200,migrations.preview(parsed.document));
+        if(pathname==='/v1/migrations/apply')return send(res,200,await migrations.apply(parsed.document,{expectedHash:parsed.expectedHash}));
+        throw new ApiError(404,'Endpoint not found.');
+      }
+      const mailSource=pathname.match(/^\/v1\/mail\/([a-z0-9-]+)$/);
+      if(req.method==='POST'&&mailSource){const {raw}=await body(req,2*1024*1024,false,/^message\/rfc822(?:;|$)/i);return send(res,200,await mailIntake.receive(mailSource[1],raw));}
+      const integration=pathname.match(/^\/v1\/integrations\/([a-z0-9-]+)\/events$/);
+      if(req.method==='POST'&&integration){const {raw}=await body(req,config.maxBodyBytes || 131072,false);let parsed;try{parsed=JSON.parse(raw);}catch{throw new ApiError(400,'Invalid JSON.');}return send(res,200,await alertReceiver.receive(integration[1],parsed,createHash('sha256').update(raw).digest('hex')));}
       if (req.method === 'GET' && pathname === '/v1/openapi.json') return send(res, 200, apiSchema);
-      if (req.method === 'GET' && pathname === '/v1/status') return send(res, 200, { apiVersion: '1.0', dryRun: records.dryRun, running: runtime.running, lastRun: runtime.lastRun });
+      if (req.method === 'GET' && pathname === '/v1/status') return send(res, 200, { apiVersion: '1.1', dryRun: records.dryRun, running: runtime.running, lastRun: runtime.lastRun,
+        scopes: principal.scopes, principal:{id:principal.id,name:principal.name || principal.id,role:principal.role || null,memberId:principal.memberId || null}, recordTypes: Object.keys(recordSections), capabilities: { subscriptions: !!subscribers?.config.enabled, metrics: !!publicMetrics,team:!!team.config.enabled } });
+      if(req.method==='GET'&&pathname==='/v1/components'){
+        requireValue(components,'Component synchronization is unavailable.',503);return send(res,200,{systems:components.list()});
+      }
+      if(req.method==='POST'&&pathname==='/v1/components/sync'){
+        requireValue(components,'Component synchronization is unavailable.',503);
+        const {parsed}=await body(req,config.maxBodyBytes || 131072);return send(res,200,await components.sync(parsed.systems));
+      }
+      const responsePath=pathname.match(/^\/v1\/responses\/([a-z0-9-]+)(?:\/(postmortem))?$/);
+      if(responsePath){
+        requireValue(coordination,'Coordination is unavailable.',503);
+        if(req.method==='GET')return send(res,200,responsePath[2]?coordination.postmortem(responsePath[1]):coordination.get(responsePath[1]));
+        requireValue(req.method==='PATCH'&&!responsePath[2],'Method not allowed.',405);
+        const {parsed}=await body(req,config.maxBodyBytes || 131072);return send(res,200,await coordination.update(responsePath[1],parsed,principal));
+      }
+      if(pathname==='/v1/maintenance' || pathname==='/v1/maintenance/calendar'){
+        requireValue(maintenance,'Maintenance is unavailable.',503);
+        if(req.method==='GET')return send(res,200,pathname.endsWith('/calendar')?maintenance.calendar():{maintenance:maintenance.list()});
+        requireValue(req.method==='POST'&&pathname==='/v1/maintenance','Method not allowed.',405);
+        const {parsed}=await body(req,config.maxBodyBytes || 131072);return send(res,201,await maintenance.configure(parsed));
+      }
+      if (pathname.startsWith('/v1/oncall')) {
+        requireValue(oncall,'On-call service is unavailable.',503);
+        if(req.method==='GET'&&pathname==='/v1/oncall')return send(res,200,oncall.list());
+        if(req.method==='GET'&&pathname==='/v1/oncall/calendar'){const url=new URL(req.url,'http://localhost');return send(res,200,oncall.calendar({memberId:url.searchParams.get('memberId') || undefined,scheduleId:url.searchParams.get('scheduleId') || undefined,...(url.searchParams.get('from')?{from:Date.parse(url.searchParams.get('from'))}:{}),...(url.searchParams.get('to')?{to:Date.parse(url.searchParams.get('to'))}:{})}));}
+        requireValue(req.method==='POST','Method not allowed.',405);
+        const {parsed}=await body(req,config.maxBodyBytes || 131072);
+        const action=pathname.match(/^\/v1\/oncall\/(pages|covers)\/([a-z0-9-]+)\/(acknowledge|resolve|accept)$/);
+        if(action){
+          if(action[1]==='pages'&&action[3]!=='accept')return send(res,200,await oncall.transition(action[2],action[3],parsed.memberId || principal.memberId,principal));
+          if(action[1]==='covers'&&action[3]==='accept')return send(res,200,await oncall.acceptCover(action[2],principal));
+        }
+        const route=pathname.slice('/v1/oncall/'.length);
+        if(pathname==='/v1/oncall/preview'){const schedule=validateSchedule(parsed);requireValue(parsed.members?.length&&parsed.members.every(id=>oncall.data.members[id]),'Choose existing members.');return send(res,200,{shifts:shifts({...schedule,overrides:parsed.overrides || []},Date.now(),Date.now()+7*86400000)});}
+        const methods={members:'member',schedules:'schedule',routes:'routes',pages:'page',covers:'cover'};
+        requireValue(Object.hasOwn(methods,route),'Endpoint not found.',404);
+        return send(res,201,await oncall[methods[route]](route==='routes'?parsed.routes:parsed,principal));
+      }
+      if(req.method==='GET'&&pathname==='/v1/workers')return send(res,200,workers?.list() || {workers:[],monitors:[]});
       if (req.method === 'GET' && pathname === '/v1/monitors') return send(res, 200, { monitors: runtime.list() });
-      const monitor = pathname.match(/^\/v1\/monitors\/([a-z0-9-]+)\/(run|pause|resume)$/);
+      if (req.method === 'GET' && pathname === '/v1/monitors/export') {
+        requireValue(principal.scopes.includes('control'), 'Monitor export requires control scope.', 403);
+        return send(res, 200, runtime.export({ includeSecrets: new URL(req.url, 'http://localhost').searchParams.get('includeSecrets') === 'true' }));
+      }
+      const monitorDefinition = pathname.match(/^\/v1\/monitors\/([a-z0-9-]+)$/);
+      if (monitorDefinition && ['GET', 'PATCH', 'DELETE'].includes(req.method)) {
+        requireValue(principal.scopes.includes('control'), 'Monitor definitions require control scope.', 403);
+        if (req.method === 'GET') return send(res, 200, { monitor: runtime.definition(monitorDefinition[1]) });
+        if (req.method === 'DELETE') return send(res, 200, await runtime.archive(monitorDefinition[1]));
+        const { parsed } = await body(req, config.maxBodyBytes || 131072); return send(res, 200, await runtime.update(monitorDefinition[1], parsed));
+      }
+      const monitorLifecycle = pathname.match(/^\/v1\/monitors\/([a-z0-9-]+)\/(clone|archive|restore)$/);
+      if (monitorLifecycle && req.method === 'POST') {
+        const { parsed } = await body(req, config.maxBodyBytes || 131072);
+        return send(res, 200, await runtime[monitorLifecycle[2]](monitorLifecycle[1], parsed));
+      }
+      const heartbeatDetails=pathname.match(/^\/v1\/monitors\/([a-z0-9-]+)\/heartbeat$/);
+      if(req.method==='GET'&&heartbeatDetails){
+        const monitor=runtime.monitors.find(m=>m.id===heartbeatDetails[1]&&m.type==='heartbeat');
+        requireValue(monitor,'Heartbeat not found.',404);
+        return send(res,200,{id:monitor.id,path:`/v1/heartbeats/${monitor.id}/${monitor.site.secret}`,
+          url:`${sameOrigin?new URL(origin).origin:'http://'+req.headers.host}/v1/heartbeats/${monitor.id}/${monitor.site.secret}`});
+      }
+      if (req.method === 'GET' && pathname === '/v1/imports') return send(res,200,{providers,suggestServiceURL});
+      if (req.method === 'POST' && pathname === '/v1/imports/preview') {
+        const {parsed}=await body(req,config.maxImportBytes || 10*1024*1024);
+        let preview;try {preview=previewImport(parsed.source,parsed.export);}catch(error){throw new ApiError(400,error.message);}
+        return send(res,200,preview);
+      }
+      if (req.method === 'POST' && pathname === '/v1/monitors') {
+        const {parsed}=await body(req,config.maxImportBytes || 10*1024*1024);
+        return send(res,201,await runtime.addMonitors(parsed.monitors || [parsed]));
+      }
+      const metric = pathname.match(/^\/v1\/monitors\/([a-z0-9-]+)\/(uptime|metrics)$/);
+      if (req.method === 'GET' && metric) {
+        requireValue(runtime.monitors.some(m => m.id === metric[1]), 'Monitor not found.', 404);
+        const query = new URL(req.url, 'http://localhost').searchParams;
+        const from = query.has('from') ? Date.parse(query.get('from')) : Date.now() - 86400000;
+        const to = query.has('to') ? Date.parse(query.get('to')) : Date.now();
+        requireValue(Number.isFinite(from) && Number.isFinite(to) && from < to, 'Use ISO from/to timestamps.');
+        return send(res, 200, runtime.metrics.read(metric[1], from, to));
+      }
+      const monitor = pathname.match(/^\/v1\/monitors\/([a-z0-9-]+)\/(run|pause|resume|enable|disable)$/);
       if (req.method === 'POST' && monitor) {
-        const result = monitor[2] === 'run' ? await runtime.run(monitor[1]) : await runtime.pause(monitor[1], monitor[2] === 'pause');
+        const result = monitor[2] === 'run' ? await runtime.run(monitor[1]) : ['enable','disable'].includes(monitor[2])
+          ? await runtime.setEnabled(monitor[1],monitor[2]==='enable') : await runtime.pause(monitor[1], monitor[2] === 'pause');
         return send(res, 200, result);
+      }
+      if (req.method === 'POST' && pathname === '/v1/records/preview') {
+        const { parsed } = await body(req, config.maxBodyBytes || 131072);
+        const record = normalizeRecord(parsed.record, parsed.id ? records.get(parsed.id) : undefined);
+        return send(res, 200, { record, markdown: recordMarkdown(record), filePath: contentPath(record), preview: true });
       }
       const match = pathname.match(/^\/v1\/(records|incidents)(?:\/([a-z0-9-]+))?(?:\/(resolve))?$/);
       requireValue(match, 'Endpoint not found.', 404);
@@ -122,8 +321,8 @@ export function createApiServer({ config, records, runtime, store }) {
       if (resolve) { requireValue(records.get(id).recordType === 'incident', 'Only incidents use resolve.'); parsed.state = 'completed'; }
       const result = await records.write(parsed, { id, forcedType: collection === 'incidents' ? 'incident' : undefined,
         expectedRevision: Number((req.headers['if-match'] || '').replace(/^"|"$/g, '')),
-        requestKey: 'api:' + createHash('sha256').update(principal.token).digest('hex').slice(0, 16) + ':' + delivery,
-        fingerprint: fingerprint(req.method, pathname, raw) });
+        requestKey: 'api:' + createHash('sha256').update(principal.token || 'principal:'+principal.id).digest('hex').slice(0, 16) + ':' + delivery,
+        fingerprint: fingerprint(req.method, pathname, raw),principal });
       return send(res, id || result.replayed ? 200 : 201, result, { ETag: `"${result.record.revision}"` });
     } catch (error) {
       if (!res.headersSent) send(res, error.status || 500, { error: error.status ? error.message : 'Operation failed. Check the private service logs and retry with the same idempotency key.' });

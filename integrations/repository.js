@@ -1,6 +1,7 @@
 import { ApiError } from '../api/errors.js';
 
 export function validateContentPath(filePath) {
+  if(['data/monitorbot/components.json','data/monitorbot/metrics.json','data/monitorbot/upstreams.json'].includes(filePath))return filePath;
   if (typeof filePath !== 'string' || !/^content\/(issues|experiments|release-notes|changelog|roadmap|evals|agent-runs|decisions|research)\/[a-zA-Z0-9_./-]+\.md$/.test(filePath) ||
       filePath.split('/').some(part => part === '.' || part === '..' || !part)) {
     throw new Error('Only Markdown files inside a supported content section may be published.');
