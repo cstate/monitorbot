@@ -133,6 +133,8 @@ Existing signed generic webhooks remain supported. `MONITORBOT_OUTBOUND_HOOKS` a
 [{"id":"operations","kind":"slack","url":"https://hooks.slack.com/services/REPLACE","events":["monitor.state.changed","record.published"]}]
 ```
 
+For one Slack channel, `MONITORBOT_SLACK_WEBHOOK_URL` is enough. Slack targets send Block Kit messages for check failures, recoveries and incident opened/updated/resolved, keep their order, retry up to 8 times and never block checks. See [Slack alerts](../README.md#slack-alerts) for setup, message examples and error handling.
+
 ## Verification
 
 ```sh

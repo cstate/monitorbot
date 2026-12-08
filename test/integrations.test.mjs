@@ -40,11 +40,11 @@ test('Grafana, PagerDuty, Datadog, Google Cloud and generic envelopes normalize 
 test('native chat delivery uses the persistent outbox and retries after restart',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'chat-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  const store=new StateStore(dir),targets=[{id:'slack',kind:'slack',url:'https://hooks.example/slack'}];
- const first=new EventDispatcher({store,targets,dryRun:false,fetchImpl:async()=>({ok:false})});
- await first.enqueue('record.published',{title:'Public API restored'});store.save();await first.flush();assert.equal(store.data.events.length,1);
+ const first=new EventDispatcher({store,targets,dryRun:false,logger:{error(){}},fetchImpl:async()=>({ok:false,status:500})});
+ await first.enqueue('record.published',{id:'api-outage',recordType:'incident',kind:'incident',title:'Public API restored',state:'completed',previousState:'active',affected:['API']});store.save();await first.flush();assert.equal(store.data.events.length,1);
  const resumed=new StateStore(dir);resumed.data.events[0].nextAttempt=0;let payload;
  const second=new EventDispatcher({store:resumed,targets,dryRun:false,fetchImpl:async(url,options)=>{payload=JSON.parse(options.body);return{ok:true};}});
- await second.flush();assert.deepEqual(payload,{text:'Public API restored'});assert.equal(resumed.data.events.length,0);
+ await second.flush();assert.match(payload.text,/Incident resolved: Public API restored/);assert.equal(payload.blocks[0].type,'section');assert.equal(resumed.data.events.length,0);
 });
 
 test('optional X outbox uses OAuth user token and the current text-post contract without provider calls',async t=>{

@@ -69,7 +69,8 @@ class IncidentManager {
 		const reserved = this.state[key];
 		this.state[key] = pending.nextState;
 		try { this.saveState(); } catch (error) { this.state[key] = reserved; throw error; }
-		if (pending.publication) this.publications.push({ ...pending.publication, filePath: pending.filePath });
+		// previousState: null marks a new record, so chat alerts can say "opened".
+		if (pending.publication) this.publications.push({ ...pending.publication, filePath: pending.filePath, ...(pending.create ? { previousState: null } : {}) });
 	}
 
 	async publish(key, nextState, content, filePath, create = false, publication) {

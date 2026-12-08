@@ -44,7 +44,7 @@ if (fs.existsSync(legacyState) && !fs.existsSync(incidentState)) fs.copyFileSync
 const team=new TeamAccess({store,config:apiConfig.team});
 const subscribers = new Subscribers({ store, config: apiConfig.subscriptions, dryRun: config.testMode,
   deliver: createSubscriberDelivery({ targets: apiConfig.subscriptions.targets }) });
-const events = new EventDispatcher({ store, targets: apiConfig.outbound, dryRun: config.testMode, subscribers });
+const events = new EventDispatcher({ store, targets: apiConfig.outbound, dryRun: config.testMode, subscribers, siteURL: apiConfig.subscriptions.siteURL });
 const records = new RecordService({ store, deployer: new Deployer(), dryRun: config.testMode, events });
 const oncall = new OnCall({store,dryRun:config.testMode,deliver:createDelivery()});
 const coordination=new Coordination({store,records,oncall});

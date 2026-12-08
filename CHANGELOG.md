@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased Slack alerts — 2026-12-07
+
+- `MONITORBOT_SLACK_WEBHOOK_URL` posts check failures, recoveries and incident opened, updated, reopened and resolved events to a Slack channel. Messages use Block Kit with a plain-text fallback and show the service, state, time, severity and an incident or status-page link.
+- Slack targets keep message order, retry server errors and timeouts up to 8 times, honor `Retry-After`, and drop 4xx answers with a log line. An invalid URL or a full outbox turns Slack off or skips the message; checks never fail because of Slack. Logs never include the webhook URL.
+- `monitorbot slack-test` sends a test message. `monitorbot doctor` reports `slackWebhook` when the URL is set.
+- Outbox items for removed targets no longer take batch slots from other targets.
+
 ## Unreleased dashboard icon and disclosure polish — 2026-11-01
 
 - Applied self-hosted Phosphor Regular icons to navigation and actions, with explicit monitor-detail chevrons and trailing native-disclosure chevrons throughout the console.

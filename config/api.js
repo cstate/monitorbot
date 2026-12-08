@@ -4,6 +4,13 @@ function json(name, fallback) {
   try { return process.env[name] ? JSON.parse(process.env[name]) : fallback; }
   catch { throw new Error(`${name} must contain valid JSON.`); }
 }
+// MONITORBOT_SLACK_WEBHOOK_URL is the short form of a Slack outbound target:
+// check failures/recoveries and incident changes post to that channel.
+function withSlackWebhook(targets) {
+  const url = (process.env.MONITORBOT_SLACK_WEBHOOK_URL || '').trim();
+  if (!url || !Array.isArray(targets) || targets.some(target => target?.id === 'slack-alerts')) return targets;
+  return [...targets, { id: 'slack-alerts', kind: 'slack', url }];
+}
 export default {
   enabled: process.env.MONITORBOT_API_ENABLED === 'true',
   dashboard: process.env.MONITORBOT_DASHBOARD === 'true',
@@ -19,7 +26,7 @@ export default {
   slack: {enabled:process.env.MONITORBOT_SLACK_ENABLED==='true',signingSecret:process.env.MONITORBOT_SLACK_SIGNING_SECRET,teamId:process.env.MONITORBOT_SLACK_TEAM_ID,appId:process.env.MONITORBOT_SLACK_APP_ID,users:json('MONITORBOT_SLACK_USERS', {})},
   mailSources: json('MONITORBOT_MAIL_SOURCES', []),
   integrations: json('MONITORBOT_ALERT_SOURCES', []),
-  outbound: json('MONITORBOT_OUTBOUND_HOOKS', []),
+  outbound: withSlackWebhook(json('MONITORBOT_OUTBOUND_HOOKS', [])),
   upstreamSources: json('MONITORBOT_UPSTREAM_SOURCES', []),
   upstreamPollSeconds: Number(process.env.MONITORBOT_UPSTREAM_POLL_SECONDS || 0),
   upstreamAutoPublish:process.env.MONITORBOT_UPSTREAM_AUTO_PUBLISH==='true',

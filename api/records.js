@@ -120,7 +120,7 @@ export class RecordService {
           this.store.data.records[result.record.id] = result.record;
           this.store.data.pending = null;
           if(emitEvents)await this.events?.enqueue('record.published', { id: result.record.id, title: result.record.title, recordType: result.record.recordType, kind: result.record.kind, state: result.record.state,
-            severity: result.record.severity, affected: result.record.affected, summary: result.record.summary, revision: result.record.revision, filePath: result.filePath });
+            severity: result.record.severity, affected: result.record.affected, summary: result.record.summary, revision: result.record.revision, filePath: result.filePath, previousState: previous?.state ?? null });
         }
         if (requestKey) this.store.data.deliveries[requestKey] = { fingerprint, result, expires: Date.now() + 86400000 };
         this.store.save();
