@@ -7,6 +7,9 @@ import { fingerprint, normalizeRecord, recordMarkdown, contentPath, recordSectio
 import { sign } from './events.js';
 import {validateSchedule,shifts} from '../response/schedule.js';
 import {TeamAccess} from './team.js';
+import {Asks} from './asks.js';
+import {Skills} from './skills.js';
+import path from 'node:path';
 import {roles,allowed,authorize} from './access.js';
 import {MigrationService} from '../migrations/service.js';
 import {MailIntake} from '../integrations/mail.js';
@@ -35,12 +38,14 @@ async function body(req, max, parse = true, contentType = /^application\/json(?:
   const raw = Buffer.concat(chunks);
   return { raw, parsed: parse ? parseJson(raw) : null };
 }
-export function createApiServer({ config, records, runtime, store, oncall, components, subscribers, publicMetrics, coordination, maintenance, slack, upstreams, team, workers }) {
+export function createApiServer({ config, records, runtime, store, oncall, components, subscribers, publicMetrics, coordination, maintenance, slack, upstreams, team, workers, asks, skills }) {
   requireValue(Array.isArray(config.tokens || []),'API tokens must be an array.');
   const tokens = (config.tokens || []).map((t,i)=>({...t,id:t.id || `token-${i+1}`,scopes:t.role?roles[t.role]:t.scopes}));
   requireValue((tokens.length || config.team?.enabled || config.team?.proxy?.enabled) && tokens.every(t => typeof t.token === 'string' && t.token.length >= 32 &&
-    Array.isArray(t.scopes) && t.scopes.every(s => ['read', 'write', 'control','respond','admin'].includes(s))), 'API tokens require at least 32 characters and explicit read/write/control scopes.');
+    Array.isArray(t.scopes) && t.scopes.every(s => ['read', 'write', 'control','respond','admin','agent'].includes(s))), 'API tokens require at least 32 characters and explicit read/write/control scopes.');
   team ||= new TeamAccess({store,config:config.team});
+  asks ||= new Asks({store});
+  skills ||= new Skills({...config.skills,directory:config.skills?.directory || path.join(store.directory,'skills')});
   const hooks = config.hooks || [];
   requireValue(Array.isArray(hooks) && new Set(hooks.map(h => h.id)).size === hooks.length, 'Hooks need unique ids.');
   for (const hook of hooks) {
@@ -147,7 +152,7 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
       if(req.method==='POST'&&pathname==='/v1/slack/commands'){
         requireValue(slack,'Slack is not enabled.',404);const {raw}=await body(req,config.maxBodyBytes || 131072,false,/^application\/x-www-form-urlencoded(?:;|$)/i);return send(res,200,await slack.receive(raw,req.headers));
       }
-      if(pathname==='/v1/auth/capabilities'&&req.method==='GET')return send(res,200,{localSignIn:!!team.config.enabled,identityProxy:!!team.config.proxy?.enabled});
+      if(pathname==='/v1/auth/capabilities'&&req.method==='GET')return send(res,200,{localSignIn:!!team.config.enabled,identityProxy:!!team.config.proxy?.enabled,asks:true,skills:skills.enabled});
       if(pathname==='/v1/auth/login'&&req.method==='POST'){
         const {parsed}=await body(req,8192);const result=await team.login(parsed,{client:ip});actor=result.user;return send(res,200,{user:result.user},{'Set-Cookie':result.cookie});
       }
@@ -156,8 +161,8 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
       const principal = authorization?tokens.find(t => equal(authorization, `Bearer ${t.token}`)):await team.principal(req) || team.proxy(req);
       actor=principal;
       requireValue(principal, 'Bearer authentication required.', 401);
-      const scope = pathname==='/v1/auth/logout'?'read':/^\/v1\/(?:responses|oncall\/(?:pages|covers))(?:\/|$)/.test(pathname)&&req.method!=='GET'?'respond':/^\/v1\/(?:subscribers|migrations|upstreams)(?:\/|$)/.test(pathname) || /^\/v1\/monitors\/(?:export|[a-z0-9-]+)$/.test(pathname) || pathname.endsWith('/heartbeat') ? 'control' : req.method === 'GET' ? 'read' : /^\/v1\/(monitors|imports|oncall|metrics)/.test(pathname) ? 'control' : 'write';
-      authorize(principal,scope);
+      const scope = pathname==='/v1/auth/logout'?'read':/^\/v1\/skills(?:\/[^/]+)?$/.test(pathname)?(req.method==='GET'?null:'control'):/^\/v1\/(?:asks|pages)(?:\/|$)/.test(pathname)?(pathname.endsWith('/answer')?'respond':'agent'):pathname==='/v1/status'&&req.method==='GET'&&!allowed(principal,'read')?'agent':/^\/v1\/(?:responses|oncall\/(?:pages|covers))(?:\/|$)/.test(pathname)&&req.method!=='GET'?'respond':/^\/v1\/(?:subscribers|migrations|upstreams)(?:\/|$)/.test(pathname) || /^\/v1\/monitors\/(?:export|[a-z0-9-]+)$/.test(pathname) || pathname.endsWith('/heartbeat') ? 'control' : req.method === 'GET' ? 'read' : /^\/v1\/(monitors|imports|oncall|metrics)/.test(pathname) ? 'control' : 'write';
+      if(scope)authorize(principal,scope);
       if(req.method==='GET'&&pathname==='/v1/auth/me')return send(res,200,{user:{id:principal.id,name:principal.name || principal.id,role:principal.role || null,memberId:principal.memberId || null,scopes:principal.scopes}});
       if(req.method==='POST'&&pathname==='/v1/auth/logout'){const result=await team.logout(principal);return send(res,200,{signedOut:true},{'Set-Cookie':result.cookie});}
       if(pathname==='/v1/team'||pathname==='/v1/team/audit'){
@@ -211,7 +216,7 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
       if(req.method==='POST'&&integration){const {raw}=await body(req,config.maxBodyBytes || 131072,false);let parsed;try{parsed=JSON.parse(raw);}catch{throw new ApiError(400,'Invalid JSON.');}return send(res,200,await alertReceiver.receive(integration[1],parsed,createHash('sha256').update(raw).digest('hex')));}
       if (req.method === 'GET' && pathname === '/v1/openapi.json') return send(res, 200, apiSchema);
       if (req.method === 'GET' && pathname === '/v1/status') return send(res, 200, { apiVersion: '1.1', dryRun: records.dryRun, running: runtime.running, lastRun: runtime.lastRun,
-        scopes: principal.scopes, principal:{id:principal.id,name:principal.name || principal.id,role:principal.role || null,memberId:principal.memberId || null}, recordTypes: Object.keys(recordSections), capabilities: { subscriptions: !!subscribers?.config.enabled, metrics: !!publicMetrics,team:!!team.config.enabled } });
+        scopes: principal.scopes, principal:{id:principal.id,name:principal.name || principal.id,role:principal.role || null,memberId:principal.memberId || null}, recordTypes: Object.keys(recordSections), capabilities: { subscriptions: !!subscribers?.config.enabled, metrics: !!publicMetrics,team:!!team.config.enabled,asks:true,skills:skills.enabled } });
       if(req.method==='GET'&&pathname==='/v1/components'){
         requireValue(components,'Component synchronization is unavailable.',503);return send(res,200,{systems:components.list()});
       }
@@ -231,6 +236,39 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
         if(req.method==='GET')return send(res,200,pathname.endsWith('/calendar')?maintenance.calendar():{maintenance:maintenance.list()});
         requireValue(req.method==='POST'&&pathname==='/v1/maintenance','Method not allowed.',405);
         const {parsed}=await body(req,config.maxBodyBytes || 131072);return send(res,201,await maintenance.configure(parsed));
+      }
+      // Agent paging: an agent asks, a responder answers. An agent reads only its own asks.
+      const askPath=pathname.match(/^\/v1\/asks(?:\/([a-z0-9-]+)(?:\/(answer))?)?$/);
+      if(askPath){
+        const [,askId,answer]=askPath,query=new URL(req.url,'http://localhost').searchParams;
+        if(req.method==='GET'&&!answer){
+          if(!askId)return send(res,200,{asks:await asks.list({state:query.get('state') || 'pending'},principal)});
+          const wait=query.has('wait')?Number(query.get('wait')):0;requireValue(Number.isFinite(wait)&&wait>=0&&wait<=55,'wait is 0 to 55 seconds.');
+          if(!wait)return send(res,200,{ask:await asks.get(askId,principal)});
+          // Hold the request past the normal idle limit; release the listener when the client leaves.
+          const held=new AbortController(),left=()=>held.abort();res.once('close',left);req.socket.setTimeout((wait+10)*1000);
+          try{const ask=await asks.get(askId,principal,{wait,signal:held.signal});if(!held.signal.aborted)return send(res,200,{ask});return;}
+          finally{res.off('close',left);if(!req.socket.destroyed)req.socket.setTimeout(server.timeout);}
+        }
+        requireValue(req.method==='POST'&&(!askId||answer),'Method not allowed.',405);
+        const {parsed}=await body(req,config.maxBodyBytes || 131072);
+        if(answer)return send(res,200,{ask:await asks.answer(askId,parsed,principal)});
+        return send(res,201,{ask:await asks.create(parsed,principal)});
+      }
+      if(pathname==='/v1/pages'){
+        requireValue(oncall,'On-call service is unavailable.',503);requireValue(req.method==='POST','Method not allowed.',405);
+        const {parsed}=await body(req,config.maxBodyBytes || 131072);
+        const page=await oncall.pageOnCall(parsed,principal);
+        await team.audit({principal:principal.id,action:'page.triggered',subject:page.id});return send(res,201,{page});
+      }
+      // Agent skills: every signed-in principal reads them. Only control scope (the owner role) writes.
+      const skillPath=pathname.match(/^\/v1\/skills(?:\/([^/]+))?$/);
+      if(skillPath){
+        const slug=skillPath[1];
+        if(req.method==='GET')return send(res,200,slug?{skill:skills.get(slug)}:{enabled:skills.enabled,environment:skills.environment,can_manage:skills.enabled&&allowed(principal,'control'),skills:skills.list()});
+        requireValue(slug&&['PUT','DELETE'].includes(req.method),'Method not allowed.',405);
+        if(req.method==='DELETE'){skills.remove(slug);res.writeHead(204,{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});return res.end();}
+        const {parsed}=await body(req,config.maxSkillBytes || 3*1024*1024);return send(res,200,{skill:skills.put(slug,parsed)});
       }
       if (pathname.startsWith('/v1/oncall')) {
         requireValue(oncall,'On-call service is unavailable.',503);

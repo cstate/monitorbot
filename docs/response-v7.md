@@ -35,6 +35,84 @@ Open Response beside a managed incident to assign a lead/responders, add private
 
 Resolved incidents/pages expose `GET /v1/responses/:id/postmortem`. Its draft uses the same Summary, Timeline, Root Cause, Resolution, and Corrective and Preventative Measures headings as cstate-cli's postmortem template. It includes the public summary/opened/resolved times. Private response notes/tasks are omitted. Review the downloaded draft before adding it to incident content.
 
+## Agent asks and pages
+
+An AI coding agent (or any script) can ask a human for approval and wait for the answer. A responder answers from the cState app, the dashboard API or `cstate answer`. Asks are private state; nothing is published.
+
+Give the agent its own token with the `agent` role. It can create asks and pages, read its own asks and `GET /v1/status`. It cannot read other data, publish, edit monitors or answer an ask.
+
+```env
+MONITORBOT_API_TOKENS=[{"id":"claude-code","name":"Claude Code","token":"<32-or-more-random-characters>","role":"agent"},{"id":"phone","name":"Alex","token":"<another-random-token>","role":"responder"}]
+```
+
+A local account works too: `node bin/monitorbot.mjs user set claude --name "Claude Code" --role agent --directory /path/to/operator`.
+
+| Endpoint | Role | Result |
+| --- | --- | --- |
+| `POST /v1/asks` `{title, detail?, agent?, device?, kind?, expiresIn?}` | agent, responder and above | 201 `{ask}`. `title` up to 200 characters, `detail` up to 4000, `kind` is `approval` (default) or `question`, `expiresIn` is seconds (default 3600, maximum 86400). |
+| `GET /v1/asks?state=pending\|all` | agent (own asks), responder and above (all) | `{asks:[...]}`, newest first. Default `pending`. |
+| `GET /v1/asks/{id}?wait=<0-55>` | same as list | `{ask}`. With `wait`, the request is held until the ask leaves `pending` or the wait ends. Poll again while the state is `pending`. |
+| `POST /v1/asks/{id}/answer` `{decision: "approve"\|"deny", note?}` | responder and above | `{ask}`; 409 when the ask is not pending. `note` up to 1000 characters. Written to the audit log as `ask.answered`. |
+| `POST /v1/pages` `{title, detail?, agent?}` | agent, responder and above | 201 `{page}`: the same on-call page object as `POST /v1/oncall/pages`. 409 when no route accepts it. |
+
+Ask object: `{id, title, detail, agent, device, kind, state, createdAt, expiresAt, answeredAt, answeredBy, note}`. `state` is `pending`, `approved`, `denied` or `expired`. Dates are ISO 8601; absent values are `null`. A pending ask expires on the next read or scheduler tick after `expiresAt`. The service keeps the newest 500 asks. A viewer cannot read asks because `detail` can hold commands.
+
+`POST /v1/pages` uses the existing on-call routes, schedules, escalations and delivery. It pages the first route that matches a page without a monitor: no `monitors` filter, and `kinds` either empty or containing `agent`. Acknowledge and resolve it with the existing `/v1/oncall/pages/{id}/acknowledge|resolve` endpoints.
+
+### Hosted-backend webhook
+
+Set `MONITORBOT_CLOUD_WEBHOOK_URL` and `MONITORBOT_CLOUD_WEBHOOK_SECRET` to send ask and page events to the hosted backend that delivers native-app push. The body is JSON:
+
+```json
+{"event":"ask.created","id":"<ask or page id>","title":"Push to main","detail":"git push origin main","target":"all","user_emails":["alice@example.test"]}
+```
+
+`event` is `ask.created`, `ask.answered`, `page.triggered` or `page.resolved`. Ask events use `target: "all"` with the email of every on-call member. Page events use `target: "oncall"` with the emails of the page recipients; an escalation sends `page.triggered` again for the added members. `detail` is an empty string when absent. The header `X-CState-Signature: sha256=<hex>` is the HMAC-SHA256 of the exact body with the secret. Delivery never delays the API response: one attempt with a 5-second limit, then two retries, then the event is dropped and logged. No event is sent in dry-run mode. Page events come from the on-call service, so monitor pages, Slack pages and agent pages all emit them.
+
+## Agent skills
+
+An agent skill is a folder with a `SKILL.md` at its root (YAML frontmatter with `name` and `description`, then instructions) and optional text files. MonitorBot holds the skills that belong to its environment, such as runbooks for these servers and these monitors. The cState apps and coding agents read them from the server that they are about. Skills are private state; nothing is published.
+
+Skills are on by default. `MONITORBOT_SKILLS=off` (or `false`, `0`) turns them off. `MONITORBOT_SKILLS_DIR` sets the folder; the default is `skills` inside the state directory (`MONITORBOT_STATE_DIR`). `MONITORBOT_ENVIRONMENT` is an optional label such as `production` or `staging`. Each skill is the folder `<dir>/<slug>/`. You can write it through the API, with `cstate skills push <folder>`, or by hand on the server.
+
+```markdown
+---
+name: restart-api
+description: Restart the API safely. Use when the API monitor fails.
+metadata:
+  cstate-category: incident
+  cstate-systems: api, checkout-web
+---
+
+# Restart the API
+```
+
+`cstate-category` is `incident`, `security`, `deploy`, `monitoring` or `general` (default). `cstate-systems` is a comma-separated list of the monitor ids or names the skill is for; empty means every system. Without frontmatter, `name` is the slug and `description` is empty.
+
+| Endpoint | Role | Result |
+| --- | --- | --- |
+| `GET /v1/skills` | every signed-in principal, including viewer and agent | `{enabled, environment, can_manage, skills: [SkillSummary]}`, sorted by slug. When skills are off: `{enabled: false, environment, can_manage: false, skills: []}`. |
+| `GET /v1/skills/{slug}` | same as list | `{skill: SkillDetail}`; 404 when the skill is missing or skills are off. |
+| `PUT /v1/skills/{slug}` `{files: [{path, content}]}` | owner, or a token with the `control` scope | 200 `{skill: SkillSummary}`. Replaces the whole folder: the files go to a temporary folder that is then renamed. 422 when the slug or a file breaks a rule; 404 when skills are off. Body up to 3 MiB. |
+| `DELETE /v1/skills/{slug}` | owner, or a token with the `control` scope | 204 without a body; 404 when the skill is missing or skills are off. |
+
+`can_manage` is true when the caller may use `PUT` and `DELETE`. Editor, responder, viewer and agent get 403 on both. Writes also work in dry-run mode, the same as monitor edits, because they change only private state. `PUT` and `DELETE` are written to the audit log.
+
+SkillSummary: `{id, slug, name, description, category, version, checksum, size, files_count, min_role, workspace_id, environment, systems, source, author, updated_at}`. On this server `id` is `0`, `version` is `1`, `min_role` is `"viewer"`, `source` is `"server"`, and `workspace_id` and `author` are `null`. `size` is the total in bytes. `updated_at` is the newest file modification time (ISO 8601). `systems` is a list of strings. SkillDetail is SkillSummary plus `files: [{path, content}]`, sorted by path.
+
+Compare `checksum` to find a change; `version` does not change. To compute it, sort the files by path in byte order and take the SHA-256 (hex) of the concatenation of `path`, a NUL byte, `content` and a NUL byte for each file, all as UTF-8. The files `SKILL.md` = `a` and `notes/x.md` = `b` give `7ea4923650854dec8faec4e4a5fcffc587a1c194cf39237cd23436d9f4760f2e`.
+
+File rules, on read and on write:
+
+- The slug matches `^[a-z0-9][a-z0-9-]{0,63}$`.
+- A skill has 1 to 40 files and a `SKILL.md` at its root.
+- Paths are relative, use only `A-Z a-z 0-9 . _ / -`, and have at most 4 levels. No `..`, no leading `/`, no two paths that differ only by letter case.
+- Hidden files and folders (a name that starts with `.`, such as `.DS_Store` or `.git`) are refused on write with 422. On read they are ignored: never served and never counted in `size`, `files_count` or `checksum`.
+- Files are UTF-8 text without NUL bytes. Each file is at most 256 KB; the skill is at most 1 MB.
+- Symlinks are never followed. The service resolves real paths and serves nothing outside the skills folder.
+
+A folder on disk that breaks a rule is left out of the list and answers 404; the reason is written to the service log once. The service serves at most 200 skills.
+
 ## Maintenance
 
 Create an incident with `kind: "maintenance"`, `scheduledStart` and `scheduledEnd` (explicit timezone). Its Markdown is informational, excluded from outage aggregation. Existing manual maintenance remains valid. Select its published window in On-call → Reminders & transitions. Configuration stores `recordId`, reminders in minutes and `automatic` (default false). It refuses a different window until that window has been published on the record.

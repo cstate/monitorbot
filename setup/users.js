@@ -10,7 +10,7 @@ export async function manageUsers(args){
  const [command,username]=positionals,directory=path.resolve(values.directory || process.cwd());dotenv.config({path:path.join(directory,'.env'),quiet:true});
  const store=new StateStore(process.env.MONITORBOT_STATE_DIR || path.join(directory,'.monitorbot')),unlock=lockState(store.directory);try{
   const team=new TeamAccess({store});if(command==='list'){console.log(JSON.stringify(team.list(),null,2));return;}
-  if(!['set','disable'].includes(command)||!username)throw new Error('Use monitorbot user set USER --name NAME --role owner|editor|responder|viewer [--password-stdin] or user disable USER. Stop the daemon before local account maintenance.');
+  if(!['set','disable'].includes(command)||!username)throw new Error('Use monitorbot user set USER --name NAME --role owner|editor|responder|viewer|agent [--password-stdin] or user disable USER. Stop the daemon before local account maintenance.');
   const previous=team.list().find(u=>u.username===username);let password;
   if(command==='set'){
    if(values['password-stdin']){const chunks=[];let size=0;for await(const chunk of process.stdin){size+=chunk.length;if(size>2048)throw new Error('Password input is too long.');chunks.push(chunk);}password=Buffer.concat(chunks).toString().replace(/\r?\n$/,'');}

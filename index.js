@@ -22,7 +22,9 @@ import {SlackApp} from './integrations/slack.js';
 import {Coordination} from './response/coordination.js';
 import {Maintenance} from './response/maintenance.js';
 import { OnCall } from './response/oncall.js';
-import { createDelivery } from './response/delivery.js';
+import { createDelivery, createCloudWebhook, cloudNotifier } from './response/delivery.js';
+import { Asks } from './api/asks.js';
+import { Skills } from './api/skills.js';
 import { ComponentService } from './api/components.js';
 import { Subscribers } from './response/subscribers.js';
 import { createSubscriberDelivery } from './response/subscriber-delivery.js';
@@ -46,7 +48,11 @@ const subscribers = new Subscribers({ store, config: apiConfig.subscriptions, dr
   deliver: createSubscriberDelivery({ targets: apiConfig.subscriptions.targets }) });
 const events = new EventDispatcher({ store, targets: apiConfig.outbound, dryRun: config.testMode, subscribers, siteURL: apiConfig.subscriptions.siteURL });
 const records = new RecordService({ store, deployer: new Deployer(), dryRun: config.testMode, events });
-const oncall = new OnCall({store,dryRun:config.testMode,deliver:createDelivery()});
+// Optional hosted-backend webhook: asks and pages reach the native apps through it.
+const cloudNotify=cloudNotifier({send:createCloudWebhook({url:apiConfig.cloudWebhookUrl,secret:apiConfig.cloudWebhookSecret,dryRun:config.testMode}),members:()=>store.data.oncall?.members || {}});
+const oncall = new OnCall({store,dryRun:config.testMode,deliver:createDelivery(),notify:cloudNotify});
+const asks=new Asks({store,notify:cloudNotify});
+const skills=new Skills(apiConfig.skills);
 const coordination=new Coordination({store,records,oncall});
 const maintenance=new Maintenance({store,records,events});
 const slack=new SlackApp({store,records,oncall,coordination,maintenance,config:apiConfig.slack});
@@ -65,7 +71,7 @@ let server, scheduler, outbox;
 let stopping = false;
 async function stop() {
   if (stopping) return; stopping = true;
-  clearInterval(scheduler); clearInterval(outbox); oncall.stopping=true; subscribers.stopping=true; publicMetrics.stopping=true; slack.stopping=true; upstreams.stopping=true;
+  clearInterval(scheduler); clearInterval(outbox); asks.stop(); oncall.stopping=true; subscribers.stopping=true; publicMetrics.stopping=true; slack.stopping=true; upstreams.stopping=true;
   if (server) await new Promise(resolve => { server.close(resolve); server.closeIdleConnections(); });
   await store.tail;
   while (runtime.running || events.running || oncall.running || subscribers.running || publicMetrics.running || maintenance.running || slack.running || upstreams.running) await new Promise(resolve => setTimeout(resolve, 50));
@@ -76,7 +82,7 @@ process.once('SIGINT', () => { stop().then(() => process.exit(0)); });
 try {
   if (apiConfig.enabled) {
     if (!Number.isInteger(apiConfig.port) || apiConfig.port < 1 || apiConfig.port > 65535) throw new Error('Invalid API port.');
-    server = createApiServer({ config: apiConfig, records, runtime, store, oncall,components,subscribers,publicMetrics,coordination,maintenance,slack,upstreams,team,workers });
+    server = createApiServer({ config: apiConfig, records, runtime, store, oncall,components,subscribers,publicMetrics,coordination,maintenance,slack,upstreams,team,workers,asks,skills });
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(apiConfig.port, apiConfig.host, resolve); });
     console.log(`MonitorBot API listening on ${apiConfig.host}:${apiConfig.port} (dry-run: ${config.testMode}).`);
   }
@@ -99,6 +105,7 @@ try {
     slack.flush().catch(()=>console.error('Slack processing failed; inspect private state.'));
     maintenance.tick().catch(()=>console.error('Maintenance processing failed; inspect private state.'));
     oncall.tick().catch(() => console.error('On-call processing failed; inspect the private state and delivery configuration.'));
+    asks.tick().catch(() => console.error('Ask expiry failed; inspect the private state.'));
     subscribers.flush().catch(() => console.error('Subscriber delivery remains queued; inspect private delivery configuration.'));
     publicMetrics.tick().catch(() => console.error('Metric collection failed; existing public data was retained.'));
   }, 1000);

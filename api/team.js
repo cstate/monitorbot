@@ -11,7 +11,7 @@ export class TeamAccess{
  async change(action){return this.store.exclusive(async()=>{const before=this.store.data;this.store.data={...before,users:structuredClone(before.users),sessions:structuredClone(before.sessions),audit:[...before.audit]};try{const result=await action();this.store.save();return result;}catch(error){this.store.data=before;throw error;}});}
  list(){return Object.values(this.store.data.users).map(publicUser);}
  async user(input,{principal,bootstrap=false}={}){
-  if(!bootstrap)authorize(principal,'admin');requireValue(/^[a-z0-9][a-z0-9._-]{0,79}$/.test(input.username || ''),'Username must be a lowercase identifier.');requireValue(Object.hasOwn(roles,input.role),'Choose owner, editor, responder or viewer.');requireValue(typeof input.name==='string'&&input.name.trim()&&input.name.length<=200,'User needs a name.');
+  if(!bootstrap)authorize(principal,'admin');requireValue(/^[a-z0-9][a-z0-9._-]{0,79}$/.test(input.username || ''),'Username must be a lowercase identifier.');requireValue(Object.hasOwn(roles,input.role),'Choose owner, editor, responder, viewer or agent.');requireValue(typeof input.name==='string'&&input.name.trim()&&input.name.length<=200,'User needs a name.');
   const old=Object.values(this.store.data.users).find(u=>u.username===input.username);if(!old)requireValue(input.password,'New users need a password.');let password;
   if(input.password!==undefined){requireValue(typeof input.password==='string'&&input.password.length>=12&&Buffer.byteLength(input.password)<=1024,'Use a password of 12–1024 bytes.');const salt=randomBytes(16);password={salt:salt.toString('base64'),hash:(await derive(input.password,salt,32,options)).toString('base64'),algorithm:'scrypt-v1'};}
   return this.change(()=>{

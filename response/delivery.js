@@ -1,4 +1,5 @@
 import nodemailer from 'nodemailer';
+import {createHmac} from 'node:crypto';
 
 const xml=value=>String(value).replace(/[<>&"']/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&apos;'}[c]));
 export function createDelivery({env=process.env,fetchImpl=fetch,mailTransport}={}){
@@ -53,4 +54,34 @@ export async function sendX(target,event,fetchImpl=fetch,env=process.env){
  // failed durable delivery; this module never silently claims a published post.
  const response=await fetchImpl('https://api.x.com/2/tweets',{method:'POST',redirect:'error',signal:AbortSignal.timeout(15000),headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({text:event.title || event.data?.title || event.type})});
  if(!response.ok){await response.body?.cancel();throw new Error('X rejected the status post.');}const result=await response.json();if(!result.data?.id)throw new Error('X did not confirm a post id.');return {id:result.data.id};
+}
+
+// Hosted-backend webhook for asks and pages. The signature covers the exact body.
+// Delivery never blocks or fails its caller: one attempt plus bounded retries, then the event is dropped.
+export function createCloudWebhook({url,secret,fetchImpl=fetch,dryRun=false,retries=2,timeout=5000,backoff=1000,logger=console}={}){
+  if(!url&&!secret)return null;
+  let target;try{target=new URL(url);}catch{throw new Error('Cloud webhook needs a valid URL.');}
+  if(target.protocol!=='https:'&&!(target.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(target.hostname))||target.username||target.password)throw new Error('Cloud webhook needs an HTTPS URL without credentials.');
+  if(typeof secret!=='string'||secret.length<32)throw new Error('Cloud webhook needs a secret of at least 32 characters.');
+  return async function send(payload){
+    if(dryRun)return false;
+    const body=JSON.stringify(payload),signature='sha256='+createHmac('sha256',secret).update(body).digest('hex');
+    for(let attempt=0;attempt<=retries;attempt++){
+      if(attempt)await new Promise(resolve=>setTimeout(resolve,backoff*2**(attempt-1)).unref?.());
+      try{
+        const response=await fetchImpl(target,{method:'POST',redirect:'error',signal:AbortSignal.timeout(timeout),headers:{'Content-Type':'application/json','X-CState-Signature':signature},body});
+        await response.body?.cancel();if(response.ok)return true;
+      }catch{/* Retry; destination details never enter logs. */}
+    }
+    logger.error(`Cloud webhook delivery failed for ${String(payload.event).replace(/[^\w.]/g,'')}; the event was dropped.`);return false;
+  };
+}
+// Maps ask/page changes to the hosted-backend payload. Member emails are the only addresses this service knows.
+export function cloudNotifier({send,members=()=>({})}){
+  if(!send)return ()=>{};
+  return (event,subject,memberIds)=>{
+    const page=event.startsWith('page.'),all=members(),ids=page?memberIds || subject.recipients || []:Object.keys(all);
+    send({event,id:subject.id,title:subject.title,detail:subject.detail || '',...(subject.recordId?{recordId:subject.recordId}:{}),target:page?'oncall':'all',
+      user_emails:[...new Set(ids.map(id=>all[id]?.email).filter(Boolean))]}).catch(()=>{});
+  };
 }

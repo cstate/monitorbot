@@ -8,8 +8,8 @@ const minute = 60000;
 const slug = /^[a-z0-9][a-z0-9-]{0,79}$/;
 function timestamp(value, name) { const parsed=Date.parse(value);requireValue(Number.isFinite(parsed),`Invalid ${name}.`);return parsed; }
 export class OnCall {
-  constructor({store,now=Date.now,deliver,dryRun=true}) {
-    Object.assign(this,{store,now,deliver,dryRun});
+  constructor({store,now=Date.now,deliver,dryRun=true,notify}) {
+    Object.assign(this,{store,now,deliver,dryRun,notify});
     store.data.oncall ||= {members:{},schedules:{},routes:[],pages:{},covers:{},notifications:[],sent:{},lastTick:null};
     this.running=false;
   }
@@ -98,17 +98,29 @@ export class OnCall {
     for(const memberId of [cover.requestedBy,cover.memberId])this.enqueue(memberId,'cover.accepted',`Cover confirmed: ${schedule.name}`,`cover:${id}:accepted`);
     return cover;
   });}
-  async page(input,principal){serviceAccess(principal,'respond');return this.change(()=>{
+  // Cloud events are best-effort and never fail the page change that caused them.
+  emit(event,page,memberIds){try{this.notify?.(event,page,memberIds);}catch{}}
+  async page(input,principal){serviceAccess(principal,'respond');let created=false;const page=await this.change(()=>{
     const id=input.id || randomUUID();requireValue(slug.test(id),'Invalid page id.');
     if(this.data.pages[id])return this.data.pages[id];
     const schedule=this.data.schedules[input.scheduleId];requireValue(schedule,'Schedule not found.',404);
     requireValue(typeof input.title==='string'&&input.title.trim(),'Page needs a title.');
-    const page={id,title:input.title,scheduleId:schedule.id,monitorId:input.monitorId || null,status:'triggered',createdAt:this.now(),escalated:[],recipients:[]};
+    const page={id,title:input.title,scheduleId:schedule.id,monitorId:input.monitorId || null,status:'triggered',createdAt:this.now(),escalated:[],recipients:[],
+      ...(input.detail?{detail:input.detail}:{}),...(input.agent?{agent:input.agent}:{})};
     this.data.pages[id]=page;const memberId=this.who(schedule,this.now());
     if(memberId){page.recipients.push(memberId);this.enqueue(memberId,'page.triggered',page.title,`page:${id}:initial`,id);}
-    return page;
-  });}
-  async transition(id,action,memberId,principal){serviceAccess(principal,'respond');return this.change(()=>{
+    created=true;return page;
+  });if(created)this.emit('page.triggered',page);return page;}
+  // A page without a monitor (an agent or a person asks for help) uses the same routes as a failed check.
+  async pageOnCall(input,principal){serviceAccess(principal,'agent');
+    requireValue(typeof input.title==='string'&&input.title.trim()&&input.title.length<=200,'Page needs a title (up to 200 characters).');
+    requireValue(input.detail===undefined||typeof input.detail==='string'&&input.detail.length<=4000,'Page detail is too long.');
+    requireValue(input.agent===undefined||typeof input.agent==='string'&&input.agent.length<=100,'Agent name is too long.');
+    const route=this.data.routes.find(r=>routeMatches(r,{monitorId:null,affected:[],severity:'down',kind:'agent'},this.now()));
+    requireValue(route,'No paging route accepts this page. Add an on-call route without monitor filters.',409);
+    return this.page({title:input.title.trim(),detail:input.detail,agent:input.agent,scheduleId:route.scheduleId});
+  }
+  async transition(id,action,memberId,principal){serviceAccess(principal,'respond');let resolved=false;const page=await this.change(()=>{
     const page=this.data.pages[id];requireValue(page,'Page not found.',404);
     requireValue(['acknowledge','resolve'].includes(action),'Unknown page action.');
     if(action==='acknowledge'){
@@ -116,10 +128,10 @@ export class OnCall {
       requireValue(this.data.members[memberId],'Choose the acknowledging member.');
       if(page.status!=='resolved'){page.status='acknowledged';page.acknowledgedBy=memberId;page.acknowledgedAt=this.now();}
     }else if(page.status!=='resolved'){
-      page.status='resolved';page.resolvedAt=this.now();
+      page.status='resolved';page.resolvedAt=this.now();resolved=true;
       for(const id of page.recipients)this.enqueue(id,'page.resolved',`Resolved: ${page.title}`,`page:${page.id}:resolved`,page.id);
     }return page;
-  });}
+  });if(resolved)this.emit('page.resolved',page);return page;}
   async result(monitor,result){
     if(typeof result?.ok!=='boolean')return;
     const open=Object.values(this.data.pages).filter(p=>p.monitorId===monitor.id&&p.status!=='resolved');
@@ -133,6 +145,7 @@ export class OnCall {
   async tick(){
     if(this.running)return;this.running=true;
     try{
+      const escalations=[];
       await this.change(()=>{
         const now=this.now(),previous=Math.max(this.data.lastTick ?? now-1000,now-7*86400000);
         for(const schedule of Object.values(this.data.schedules)){
@@ -164,7 +177,7 @@ export class OnCall {
           if(page.status==='triggered')for(const [i,step] of (schedule.escalations || []).entries()){
             if(now-page.createdAt>=step.afterMinutes*minute&&!page.escalated.includes(i)){
               for(const id of step.members){if(!page.recipients.includes(id))page.recipients.push(id);this.enqueue(id,'page.triggered',`Escalated: ${page.title}`,`page:${page.id}:escalate:${i}`,page.id);}
-              page.escalated.push(i);
+              page.escalated.push(i);escalations.push([page,step.members]);
             }
           }
           if(page.status==='triggered'&&schedule.repeat){
@@ -181,6 +194,7 @@ export class OnCall {
         }
         this.data.lastTick=now;
       });
+      for(const [page,members] of escalations)this.emit('page.triggered',page,members);
       await this.flush();
     }finally{this.running=false;}
   }

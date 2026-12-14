@@ -3,7 +3,7 @@
   "info": {
     "title": "cState MonitorBot optional API",
     "version": "1.1.0-dev.0",
-    "description": "Optional private backend, separate from public static cState API 2.1. Disabled by default; TESTMODE=true previews publication. Operator bearer scopes or named owner/editor/responder/viewer roles are enforced on the server. Local sign-in uses revocable eight-hour HttpOnly SameSite=Strict cookies (Secure by default). Explicit trusted identity-proxy assertions are also optional. Worker bearer credentials only pull/report assigned probes. Record mutations require Idempotency-Key and current If-Match revisions; deduplication is retained for 24 hours. Ordinary JSON bodies are bounded to 128 KiB; imports/metrics 10 MiB, local mail 2 MiB, login/team 8 KiB, worker results 32 KiB. See docs/team-access-v7.md and docs/remote-workers-v7.md."
+    "description": "Optional private backend, separate from public static cState API 2.1. Disabled by default; TESTMODE=true previews publication. Operator bearer scopes or named owner/editor/responder/viewer/agent roles are enforced on the server. The agent role creates asks and pages, reads only its own asks, /v1/status and the agent skills, and never answers, publishes or edits. Every signed-in principal reads /v1/skills; only control scope writes skills (body up to 3 MiB). Local sign-in uses revocable eight-hour HttpOnly SameSite=Strict cookies (Secure by default). Explicit trusted identity-proxy assertions are also optional. Worker bearer credentials only pull/report assigned probes. Record mutations require Idempotency-Key and current If-Match revisions; deduplication is retained for 24 hours. Ordinary JSON bodies are bounded to 128 KiB; imports/metrics 10 MiB, local mail 2 MiB, login/team 8 KiB, worker results 32 KiB. See docs/team-access-v7.md and docs/remote-workers-v7.md."
   },
   "servers": [
     {
@@ -1032,6 +1032,429 @@
           }
         },
         "x-required-scope": "write"
+      }
+    },
+    "/v1/asks": {
+      "get": {
+        "summary": "List asks, newest first. Responders and above see all; an agent sees its own.",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "state",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pending",
+                "all"
+              ],
+              "default": "pending"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Asks",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "asks": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Ask"
+                      }
+                    }
+                  },
+                  "required": [
+                    "asks"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid state filter"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "agent"
+      },
+      "post": {
+        "summary": "Ask a human for an approval or an answer",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AskInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Pending ask",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ask": {
+                      "$ref": "#/components/schemas/Ask"
+                    }
+                  },
+                  "required": [
+                    "ask"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "agent"
+      }
+    },
+    "/v1/asks/{id}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Read an ask; with wait, hold the request until the ask leaves pending or the wait ends",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "wait",
+            "description": "Seconds to hold the request (long-poll).",
+            "schema": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 55,
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current ask",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ask": {
+                      "$ref": "#/components/schemas/Ask"
+                    }
+                  },
+                  "required": [
+                    "ask"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid wait"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Ask not found or not visible to this principal"
+          }
+        },
+        "x-required-scope": "agent"
+      }
+    },
+    "/v1/asks/{id}/answer": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Approve or deny a pending ask",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AskAnswer"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Answered ask",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ask": {
+                      "$ref": "#/components/schemas/Ask"
+                    }
+                  },
+                  "required": [
+                    "ask"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Ask not found"
+          },
+          "409": {
+            "description": "Ask is not pending"
+          }
+        },
+        "x-required-scope": "respond"
+      }
+    },
+    "/v1/pages": {
+      "post": {
+        "summary": "Page the person on call through the first on-call route that accepts a page without a monitor",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "detail": {
+                    "type": "string",
+                    "maxLength": 4000
+                  },
+                  "agent": {
+                    "type": "string",
+                    "maxLength": 100
+                  }
+                },
+                "required": [
+                  "title"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Triggered on-call page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "page": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  },
+                  "required": [
+                    "page"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "409": {
+            "description": "No paging route accepts this page"
+          },
+          "503": {
+            "description": "On-call service is unavailable"
+          }
+        },
+        "x-required-scope": "agent"
+      }
+    },
+    "/v1/skills": {
+      "get": {
+        "summary": "List the agent skills of this server. Every signed-in principal, including viewer and agent.",
+        "responses": {
+          "200": {
+            "description": "Skills, sorted by slug. enabled is false and skills is empty when MONITORBOT_SKILLS is off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SkillList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "x-required-scope": "none"
+      }
+    },
+    "/v1/skills/{slug}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "slug",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Read one skill with its files",
+        "responses": {
+          "200": {
+            "description": "Skill with files",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "skill": {
+                      "$ref": "#/components/schemas/SkillDetail"
+                    }
+                  },
+                  "required": [
+                    "skill"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "404": {
+            "description": "Skill not found, or skills are off"
+          }
+        },
+        "x-required-scope": "none"
+      },
+      "put": {
+        "summary": "Create or replace a skill folder. The files are written to a temporary folder that is then renamed.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SkillInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Stored skill",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "skill": {
+                      "$ref": "#/components/schemas/SkillSummary"
+                    }
+                  },
+                  "required": [
+                    "skill"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid JSON"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Skills are off"
+          },
+          "409": {
+            "description": "The skill limit is reached"
+          },
+          "413": {
+            "description": "Request larger than 3 MiB"
+          },
+          "422": {
+            "description": "The slug or a file breaks a rule"
+          }
+        },
+        "x-required-scope": "control"
+      },
+      "delete": {
+        "summary": "Remove a skill folder",
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Skill not found, or skills are off"
+          }
+        },
+        "x-required-scope": "control"
       }
     },
     "/v1/oncall": {
@@ -2806,7 +3229,7 @@
     },
     "/v1/auth/capabilities": {
       "get": {
-        "summary": "Discover enabled sign-in methods",
+        "summary": "Discover enabled sign-in methods and the asks capability flag",
         "x-required-scope": "public",
         "responses": {
           "200": {
@@ -3053,6 +3476,323 @@
       }
     },
     "schemas": {
+      "Ask": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string",
+            "nullable": true
+          },
+          "agent": {
+            "type": "string",
+            "nullable": true
+          },
+          "device": {
+            "type": "string",
+            "nullable": true
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "approval",
+              "question"
+            ]
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "approved",
+              "denied",
+              "expired"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "answeredAt": {
+            "type": "string",
+            "nullable": true,
+            "format": "date-time"
+          },
+          "answeredBy": {
+            "type": "string",
+            "nullable": true
+          },
+          "note": {
+            "type": "string",
+            "nullable": true
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "detail",
+          "agent",
+          "device",
+          "kind",
+          "state",
+          "createdAt",
+          "expiresAt",
+          "answeredAt",
+          "answeredBy",
+          "note"
+        ]
+      },
+      "AskInput": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "detail": {
+            "type": "string",
+            "maxLength": 4000
+          },
+          "agent": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "device": {
+            "type": "string",
+            "maxLength": 255
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "approval",
+              "question"
+            ],
+            "default": "approval"
+          },
+          "expiresIn": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 86400,
+            "default": 3600
+          }
+        },
+        "required": [
+          "title"
+        ]
+      },
+      "AskAnswer": {
+        "type": "object",
+        "properties": {
+          "decision": {
+            "type": "string",
+            "enum": [
+              "approve",
+              "deny"
+            ]
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 1000
+          }
+        },
+        "required": [
+          "decision"
+        ]
+      },
+      "SkillFile": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Relative path: A-Z a-z 0-9 . _ / -, at most 4 levels, no '..', no hidden names."
+          },
+          "content": {
+            "type": "string",
+            "description": "UTF-8 text, at most 256 KB."
+          }
+        },
+        "required": [
+          "path",
+          "content"
+        ]
+      },
+      "SkillSummary": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "enum": [
+              0
+            ]
+          },
+          "slug": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "incident",
+              "security",
+              "deploy",
+              "monitoring",
+              "general"
+            ]
+          },
+          "version": {
+            "type": "integer",
+            "enum": [
+              1
+            ]
+          },
+          "checksum": {
+            "type": "string",
+            "description": "SHA-256 hex over path, NUL, content, NUL for each file, files sorted by path in byte order."
+          },
+          "size": {
+            "type": "integer",
+            "description": "Total bytes of all files."
+          },
+          "files_count": {
+            "type": "integer"
+          },
+          "min_role": {
+            "type": "string",
+            "enum": [
+              "viewer"
+            ]
+          },
+          "workspace_id": {
+            "type": "string",
+            "nullable": true
+          },
+          "environment": {
+            "type": "string",
+            "nullable": true,
+            "description": "MONITORBOT_ENVIRONMENT, or null."
+          },
+          "systems": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Monitor ids or names this skill is for. Empty means every system."
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "server"
+            ]
+          },
+          "author": {
+            "type": "string",
+            "nullable": true
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Newest file modification time."
+          }
+        },
+        "required": [
+          "id",
+          "slug",
+          "name",
+          "description",
+          "category",
+          "version",
+          "checksum",
+          "size",
+          "files_count",
+          "min_role",
+          "workspace_id",
+          "environment",
+          "systems",
+          "source",
+          "author",
+          "updated_at"
+        ]
+      },
+      "SkillDetail": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/SkillSummary"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "files": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/SkillFile"
+                }
+              }
+            },
+            "required": [
+              "files"
+            ]
+          }
+        ]
+      },
+      "SkillList": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "environment": {
+            "type": "string",
+            "nullable": true
+          },
+          "can_manage": {
+            "type": "boolean",
+            "description": "True when the caller may PUT and DELETE skills."
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SkillSummary"
+            }
+          }
+        },
+        "required": [
+          "enabled",
+          "environment",
+          "can_manage",
+          "skills"
+        ]
+      },
+      "SkillInput": {
+        "type": "object",
+        "properties": {
+          "files": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 40,
+            "items": {
+              "$ref": "#/components/schemas/SkillFile"
+            },
+            "description": "The whole skill, at most 1 MB. A root SKILL.md is required."
+          }
+        },
+        "required": [
+          "files"
+        ]
+      },
       "RecordInput": {
         "type": "object",
         "additionalProperties": false,
@@ -3298,7 +4038,8 @@
               "owner",
               "editor",
               "responder",
-              "viewer"
+              "viewer",
+              "agent"
             ]
           },
           "memberId": {
@@ -3336,7 +4077,8 @@
               "owner",
               "editor",
               "responder",
-              "viewer"
+              "viewer",
+              "agent"
             ]
           },
           "password": {

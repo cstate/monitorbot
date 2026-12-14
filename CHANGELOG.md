@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased agent skills — 2026-12-12
+
+- MonitorBot holds agent skills for its environment: one folder for each skill with a `SKILL.md` at its root. `GET /v1/skills` and `GET /v1/skills/{slug}` serve them to every signed-in principal, including the viewer and agent roles. `PUT` and `DELETE /v1/skills/{slug}` need the owner role or the `control` scope.
+- `MONITORBOT_SKILLS` (default on; `off`, `false` or `0` is the opt-out), `MONITORBOT_SKILLS_DIR` (default `skills` inside the state directory) and `MONITORBOT_ENVIRONMENT` (optional label).
+- Limits: 1 to 40 UTF-8 text files, 256 KB for each file, 1 MB for each skill, at most 4 path levels. Symlinks are refused. Hidden files are refused on write and ignored on read. Nothing outside the skills folder is served.
+- `/v1/auth/capabilities` and the `/v1/status` capabilities report `skills`.
+
 ## Unreleased Slack alerts — 2026-12-07
 
 - `MONITORBOT_SLACK_WEBHOOK_URL` posts check failures, recoveries and incident opened, updated, reopened and resolved events to a Slack channel. Messages use Block Kit with a plain-text fallback and show the service, state, time, severity and an incident or status-page link.
