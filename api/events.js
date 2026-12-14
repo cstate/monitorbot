@@ -8,10 +8,12 @@ export function sign(secret, timestamp, id, body) {
 // Slack targets without an explicit list post only check and record changes.
 const wants = (target, type) => (target.events || (target.kind === 'slack' ? slackEvents : null))?.includes(type) ?? true;
 const logId = value => String(value ?? '').replace(/[^\w-]/g, '').slice(0, 80);
+const maxQueued = 1000;
 export class EventDispatcher {
   constructor({ store, targets = [], fetchImpl = fetch, dryRun = true, subscribers, env=process.env, siteURL, logger = console }) {
     Object.assign(this, { store, fetchImpl, dryRun, subscribers, env, siteURL, logger });
     this.running = false;
+    this.overflowed = new Set();
     if (!Array.isArray(targets) || new Set(targets.map(target => target.id)).size !== targets.length) throw new Error('Outbound hooks need unique ids.');
     // A broken Slack setting turns that Slack target off with a log line; it never stops MonitorBot or its checks.
     this.targets = targets.filter(target => {
@@ -33,20 +35,31 @@ export class EventDispatcher {
     }
   }
   assertCapacity(type, data = {}) {
+    // Outbound hooks are absent on purpose: a dead receiver must never fail a check or block publishing.
     this.subscribers?.assertCapacity(type, data);
-    // Slack alerts never count here: a full queue skips them instead of failing a check.
-    if (!this.dryRun && this.store.data.events.length + this.targets.filter(target => target.kind !== 'slack' && wants(target, type)).length > 1000) throw Object.assign(new Error('Outbound event queue is full.'), { status: 503 });
   }
   async enqueue(type, data) {
     if (this.dryRun) return;
     this.assertCapacity(type, data);
     this.subscribers?.enqueueEvent(type, data);
     for (const target of this.targets.filter(target => wants(target, type))) {
-      if (target.kind === 'slack') {
-        if (!slackMessage(type, data)) continue;
-        if (this.store.data.events.length >= 1000) { this.logger.error(`Slack alert to "${target.id}" was skipped: the outbound queue is full.`); continue; }
-      }
+      if (target.kind === 'slack' && !slackMessage(type, data)) continue;
       this.store.data.events.push({ id: randomUUID(), type, data, target: target.id, attempts: 0, nextAttempt: 0, at: Date.now() });
+    }
+    this.trim();
+  }
+  // A full outbox makes room by dropping the oldest event of the target with the longest backlog,
+  // which is the receiver that is failing. Other targets keep their events.
+  trim() {
+    const events = this.store.data.events;
+    while (events.length > maxQueued) {
+      const backlog = new Map();
+      for (const event of events) backlog.set(event.target, (backlog.get(event.target) || 0) + 1);
+      const [target] = [...backlog].reduce((longest, entry) => entry[1] > longest[1] ? entry : longest);
+      events.splice(events.findIndex(event => event.target === target), 1);
+      if (this.overflowed.has(target)) continue;
+      this.overflowed.add(target);
+      this.logger.error(`The outbound queue is full (${maxQueued} events). The oldest events for "${logId(target)}" are being dropped. Check that receiver.`);
     }
   }
   async flush() {
@@ -92,7 +105,7 @@ export class EventDispatcher {
         } catch (error) { failure = error; /* Keep the durable event; destination details/credentials never enter logs. */ }
         let dropped = false;
         await this.store.exclusive(() => {
-          if (delivered) this.store.data.events = this.store.data.events.filter(event => event.id !== item.id);
+          if (delivered) { this.store.data.events = this.store.data.events.filter(event => event.id !== item.id); this.overflowed.delete(target.id); }
           else {
             item.attempts++;
             if (target.kind === 'slack' && (failure?.permanent || item.attempts >= slackMaxAttempts)) {

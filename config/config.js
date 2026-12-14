@@ -3,12 +3,15 @@ import fs from 'node:fs';
 
 dotenv.config();
 
-function envBoolean(name, defaultValue = false) {
-	const value = process.env[name];
-	if (value === undefined || value === '') {
-		return defaultValue;
-	}
-	return ['1', 'true', 'yes', 'on'].includes(String(value).toLowerCase());
+const testModeSetting = (process.env.TESTMODE ?? '').trim().toLowerCase();
+if (testModeSetting && !['true', 'false', '1', 'yes', 'on'].includes(testModeSetting)) {
+	console.warn('TESTMODE is not "true" or "false", so MonitorBot stays in dry run. Set TESTMODE=false to go live.');
+}
+
+// Live mode publishes pages and notifies people, so only an explicit false selects it.
+// TESTMODE wins over the JSON file; an unset or empty TESTMODE leaves the file in charge.
+function testMode(fileValue) {
+	return testModeSetting ? testModeSetting !== 'false' : fileValue !== false;
 }
 
 const defaults = {
@@ -16,7 +19,7 @@ const defaults = {
 		method: process.env.DEPLOYMENT_METHOD || 'local', // local, ftp, git, github, or gitlab
 	},
 	outputMode: 'incident', // incident, any v7 recordType, announcement, or maintenance
-	testMode: envBoolean('TESTMODE', true), // Dry-run by default; explicitly opt into writes
+	testMode: testMode(true), // Dry-run by default; explicitly opt into writes
 	runningMethod: process.env.RUNNING_METHOD || 'cron', // cron, single, or API-only server
 	checkInterval: Number(process.env.CHECK_INTERVAL || 5 * 1000), // milliseconds, only for cron running method
 	httpMonitor: {
@@ -84,5 +87,5 @@ if(process.env.MONITORBOT_CONFIG){
  if(!external || typeof external!=='object' || Array.isArray(external))throw new Error('MONITORBOT_CONFIG must contain a JSON object.');
 }
 export default process.env.MONITORBOT_CONFIG ? {...defaults,httpMonitor:{urls:[]},dnsMonitor:{sites:[]},...external,
- testMode:envBoolean('TESTMODE',external.testMode ?? true),runningMethod:process.env.RUNNING_METHOD || external.runningMethod || 'cron',
+ testMode:testMode(external.testMode),runningMethod:process.env.RUNNING_METHOD || external.runningMethod || 'cron',
  checkInterval:Number(process.env.CHECK_INTERVAL || external.checkInterval || 30000)} : defaults;

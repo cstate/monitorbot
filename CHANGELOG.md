@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased safety fixes — 2026-12-14
+
+- Only `TESTMODE=false` (or `testMode: false` in the JSON file) turns live mode on. `0`, `no`, `off` and typos now keep dry run and log a warning. **If you went live with one of those values, set `TESTMODE=false`.**
+- `monitorbot doctor` reports the `dryRun` value the server would use, including the JSON file.
+- A full outbound queue drops the oldest event of the longest backlog. It no longer stops check recording and paging or returns 503 on publishing.
+- On-call pages opened in dry run are closed on the first live start, so they no longer block the real page.
+- A JSON `sslMonitor` block without `expirationThresholdDays` uses 14 days instead of failing every SSL check.
+
 ## Unreleased agent skills — 2026-12-12
 
 - MonitorBot holds agent skills for its environment: one folder for each skill with a `SKILL.md` at its root. `GET /v1/skills` and `GET /v1/skills/{slug}` serve them to every signed-in principal, including the viewer and agent roles. `PUT` and `DELETE /v1/skills/{slug}` need the owner role or the `control` scope.

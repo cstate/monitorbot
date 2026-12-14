@@ -39,11 +39,15 @@ export async function main(args=process.argv.slice(2)){
  if(command==='init'){const result=initialize(directory);console.log(values.json?JSON.stringify(result):`Created ${result.configuration}\nStart: monitorbot start --directory "${directory}"\nOpen ${result.dashboard}\nThe API token is in ${result.environment}.`);return;}
  dotenv.config({path:path.join(directory,'.env'),quiet:true});
  if(command==='doctor'){
-  const checks={node:Number(process.versions.node.split('.')[0])>=20,configuration:fs.existsSync(process.env.MONITORBOT_CONFIG || path.join(directory,'monitorbot.json')),
+  // Load the configuration the way `start` does, so dryRun is the value the server would use.
+  let config=null;
+  try{process.chdir(directory);({default:config}=await import('../config/config.js'));}catch{/* The server could not start either. */}
+  const dryRun=config?!!config.testMode:null;
+  const checks={node:Number(process.versions.node.split('.')[0])>=20,configuration:!!config&&fs.existsSync(process.env.MONITORBOT_CONFIG || path.join(directory,'monitorbot.json')),
    environment:fs.existsSync(path.join(directory,'.env')),apiToken:(process.env.MONITORBOT_API_TOKEN || '').length>=32,
-   publishing:process.env.TESTMODE!=='false'||process.env.DEPLOYMENT_METHOD!=='local'||!!process.env.LOCAL_CSTATE_PATH};
+   publishing:dryRun===true||process.env.DEPLOYMENT_METHOD!=='local'||!!process.env.LOCAL_CSTATE_PATH};
   if(process.env.MONITORBOT_SLACK_WEBHOOK_URL){const {slackTargetProblem}=await import('../integrations/slack-alerts.js');checks.slackWebhook=!slackTargetProblem({id:'slack-alerts',url:process.env.MONITORBOT_SLACK_WEBHOOK_URL.trim()});}
-  console.log(JSON.stringify({checks,dryRun:process.env.TESTMODE!=='false'},null,2));if(Object.values(checks).some(v=>!v))process.exitCode=1;return;
+  console.log(JSON.stringify({checks,dryRun},null,2));if(Object.values(checks).some(v=>!v))process.exitCode=1;return;
  }
  if(command==='slack-test'){
   // Posts one test message to MONITORBOT_SLACK_WEBHOOK_URL. The URL is never printed.

@@ -61,7 +61,7 @@ npm install
 
 Create a `.env` file in the root of the project and configure the following variables based on your deployment method:
 
-MonitorBot starts in dry-run mode. Keep `TESTMODE=true` until the target path and deployment method are verified:
+MonitorBot starts in dry-run mode. Keep `TESTMODE=true` until the target path and deployment method are verified. Only `TESTMODE=false` turns live mode on; any other value keeps dry run:
 
 ```
 TESTMODE=true
@@ -411,7 +411,7 @@ Generic hooks accept `{"action":"record.create","record":{...}}` or `{"action":"
 
 ### Outbound integrations
 
-`MONITORBOT_OUTBOUND_HOOKS='[{"id":"automation","url":"https://hooks.example/events","secret":"<random-secret>","events":["record.published","monitor.run.completed"]}]'` sends signed JSON envelopes `{id,type,data}`. Receivers verify the same timestamp/delivery/body HMAC convention and deduplicate delivery ids. Destinations are fixed operator configuration and must use HTTPS. The outbox survives restarts and retries five times with backoff; failed events remain in private state for operator inspection. Delivery failures do not roll back already-published content. No webhooks are sent in dry-run mode. Slack has native support: see [Slack alerts](#slack-alerts). Other notification services can be connected through an adapter that verifies the signature and translates this envelope.
+`MONITORBOT_OUTBOUND_HOOKS='[{"id":"automation","url":"https://hooks.example/events","secret":"<random-secret>","events":["record.published","monitor.run.completed"]}]'` sends signed JSON envelopes `{id,type,data}`. Receivers verify the same timestamp/delivery/body HMAC convention and deduplicate delivery ids. Destinations are fixed operator configuration and must use HTTPS. The outbox survives restarts and retries five times with backoff; failed events remain in private state for operator inspection. The outbox holds 1,000 events. When it is full, the oldest event of the target with the longest backlog is dropped with one log line, so a dead receiver never stops checks or publishing. Delivery failures do not roll back already-published content. No webhooks are sent in dry-run mode. Slack has native support: see [Slack alerts](#slack-alerts). Other notification services can be connected through an adapter that verifies the signature and translates this envelope.
 
 ### Slack alerts
 
@@ -474,7 +474,7 @@ The incident link is `<MONITORBOT_PUBLIC_SITE_URL>/issues/<file name>/`, Hugo's 
 - HTTP 429 from Slack waits for the `Retry-After` time before the next attempt.
 - Other Slack errors (`no_service`, `channel_is_archived`, `invalid_payload`, `action_prohibited` and other 4xx answers) do not succeed on retry. MonitorBot drops the message at once and logs the error code. Replace the webhook URL to fix them.
 - An invalid URL (not a URL, not HTTPS, or with a user name or password) turns Slack alerts off with one log line at startup. Monitoring continues.
-- When the outbox holds 1,000 events, new Slack messages are skipped with a log line instead of blocking checks.
+- When the outbox is full (1,000 events), the oldest event of the target with the longest backlog is dropped with a log line. Checks are never blocked.
 
 Example log lines:
 

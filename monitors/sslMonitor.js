@@ -43,6 +43,9 @@ async function sslMonitor(site, dependencies = {}) {
 		port: Number(target.port) || 443,
 		servername: host,
 	};
+	// A JSON `sslMonitor` block replaces the built-in one, so it may carry no threshold.
+	const configured = Number(config.sslMonitor?.expirationThresholdDays ?? 14);
+	const threshold = Number.isFinite(configured) ? configured : 14;
 	const logStatus = (message, status) => {
 		const color = status === 'success' ? chalk.green : chalk.red;
 		console.log(color(`[${site.name}] ${message}`));
@@ -92,7 +95,7 @@ async function sslMonitor(site, dependencies = {}) {
 
 	const validTo = new Date(result.certificate.valid_to);
 	const daysUntilExpiration = Math.round((validTo - new Date()) / (1000 * 60 * 60 * 24));
-	if (!Number.isFinite(daysUntilExpiration) || daysUntilExpiration < config.sslMonitor.expirationThresholdDays) {
+	if (!Number.isFinite(daysUntilExpiration) || daysUntilExpiration < threshold) {
 		const description = `SSL Check failed: Certificate expires in ${daysUntilExpiration} days`;
 		logStatus(description, 'fail');
 		await createSslIncident(
@@ -104,7 +107,7 @@ async function sslMonitor(site, dependencies = {}) {
 		logStatus('SSL Check successful', 'success');
 		await resolveSslIncident();
 	}
-	return {ok:Number.isFinite(daysUntilExpiration) && daysUntilExpiration >= config.sslMonitor.expirationThresholdDays,latencyMs:Math.round(performance.now()-started),publications:incidentManager.takePublications?.() || []};
+	return {ok:Number.isFinite(daysUntilExpiration) && daysUntilExpiration >= threshold,latencyMs:Math.round(performance.now()-started),publications:incidentManager.takePublications?.() || []};
 }
 
 export default sslMonitor;

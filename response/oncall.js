@@ -12,6 +12,21 @@ export class OnCall {
     Object.assign(this,{store,now,deliver,dryRun,notify});
     store.data.oncall ||= {members:{},schedules:{},routes:[],pages:{},covers:{},notifications:[],sent:{},lastTick:null};
     this.running=false;
+    if(!dryRun)this.closeDryRunPages();
+  }
+  // A page opened in dry run told nobody. Left open after go-live, it would block the real page.
+  closeDryRunPages(){
+    let closed=0;
+    for(const page of Object.values(this.data.pages)){
+      if(page.status==='resolved')continue;
+      const sent=this.data.notifications.filter(n=>n.pageId===page.id);
+      // Pages stored before the dryRun field are known by their dry-run notifications.
+      if(!page.dryRun&&!(sent.some(n=>n.status==='dry-run')&&!sent.some(n=>n.status==='delivered')))continue;
+      Object.assign(page,{status:'resolved',resolvedAt:this.now(),dryRun:true});
+      for(const n of sent)if(['queued','failed'].includes(n.status))n.status='cancelled';
+      closed++;
+    }
+    if(closed)console.log(`Closed on-call pages opened in dry run: ${closed}. A check that still fails pages again.`);
   }
   get data(){return this.store.data.oncall;}
   async change(action){
@@ -105,7 +120,7 @@ export class OnCall {
     if(this.data.pages[id])return this.data.pages[id];
     const schedule=this.data.schedules[input.scheduleId];requireValue(schedule,'Schedule not found.',404);
     requireValue(typeof input.title==='string'&&input.title.trim(),'Page needs a title.');
-    const page={id,title:input.title,scheduleId:schedule.id,monitorId:input.monitorId || null,status:'triggered',createdAt:this.now(),escalated:[],recipients:[],
+    const page={id,title:input.title,scheduleId:schedule.id,monitorId:input.monitorId || null,status:'triggered',createdAt:this.now(),escalated:[],recipients:[],...(this.dryRun?{dryRun:true}:{}),
       ...(input.detail?{detail:input.detail}:{}),...(input.agent?{agent:input.agent}:{})};
     this.data.pages[id]=page;const memberId=this.who(schedule,this.now());
     if(memberId){page.recipients.push(memberId);this.enqueue(memberId,'page.triggered',page.title,`page:${id}:initial`,id);}
