@@ -56,7 +56,7 @@ Every imported heartbeat gets a new secret. Replace the old job ping URL; jobs a
 
 ## Monitor types
 
-Monitor definitions use stable ids and millisecond `interval`/`timeout` values. Heartbeat `period`, `grace`, and optional `maxRuntime` are seconds. Website is `http`; API uses the same HTTP transport with a separate identity. Existing SSL, DNS, port and ping configuration groups remain supported.
+Monitor definitions use stable ids and millisecond `interval`/`timeout` values. Heartbeat `period`, `grace`, and optional `maxRuntime` are seconds. Website is `http`; API uses the same HTTP transport with a separate identity. Existing SSL, DNS, port and ping configuration groups remain supported. An SSL monitor warns when its certificate expires within its own `expirationThresholdDays`; without one it uses the global `sslMonitor.expirationThresholdDays`, then 14.
 
 ```json
 {

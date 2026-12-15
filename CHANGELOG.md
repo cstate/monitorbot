@@ -7,6 +7,7 @@
 - A full outbound queue drops the oldest event of the longest backlog. It no longer stops check recording and paging or returns 503 on publishing.
 - On-call pages opened in dry run are closed on the first live start, so they no longer block the real page.
 - A JSON `sslMonitor` block without `expirationThresholdDays` uses 14 days instead of failing every SSL check.
+- An SSL monitor now uses its own `expirationThresholdDays` (the "Warn before expiry" field in the console). Before, only the global value counted. A value that is not a number of 0 or more falls back to the global value, then to 14.
 
 ## Unreleased agent skills — 2026-12-12
 

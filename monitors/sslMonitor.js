@@ -31,6 +31,13 @@ function inspectSslCertificate(options, connect = tls.connect) {
 	});
 }
 
+function thresholdDays(value) {
+	if (typeof value === 'string' && value.trim() === '') return undefined;
+	if (typeof value !== 'number' && typeof value !== 'string') return undefined;
+	const days = Number(value);
+	return Number.isFinite(days) && days >= 0 ? days : undefined;
+}
+
 async function sslMonitor(site, dependencies = {}) {
 	const started = performance.now();
 	const incidentManager = dependencies.incidentManager || new IncidentManager();
@@ -43,9 +50,9 @@ async function sslMonitor(site, dependencies = {}) {
 		port: Number(target.port) || 443,
 		servername: host,
 	};
-	// A JSON `sslMonitor` block replaces the built-in one, so it may carry no threshold.
-	const configured = Number(config.sslMonitor?.expirationThresholdDays ?? 14);
-	const threshold = Number.isFinite(configured) ? configured : 14;
+	// Order: this monitor's own days (set in the console or the monitor JSON), then the global
+	// `sslMonitor` block (a JSON block replaces the built-in one, so it may carry none), then 14.
+	const threshold = thresholdDays(site.expirationThresholdDays) ?? thresholdDays(config.sslMonitor?.expirationThresholdDays) ?? 14;
 	const logStatus = (message, status) => {
 		const color = status === 'success' ? chalk.green : chalk.red;
 		console.log(color(`[${site.name}] ${message}`));

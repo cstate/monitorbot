@@ -120,7 +120,7 @@ export default {
 	],
 	},
 	sslMonitor: {
-	expirationThresholdDays: 14, // Warn if expiring within 14 days
+	expirationThresholdDays: 14, // Warn if expiring within 14 days. A site can set its own expirationThresholdDays.
 	sites: [
 		{
 		name: "Example Site",
