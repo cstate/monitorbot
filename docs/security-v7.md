@@ -124,7 +124,7 @@ ScanSummary = {
 - While a job runs, `state` is `"waiting"` (label "Waiting for the provider") and `waiting` is `{"step": "hunting", "requests": 42, "submitted_at": "…", "next_check_at": "…"}`. The scan is not running; it holds no slot. MonitorBot checks the job and carries on by itself, also after a restart.
 - In batch mode the verifier cannot call tools. It gets the code around the claim and the trace files in the prompt, and answers `plausible` when that is not enough.
 - A job that fails or expires ends the scan as `partial` with `end_reason: "batch_failed"` and a note. The reason is in `error`.
-- The estimate (`GET /repos/{id}/estimate`) adds `"batch": {"available": true, "cents_low": 4, "cents_high": 21}`.
+- The estimate (`GET /repos/{id}/estimate`) adds the batch price, half of the live one: `"batch": {"available": true, "cents_low": 20, "cents_high": 95}`.
 
 ### Findings
 
