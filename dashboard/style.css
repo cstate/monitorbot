@@ -124,9 +124,10 @@ button.ui-tab:hover{min-height:40px}
 button.ui-tab[aria-selected=true],button.ui-tab[aria-checked=true]{color:var(--ink)}
 button.ui-tab:active{transform:scale(.96)}
 @media(hover:hover) and (pointer:fine){button.ui-tab:hover{color:var(--ink)}}
-@media(pointer:coarse){button.ui-tab{min-height:44px}}
+button.ui-tab:focus-visible{outline-offset:-3px}
+@media(pointer:coarse){button.ui-tab,.ui-tabs[data-mode=radio] button.ui-tab{min-height:44px}}
 .ui-tab-count{font-size:12px;font-weight:600;color:var(--secondary)}.ui-tab[aria-selected=true] .ui-tab-count{color:var(--ink)}
-.ui-tabs[data-mode=radio] button.ui-tab{min-height:34px;padding:0 12px;font-size:13px}
+.ui-tabs[data-mode=radio] button.ui-tab{min-height:40px;padding:0 12px;font-size:13px}
 .ui-chips{display:flex;flex-wrap:wrap;gap:8px}
 button.ui-chip{min-height:40px;padding:0 14px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--ink);font-size:14px;font-weight:600;justify-content:center;transition:background-color var(--t-hover) ease,color var(--t-hover) ease,border-color var(--t-hover) ease,transform var(--t-press) var(--ease-out)}
 button.ui-chip:hover{min-height:40px;background:var(--surface);color:var(--ink)}
@@ -156,9 +157,10 @@ button.ui-chip[aria-checked=true],button.ui-chip[aria-checked=true]:hover{backgr
 .ui-progress,.ui-meter{display:block;height:4px;background:var(--line);border-radius:999px;overflow:hidden}
 .ui-progress-bar{display:block;width:100%;height:100%;background:var(--accent);border-radius:inherit;transform:scaleX(var(--p,0));transform-origin:left;transition:transform var(--t-morph) var(--ease-out)}
 .ui-progress[data-indeterminate] .ui-progress-bar{width:38%;transform:none;transition:none;animation:ui-indeterminate 1.9s var(--ease-in-out) infinite}
+.ui-progress[data-indeterminate][data-calm] .ui-progress-bar{width:46%;opacity:.7;animation-duration:3.8s}
 .ui-meter-fill{display:block;width:100%;height:100%;background:var(--ink);border-radius:inherit;transform:scaleX(var(--p,0));transform-origin:left;transition:transform var(--t-morph) var(--ease-out),background-color var(--t-hover) ease}
 .ui-meter[data-tone=near] .ui-meter-fill{background:var(--warning)}.ui-meter[data-tone=over] .ui-meter-fill{background:var(--danger)}
-@media(prefers-reduced-motion:reduce){.ui-progress[data-indeterminate] .ui-progress-bar{animation:none;width:38%}}
+@media(prefers-reduced-motion:reduce){.ui-progress[data-indeterminate] .ui-progress-bar,.ui-progress[data-indeterminate][data-calm] .ui-progress-bar{animation:none;width:100%;opacity:.35}}
 
 /* Switch */
 .ui-switch-row{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:52px;padding:6px 0;font-weight:400;cursor:pointer}
@@ -229,6 +231,7 @@ dialog.ui-sheet::backdrop{background:transparent}
 .ui-sheet-body.is-swapped{animation:ui-fade var(--t-ui) var(--ease-out)}
 .ui-sheet-foot{flex:none;padding:12px 24px max(16px,env(safe-area-inset-bottom));border-top:1px solid var(--line);background:var(--paper)}.ui-sheet-foot:empty{display:none}
 .ui-sheet-actions{display:flex;flex-wrap:wrap;gap:8px}
+@media(prefers-color-scheme:dark){.ui-sheet-backdrop{background:rgb(0 0 0/.6)}}
 @media(max-width:700px){
  .ui-sheet-panel{top:auto;left:0;right:0;width:100%;max-height:92svh;border-left:0;border-top:1px solid var(--line);border-radius:10px 10px 0 0;transform:translateY(100%)}
  .ui-sheet-head{padding:8px 8px 10px 16px}.ui-sheet-body{padding:16px 16px 24px}.ui-sheet-foot{padding:12px 16px max(16px,env(safe-area-inset-bottom))}
@@ -269,7 +272,7 @@ button.sec-sev[data-zero=true] .sec-sev-num{color:var(--secondary)}
 .sec-scan{display:grid;gap:6px;align-content:start;flex:1 1 320px;min-width:0;min-height:58px}
 .sec-scan-text{display:flex;align-items:center;flex-wrap:wrap;margin:0;font-size:14px;text-wrap:pretty}.sec-scan-text strong{margin-left:.3ch}.sec-units{display:inline-flex;align-items:center;white-space:pre}.sec-more{color:var(--secondary)}
 .sec-scan-bar{max-width:420px}.sec-scan-step{margin:0;font-size:13px;color:var(--secondary)}
-.sec-scan[data-running=false]>:not(.sec-idle){display:none}.sec-scan[data-running=true]>.sec-idle{display:none}.sec-idle{color:var(--secondary)}
+.sec-idle{color:var(--secondary)}
 .sec-spend{display:grid;gap:6px;min-width:220px}.sec-spend-label{font-size:12px;color:var(--secondary)}.sec-spend-text{font-size:14px;font-variant-numeric:tabular-nums}
 .sec-tabs-wrap{margin:0 0 20px;display:flex}
 .sec-panel.is-swapped{animation:ui-fade var(--t-ui) var(--ease-out)}
@@ -298,7 +301,7 @@ button.sec-finding{cursor:pointer}
 .sec-nofix{font-weight:400;color:var(--secondary)}
 .sec-update{cursor:default;grid-template-columns:24px minmax(0,1fr)}.sec-update-icon{color:var(--secondary);padding-top:2px}
 .sec-aihint{display:flex;align-items:center;gap:12px;margin:0 -12px 16px;padding:6px 6px 6px 14px;background:var(--hover);border-radius:7px}.sec-aihint p{flex:1;margin:0;font-size:14px;font-weight:600}.sec-aihint-icon{color:var(--secondary);display:inline-flex}
-.sec-first{max-width:640px}.sec-first-steps{margin:8px 0 0 60px}
+.sec-first{max-width:640px}
 .sec-subhead{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin:0 0 8px}.sec-sub{margin:0;font-size:14px;color:var(--secondary);max-width:60ch;text-wrap:pretty}
 
 /* Finding sheet */
@@ -312,9 +315,9 @@ button.sec-finding{cursor:pointer}
 .sec-link{display:inline-flex;align-items:center;gap:8px;min-height:44px}
 .sec-patch{margin-top:12px;display:grid;gap:10px}.sec-patch:empty{display:none}.sec-patch-foot{display:grid;gap:8px;justify-items:start}
 .sec-events{list-style:none;margin:0;padding:0;display:grid;gap:8px;font-size:13px}.sec-event-kind{font-weight:600}.sec-event-note{display:block;color:var(--secondary)}
-.sec-triage,.sec-estimate{display:grid;grid-template-rows:0fr;visibility:hidden;transition:grid-template-rows var(--t-ui) var(--ease-in-out),visibility 0s linear var(--t-ui)}
-.sec-triage[data-open=true],.sec-estimate[data-open=true]{grid-template-rows:1fr;visibility:visible;transition-delay:0s}
-.sec-triage-in,.sec-estimate-in{min-height:0;overflow:hidden}
+.ui-collapse{display:grid;grid-template-rows:0fr;visibility:hidden;transition:grid-template-rows var(--t-ui) var(--ease-in-out),visibility 0s linear var(--t-ui)}
+.ui-collapse[data-open=true]{grid-template-rows:1fr;visibility:visible;transition-delay:0s}
+.ui-collapse-in{min-height:0;overflow:hidden}
 .sec-triage-panel{display:grid;gap:12px;padding:6px 6px 16px}.sec-triage-title{margin:0;font-size:14px;font-weight:600}
 .sec-triage-panel input[type=text],.sec-triage-panel input[type=date]{width:100%;min-height:44px}
 .sec-promptbox{display:grid;gap:8px;padding:6px}.sec-promptbox p{margin:0;font-size:14px}.sec-promptbox textarea{width:100%;font:12px/1.5 ui-monospace,monospace}
@@ -356,15 +359,104 @@ button.sec-finding{cursor:pointer}
 
 @media(max-width:700px){
  .sec-sevs{margin-inline:-8px;gap:0}button.sec-sev{min-width:0;flex:1 1 30%;padding:6px 8px 8px}.sec-sev-num{font-size:24px}
- .sec-status{display:grid;gap:14px}.sec-spend{min-width:0}
+ .sec-status{display:grid;grid-template-columns:minmax(0,1fr);justify-content:stretch;gap:14px}.sec-spend{min-width:0}
  .sec-tabs-wrap{display:block}.sec-tabs-wrap .ui-tabs{display:flex;width:100%}button.ui-tab{padding:0 12px;flex:1 0 auto}
  .sec-toolbar{display:grid;grid-template-columns:1fr 1fr}.sec-search{grid-column:1/-1;max-width:none}.sec-toolbar select,.sec-toolbar input{min-height:44px}.sec-toolbar .ui-tabs,.sec-toolbar .ui-btn{grid-column:1/-1}.sec-toolbar .ui-tabs{display:flex}.sec-toolbar .ui-tabs .ui-tab{flex:1}
  .sec-finding{grid-template-columns:auto minmax(0,1fr);grid-template-areas:"badge age" "main main";gap:8px 12px}.sec-finding>.ui-badge{grid-area:badge}.sec-f-main{grid-area:main}.sec-f-age{grid-area:age}
  .sec-update{grid-template-areas:none;grid-template-columns:24px minmax(0,1fr)}.sec-update .sec-f-main{grid-area:auto}
  .sec-list>.ui-row{margin-inline:-8px}button.sec-finding,.sec-finding.sec-update{padding-inline:8px}
  .sec-repo,.sec-provider{padding-inline:8px}.sec-repo-main,.sec-provider-main{grid-template-columns:1fr}.sec-repo-actions{justify-content:flex-start}
- .ui-form-row{grid-template-columns:1fr}.sec-facts>div{grid-template-columns:1fr;gap:2px}.ui-skel-row{grid-template-columns:72px minmax(0,1fr)}.ui-skel-age{display:none}
- .sec-first-steps{margin-left:0}.ui-empty{padding:20px 0}.sec-grid{grid-template-columns:1fr}.sec-aihint{flex-wrap:wrap}
+ .ui-form-row{grid-template-columns:1fr}.sec-facts>div{grid-template-columns:108px minmax(0,1fr);gap:10px}.ui-skel-row{grid-template-columns:72px minmax(0,1fr)}.ui-skel-age{display:none}
+ .ui-empty{padding:20px 0}.sec-grid{grid-template-columns:1fr}.sec-aihint{flex-wrap:wrap}
 }
 @media(max-width:420px){button.ui-tab{padding:0 9px;font-size:13px;gap:5px}.sec-tabs-wrap .ui-tab-count{display:none}.ui-tabs{gap:0}}
 @media(max-width:700px){.ui-sheet-actions .ui-btn{white-space:nowrap;padding-inline:12px;flex:1 1 calc(50% - 4px)}}
+
+/* ===== Design pass: motion, quiet badges, split button, waiting scans, reachability ===== */
+/* Numbers that change while people watch them keep one width. */
+.sec,.ui-sheet,.ui-toasts{font-variant-numeric:tabular-nums}
+/* Optical alignment: an icon on the left needs 2px less padding than the text side. */
+.ui-btn:not(.text-button,.ui-icon-btn):has(>.icon:first-child+.ui-btn-label){padding-left:14px}
+
+/* Empty states arrive softly. A checklist inside one steps in, a short beat apart. */
+.ui-empty{animation:ui-fade var(--t-ui) var(--ease-out)}
+.ui-empty .ui-stepper{margin-top:24px}
+.sec-first .ui-step{animation:ui-fade var(--t-ui) var(--ease-out) backwards}
+.sec-first .ui-step:nth-child(2){animation-delay:calc(var(--t-ui)*.3)}.sec-first .ui-step:nth-child(3){animation-delay:calc(var(--t-ui)*.6)}
+.sec-first .ui-step[data-state=current] .ui-step-note{color:var(--ink)}
+.sec-first .ui-step .ui-btn{margin-top:10px}
+.sec-list-host.is-swapped{animation:ui-fade var(--t-ui) var(--ease-out)}
+.sec-test>*{animation:ui-fade var(--t-ui) var(--ease-out)}
+
+/* Quiet badge: a muted fact, no dot, no colour. It never competes with severity. */
+.ui-badge[data-quiet]{padding:0 9px;background:var(--hover);color:var(--secondary);font-weight:500}
+.ui-badge[data-quiet]::before{display:none}
+.ui-badge[data-quiet][data-tone=used]{color:var(--ink)}
+
+/* Toggle chip: one filter, on or off */
+button.ui-toggle-chip{display:inline-flex;align-items:center;gap:6px;padding:0 14px 0 12px}
+button.ui-toggle-chip .icon{width:16px;height:16px}
+button.ui-chip[aria-pressed=true],button.ui-chip[aria-pressed=true]:hover{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+.ui-chip-count{font-weight:600;opacity:.7}
+
+/* Live text swaps with a short fade. The row keeps its height. */
+.ui-live{display:inline-block}
+
+/* Split button and its menu */
+.ui-split{display:inline-flex;align-items:stretch}
+.ui-split .ui-split-main{border-top-right-radius:0;border-bottom-right-radius:0}
+.ui-split .ui-split-toggle{min-width:44px;margin-left:-1px;padding:0;border-top-left-radius:0;border-bottom-left-radius:0}
+.ui-split .ui-btn:focus-visible{position:relative;z-index:1}
+.ui-split-toggle .icon{transition:transform var(--t-ui) var(--ease-out)}
+.ui-split-toggle[aria-expanded=true] .icon{transform:rotate(180deg)}
+.ui-menu{position:fixed;inset:auto;margin:0;padding:6px;width:min(300px,calc(100vw - 16px));max-height:calc(100svh - 16px);overflow:auto;border:1px solid var(--line);border-radius:12px;background:var(--surface);color:var(--ink);
+ opacity:0;transform:scale(.96) translateY(-4px);transition:opacity var(--t-exit) ease-out,transform var(--t-exit) var(--ease-out),overlay var(--t-exit) allow-discrete,display var(--t-exit) allow-discrete}
+.ui-menu:popover-open{opacity:1;transform:none;transition-duration:var(--t-ui),var(--t-ui),var(--t-ui),var(--t-ui)}
+@starting-style{.ui-menu:popover-open{opacity:0;transform:scale(.96) translateY(-4px)}}
+.ui-menu.is-instant,.ui-menu.is-instant:popover-open{transition-duration:1ms}
+button.ui-menu-item{display:grid;grid-template-columns:20px minmax(0,1fr);gap:12px;align-items:start;width:100%;min-height:52px;padding:10px;border-radius:6px;transition:background-color var(--t-hover) ease,transform var(--t-press) var(--ease-out)}
+button.ui-menu-item:hover{min-height:52px}
+button.ui-menu-item:active{transform:scale(.98)}
+button.ui-menu-item:focus-visible{outline-offset:-3px;background:var(--hover)}
+@media(hover:hover) and (pointer:fine){button.ui-menu-item:hover{background:var(--hover)}}
+.ui-menu-icon{display:grid;place-items:center;height:21px;color:var(--secondary)}
+.ui-menu-text{display:grid;gap:2px;min-width:0}.ui-menu-title{font-size:14px;font-weight:600}.ui-menu-hint{font-size:13px;color:var(--secondary);text-wrap:pretty}
+
+/* Scan line in the overview. It crossfades between idle, running and waiting. */
+.sec-scan>:not([hidden]){animation:ui-fade var(--t-ui) var(--ease-out)}
+.sec-scan-wait{flex-wrap:nowrap;align-items:flex-start;column-gap:8px}.sec-scan-wait .icon{width:16px;height:16px;margin-top:3px;color:var(--secondary);flex:none}
+.sec-wait-lead{white-space:nowrap}.sec-wait-detail{display:inline-flex;flex-wrap:wrap;column-gap:6px;min-width:0}.sec-wait-detail>*{white-space:nowrap}
+.sec-scan-wait strong{margin:0}.sec-sep{color:var(--secondary)}
+.sec-spend-sub{font-size:12px;color:var(--secondary)}
+
+/* Repository row: run block, history, mode badge */
+.sec-repo-run{padding-top:4px}
+.sec-repo-actions>*{animation:ui-fade var(--t-ui) var(--ease-out)}
+.sec-repo-wait{display:grid;gap:8px;max-width:560px}
+.sec-repo-mode{display:inline-flex;margin-left:6px;vertical-align:1px}
+.sec-history{list-style:none;margin:0;padding:0}
+.sec-history li{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) auto;gap:4px 16px;align-items:start;padding:10px 0;border-bottom:1px solid var(--line);font-size:13px}
+.sec-history li:last-child{border-bottom:0}
+.sec-history-main{display:grid;gap:2px;min-width:0}.sec-history-title{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:14px;font-weight:600}
+.sec-history-meta{color:var(--secondary);overflow-wrap:anywhere}.sec-history-cost{text-align:right;color:var(--secondary);white-space:nowrap}
+.sec-history-empty{margin:0;font-size:13px;color:var(--secondary)}
+.ui-disclosure.sec-repo-history{margin:4px -12px 0}.ui-disclosure.sec-repo-history>summary{min-height:44px;font-size:13px;color:var(--secondary);font-weight:600}
+.ui-disclosure.sec-repo-history>.ui-disc-body{padding-inline:12px}
+.sec-estimate-body .ui-chips{margin:2px 0 4px}
+.sec-batch>.ui-collapse-in{padding:3px;margin:-3px}
+
+/* Reachability */
+.sec-reach{display:grid;gap:8px}
+.sec-reach-head{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}
+.sec-reach-basis{font-size:13px;color:var(--secondary)}
+.sec-files{list-style:none;margin:2px 0 0;padding:0;display:grid;gap:2px}
+.sec-files li{display:flex;align-items:center;gap:8px;min-height:28px;font-size:13px;color:var(--secondary)}.sec-files .icon{width:16px;height:16px;flex:none}
+.sec-hidden-note{margin:0 0 8px;font-size:13px;color:var(--secondary)}
+
+@media(max-width:700px){
+ .sec-toolbar .ui-toggle-chip{justify-self:start}
+ .sec-scan-wait{flex-wrap:wrap}.sec-wait-lead{flex:1 1 calc(100% - 28px)}.sec-wait-detail{flex-basis:100%;padding-left:24px}.sec-sep-lead{display:none}
+ .sec-history li{grid-template-columns:minmax(0,1fr) auto}.sec-history li>.sec-history-meta{grid-column:1/-1;grid-row:2}
+ .ui-disclosure.sec-repo-history{margin-inline:-8px}.ui-disclosure.sec-repo-history>.ui-disc-body{padding-inline:8px}
+ .sec-repo-actions{width:100%}.sec-repo-actions .ui-split{flex:1 1 auto}.sec-repo-actions .ui-split-main{flex:1}
+}

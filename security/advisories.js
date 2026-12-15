@@ -40,7 +40,7 @@ export function summarizeVuln(vuln) {
   for (const affected of vuln.affected || []) for (const range of affected.ranges || []) for (const event of range.events || [])
     if (event.fixed) fixed.push({ ecosystem: affected.package?.ecosystem, name: affected.package?.name, version: event.fixed });
   const cwe = (vuln.database_specific?.cwe_ids || [])[0] || null;
-  return { id: vuln.id, aliases: vuln.aliases || [], summary: vuln.summary || String(vuln.details || '').split('\n')[0].slice(0, 200) || vuln.id,
+  return { id: vuln.id, aliases: vuln.aliases || [], summary: vuln.summary || String(vuln.details || '').split('\n')[0].slice(0, 200) || vuln.id, details: String(vuln.details || '').slice(0, 1500),
     severity, cvss: score, cwe, fixed, malicious: /^MAL-/.test(vuln.id), published_at: vuln.published || null, fetched_at: Date.now() };
 }
 

@@ -9,7 +9,9 @@
 - New permission `security` (the owner role has it; `"security": true` on a user or a token scope grants it). Writes also need `admin`. New token scope `ci` for SARIF upload.
 - Alerts go to the on-call page (optional), the cState Cloud webhook and `security.finding`, `security.scan` and `security.digest` outbound events. A target receives them only when it lists them in `events`. Payloads carry severity, repository name and count only.
 - Web console: new Security view.
-- Not in this release: GitHub App, PR checks, fix PRs, reachability checks, hosted runner.
+- Reachability: for each high or critical advisory on a direct dependency, a full scan says `used`, `not_used` or `unknown`. A text search decides for npm, Go and Rust. With an AI key, the triage model reads the lines that import the package. `not_used` keeps the finding and its severity but stops the push, unless the advisory is in CISA KEV. `GET /v1/security/findings?reachability=` filters.
+- Batch scans: Claude, OpenAI and Gemini offer a batch API at half the price, with results within 24 hours. `POST /v1/security/repos/{id}/scans` takes `"batch": true`. Scheduled full scans use it when the provider has `batch: true` (the default where supported). The scan waits without a slot, carries on by itself and survives a restart. In batch mode the verifier cannot call tools.
+- Not in this release: GitHub App, PR checks, fix PRs, hosted runner.
 
 ## Unreleased safety fixes — 2026-12-15
 

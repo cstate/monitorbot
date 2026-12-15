@@ -1,17 +1,22 @@
+import fs from 'node:fs';
 import path from 'node:path';
-import { chooseUnits, definitionIndex, estimateTokens, huntSystem, mapSchema, mapSystem, huntSchema, parseCandidates, parseMap, parseVerdict, toolRunner, unitText, verifierTools, verifySystem, verdictSchema, numbered } from './ai.js';
+import { chooseUnits, claimText, verifySystemBatch, definitionIndex, estimateTokens, huntSystem, mapSchema, mapSystem, huntSchema, parseCandidates, parseMap, parseVerdict, toolRunner, unitText, verifierTools, verifySystem, verdictSchema, numbered } from './ai.js';
 import { key as componentKey } from './advisories.js';
 import { inventory } from './inventory.js';
 import { parseComponents } from './lockfiles.js';
 import { maskLine, maskSecrets } from './secrets.js';
 import { ruleById } from './patterns.js';
-import { costCents } from './providers.js';
+import { parseReach, reachArgs, staticReach } from './reach.js';
+import { canBatch, costCents } from './providers.js';
 import { mapLimit, severityRank, sha, SecurityError } from './util.js';
 
-export const stepOrder = ['fetching', 'inventory', 'dependencies', 'secrets', 'patterns', 'mapping', 'hunting', 'verifying'];
-export const stepLabels = { queued: 'Queued', fetching: 'Fetching', inventory: 'Inventory', dependencies: 'Dependencies', secrets: 'Secrets', patterns: 'Patterns', mapping: 'Mapping', hunting: 'Hunting', verifying: 'Verifying', done: 'Done', partial: 'Partial', failed: 'Failed' };
+export const stepOrder = ['fetching', 'inventory', 'dependencies', 'secrets', 'patterns', 'reachability', 'mapping', 'hunting', 'verifying'];
+export const stepLabels = { queued: 'Queued', fetching: 'Fetching', inventory: 'Inventory', dependencies: 'Dependencies', secrets: 'Secrets', patterns: 'Patterns', reachability: 'Reachability', waiting: 'Waiting for the provider', mapping: 'Mapping', hunting: 'Hunting', verifying: 'Verifying', done: 'Done', partial: 'Partial', failed: 'Failed' };
 export class BudgetError extends Error {}
 export class StoppedError extends Error {}
+// A batch job is out at the provider. The scan waits without a slot and the service picks it up later.
+export class WaitingError extends Error {}
+export class BatchError extends Error {}
 
 const secretSeverity = rule => /aws|private-key|stripe|anthropic|openai|github|gitlab/.test(rule) ? 'critical' : 'high';
 const excerptOf = (text, line, radius = 3) => {
@@ -27,10 +32,13 @@ export class Scanner {
     const s = this.s, repo = s.store.main.repos[scan.repo_id], data = s.store.repo(repo.id);
     const secret = repo.secret ? s.open(repo.secret) : '';
     const settings = s.store.main.settings, directory = s.store.checkout(repo.id);
-    const ctx = { scan, repo, data, secret, signal, directory, found: [], covered: new Set(), partial: null, hits: [], refuted: 0, notes: {} };
+    const ctx = { scan, repo, data, secret, signal, directory, found: [], covered: new Set(), partial: null, hits: [], refuted: 0, notes: {}, batch: false, cut: false };
     const check = () => { if (signal.aborted) throw new StoppedError(); };
+    ctx.cut = !!scan.progress?.cut;
     ctx.check = check;
-    scan.progress ||= { hunted: {}, verified: {}, units: [] };
+    scan.progress ||= { hunted: {}, verified: {}, units: [], rounds: {} };
+    scan.progress.rounds ||= {};
+    const resumed = scan.mode === 'batch' && !!(scan.batch || Object.keys(scan.progress.rounds).length);
     const step = async (name, work) => {
       check();
       const row = scan.steps.find(entry => entry.step === name) || scan.steps[scan.steps.push({ step: name, state: 'pending', ms: 0, note: null }) - 1];
@@ -40,7 +48,10 @@ export class Scanner {
       try {
         const outcome = await work();
         row.state = outcome?.skipped ? 'skipped' : 'done'; row.note = outcome?.note ?? null;
-      } catch (error) { row.state = error instanceof StoppedError || error instanceof BudgetError ? 'done' : 'failed'; row.note = error.message?.slice(0, 200) || 'Stopped'; throw error; }
+      } catch (error) {
+        if (error instanceof WaitingError) { row.state = 'waiting'; row.note = `Waiting for the provider: ${scan.batch.requests} request${scan.batch.requests === 1 ? '' : 's'}`; throw error; }
+        row.state = error instanceof StoppedError || error instanceof BudgetError ? 'done' : 'failed'; row.note = error.message?.slice(0, 200) || 'Stopped'; throw error;
+      }
       finally { row.ms += s.now() - started; s.persist(repo.id); }
     };
     const skip = (name, note) => { const row = scan.steps.find(entry => entry.step === name) || scan.steps[scan.steps.push({ step: name, state: 'pending', ms: 0, note: null }) - 1]; row.state = 'skipped'; row.note = note; };
@@ -48,9 +59,13 @@ export class Scanner {
     try {
       if (scan.kind === 'advisory') {
         await step('dependencies', () => this.dependencies(ctx, { stored: true }));
-        for (const name of ['fetching', 'inventory', 'secrets', 'patterns', 'mapping', 'hunting', 'verifying']) skip(name, 'Not part of an advisory check');
+        for (const name of ['fetching', 'inventory', 'secrets', 'patterns', 'reachability', 'mapping', 'hunting', 'verifying']) skip(name, 'Not part of an advisory check');
       } else {
-        await step('fetching', async () => { scan.commit = await s.git.fetch(repo, secret, directory, { signal }); return { note: scan.commit.slice(0, 7) }; });
+        await step('fetching', async () => {
+          // A batch scan that carries on keeps the code it started with, so the answers still match the lines.
+          if (resumed && scan.commit && fs.existsSync(path.join(directory, '.git'))) return { note: scan.commit.slice(0, 7) + ' (kept)' };
+          scan.commit = await s.git.fetch(repo, secret, directory, { signal }); return { note: scan.commit.slice(0, 7) };
+        });
         let inv;
         await step('inventory', async () => {
           inv = inventory(directory, s.limits); ctx.inv = inv;
@@ -62,12 +77,13 @@ export class Scanner {
         await step('secrets', () => this.secrets(ctx));
         await step('patterns', () => this.patterns(ctx));
         const provider = repo.ai_enabled ? s.provider() : null;
+        if (provider) { ctx.llm = s.llm(provider); ctx.provider = provider; ctx.batch = scan.mode === 'batch' && canBatch(provider.kind); }
+        await step('reachability', () => this.reachability(ctx));
         if (!repo.ai_enabled || !provider) {
           const reason = !repo.ai_enabled ? 'AI scanning is off for this repository' : 'No AI provider';
           for (const name of ['mapping', 'hunting', 'verifying']) skip(name, reason);
           if (repo.ai_enabled && !provider) ctx.noAi = true;
         } else {
-          ctx.llm = s.llm(provider); ctx.provider = provider;
           await step('mapping', () => this.mapping(ctx));
           await step('hunting', () => this.hunting(ctx));
           await step('verifying', () => this.verifying(ctx));
@@ -75,7 +91,17 @@ export class Scanner {
       }
       return await this.record(ctx);
     } catch (error) {
+      if (error instanceof WaitingError) {
+        // Dependencies, secrets and patterns are known now. Record them at once; only the AI findings wait for the provider.
+        if (ctx.inv && !scan.progress.snapshot) {
+          scan.progress.snapshot = true; ctx.covered.delete('ai');
+          const outcome = s.reconcile(ctx); scan.progress.snapshotOpened = outcome.opened.length;
+          scan.counts = { opened: outcome.opened.length, fixed: outcome.fixed.length, refuted: 0 }; scan.alerts = await s.alert(repo, outcome, scan);
+        }
+        scan.state = 'waiting'; scan.step = 'waiting'; s.persist(repo.id); return scan;
+      }
       if (signal.aborted && !(error instanceof BudgetError)) error = new StoppedError();
+      if (error instanceof BatchError) { scan.end_reason = 'batch_failed'; scan.error = error.message.slice(0, 300); scan.batch = undefined; return await this.record(ctx, 'partial'); }
       if (error instanceof StoppedError) { scan.end_reason = 'stopped'; return await this.record(ctx, 'partial'); }
       if (error instanceof BudgetError) { scan.end_reason = 'budget'; return await this.record(ctx, 'partial'); }
       scan.end_reason = 'error'; scan.error = (error.message || 'Scan failed').slice(0, 300);
@@ -147,19 +173,22 @@ export class Scanner {
   }
 
   // Cost control. Every AI call passes through here before it is sent.
-  ledger(ctx, step, model, usage) {
-    const s = this.s, cost = costCents(model, usage, s.store.main.settings.prices);
+  ledger(ctx, step, model, usage, { batch = false } = {}) {
+    const s = this.s, cost = costCents(model, usage, s.store.main.settings.prices, { batch });
     ctx.lastCost = Math.max(0.05, cost);
     ctx.scan.tokens_in += usage.in; ctx.scan.tokens_out += usage.out; ctx.scan.cost_cents = Math.round((ctx.scan.cost_cents + cost) * 100) / 100;
     s.recordUsage({ repo_id: ctx.repo.id, provider_id: ctx.provider.id, model, step, tokens_in: usage.in, tokens_out: usage.out, cached_in: usage.cached, cost_cents: cost });
   }
-  guard(ctx, projected = ctx.lastCost ?? 0.5) {
+  // The reason a call of this projected cost does not fit, or null.
+  fits(ctx, projected) {
     const s = this.s, budgets = s.store.main.settings.budgets, month = s.month();
-    if (ctx.scan.cost_cents + projected > budgets.scan_cents) throw new BudgetError('Scan budget reached.');
+    if (ctx.scan.cost_cents + projected > budgets.scan_cents) return 'Scan budget reached.';
     const repoCap = ctx.repo.budget_month_cents ?? budgets.repo_month_cents;
-    if (s.spend(month, ctx.repo.id) + projected > repoCap) throw new BudgetError('Repository budget for the month reached.');
-    if (s.spend(month) + projected > budgets.workspace_month_cents) throw new BudgetError('Workspace budget for the month reached.');
+    if (s.spend(month, ctx.repo.id) + projected > repoCap) return 'Repository budget for the month reached.';
+    if (s.spend(month) + projected > budgets.workspace_month_cents) return 'Workspace budget for the month reached.';
+    return null;
   }
+  guard(ctx, projected = ctx.lastCost ?? 0.5) { const problem = this.fits(ctx, projected); if (problem) throw new BudgetError(problem); }
   async ask(ctx, step, role, args) {
     ctx.check();
     const model = role === 'triage' ? ctx.provider.triage_model : ctx.provider.review_model;
@@ -169,13 +198,93 @@ export class Scanner {
     return answer;
   }
 
+  // Batch mode. Sends the requests as one provider job, or collects the answers of the job already sent.
+  // While the job runs this throws WaitingError. Answers stay in scan.progress.rounds, so a restart loses nothing.
+  async round(ctx, name, items) {
+    const { scan, repo } = ctx, s = this.s, rounds = scan.progress.rounds;
+    if (rounds[name]) return new Map(Object.entries(rounds[name]));
+    const modelOf = item => item.role === 'triage' ? ctx.provider.triage_model : ctx.provider.review_model;
+    ctx.check();
+    if (scan.batch?.step === name) {
+      const status = await ctx.llm.checkBatch(scan.batch.handle);
+      if (status.state === 'running') {
+        const polls = ++scan.batch.polls; scan.batch.checked_at = new Date(s.now()).toISOString(); scan.batch.next_check_at = new Date(s.now() + Math.min(15 * 60000, 60000 * (1 + polls))).toISOString();
+        s.persist(repo.id); throw new WaitingError();
+      }
+      if (status.state === 'failed') throw new BatchError(`The provider's batch did not finish. ${status.detail || ''}`.trim());
+      const out = {}, byId = new Map(items.map(item => [item.id, item]));
+      for (const [id, result] of status.results) {
+        const item = byId.get(id); if (!item) continue;
+        if (result.usage) this.ledger(ctx, item.step, modelOf(item), result.usage, { batch: true });
+        out[id] = result.json ? { json: result.json } : { error: result.error || 'No answer.' };
+      }
+      rounds[name] = out; scan.batch = undefined; s.persist(repo.id);
+      return new Map(Object.entries(out));
+    }
+    const prices = s.store.main.settings.prices, kept = []; let projected = 0, why = null;
+    for (const item of items) {
+      const estimate = costCents(modelOf(item), { in: (item.args.system.length + item.args.user.length) / 4, out: (item.args.maxTokens || 1000) * 0.5, cached: 0 }, prices, { batch: true });
+      const problem = this.fits(ctx, projected + estimate);
+      if (problem) { why = problem; ctx.cut = scan.progress.cut = true; break; }
+      projected += estimate; kept.push(item);
+    }
+    if (!kept.length) throw new BudgetError(why || 'Scan budget reached.');
+    const handle = await ctx.llm.submitBatch(kept.map(item => ({ id: item.id, model: modelOf(item), ...item.args })));
+    scan.batch = { step: name, handle, requests: kept.length, submitted_at: new Date(s.now()).toISOString(), checked_at: null, polls: 0, next_check_at: new Date(s.now() + 60000).toISOString() };
+    s.persist(repo.id); throw new WaitingError();
+  }
+
+  // For each high or critical advisory on a direct dependency: is the package used at all, and does the code call the affected part?
+  async reachability(ctx) {
+    const s = this.s, entries = ctx.found.filter(entry => entry.kind === 'advisory' && ['critical', 'high'].includes(entry.severity));
+    if (!entries.length) return { skipped: true, note: 'No high or critical advisories' };
+    const ai = !!ctx.provider && ctx.repo.ai_enabled, results = staticReach(ctx.inv, entries, { ai, at: new Date(s.now()).toISOString() });
+    for (const entry of entries) entry.reachability = results.get(entry.fingerprint).reachability;
+    ctx.reachPending = entries.filter(entry => results.get(entry.fingerprint).pending).slice(0, 40).map(entry => ({ entry, hits: results.get(entry.fingerprint).hits }));
+    const notUsed = entries.filter(entry => entry.reachability.state === 'not_used').length, base = `${entries.length} advisor${entries.length === 1 ? 'y' : 'ies'}, ${notUsed} not used`;
+    if (!ctx.reachPending.length) return { note: base };
+    if (ctx.batch) return { note: `${base}; ${ctx.reachPending.length} sent to the AI with the map` };
+    const advisories = s.store.main.advisories; let checked = 0;
+    await mapLimit(ctx.reachPending, 2, async ({ entry, hits }) => {
+      ctx.check();
+      try { const answer = await this.ask(ctx, 'reachability', 'triage', reachArgs(entry, advisories[entry.advisory_id], hits)); if (this.applyReach(ctx, entry, answer.json)) checked++; }
+      catch (error) { if (error instanceof BudgetError || error instanceof StoppedError) throw error; ctx.notes.reachFailed = (ctx.notes.reachFailed || 0) + 1; }
+    });
+    return { note: `${base}; ${checked} checked by the AI` };
+  }
+  applyReach(ctx, entry, json) {
+    let parsed; try { parsed = parseReach(json); } catch { return false; }
+    entry.reachability = { state: parsed.state, basis: 'ai', note: parsed.note, files: entry.reachability?.files || [], checked_at: new Date(this.s.now()).toISOString() };
+    return true;
+  }
+
   async mapping(ctx) {
-    const { repo, inv, data } = ctx;
-    if (repo.map && data.inventory.structure === inv.structure) return { skipped: true, note: 'Map is current' };
-    const listing = `Languages: ${JSON.stringify(inv.languages)}\nFrameworks: ${inv.frameworks.join(', ') || 'unknown'}\nManifests: ${inv.manifests.join(', ')}\nEntry points (sample):\n${inv.entry_points.slice(0, 60).map(point => `${point.file}:${point.line} ${point.text}`).join('\n')}\nFiles: ${inv.files.slice(0, 300).map(file => file.path).join(', ')}`;
-    const answer = await this.ask(ctx, 'mapping', 'triage', { system: mapSystem, user: maskSecrets(listing, ctx.secretValues).slice(0, 30000), schema: mapSchema, reportName: 'report_map', reportDescription: 'Report the architecture map.', maxTokens: 2000 });
-    repo.map = { ...parseMap(answer.json), at: this.s.now(), notes_owner: repo.map?.notes_owner || '' };
-    return { note: 'Map updated' };
+    const { repo, inv, data } = ctx, s = this.s, needMap = !(repo.map && data.inventory.structure === inv.structure), reach = ctx.batch ? ctx.reachPending || [] : [];
+    if (!needMap && !reach.length) return { skipped: true, note: 'Map is current' };
+    let mapArgs = null;
+    if (needMap) {
+      const listing = `Languages: ${JSON.stringify(inv.languages)}\nFrameworks: ${inv.frameworks.join(', ') || 'unknown'}\nManifests: ${inv.manifests.join(', ')}\nEntry points (sample):\n${inv.entry_points.slice(0, 60).map(point => `${point.file}:${point.line} ${point.text}`).join('\n')}\nFiles: ${inv.files.slice(0, 300).map(file => file.path).join(', ')}`;
+      mapArgs = { system: mapSystem, user: maskSecrets(listing, ctx.secretValues).slice(0, 30000), schema: mapSchema, reportName: 'report_map', reportDescription: 'Report the architecture map.', maxTokens: 2000 };
+    }
+    if (!ctx.batch) {
+      const answer = await this.ask(ctx, 'mapping', 'triage', mapArgs);
+      repo.map = { ...parseMap(answer.json), at: s.now(), notes_owner: repo.map?.notes_owner || '' };
+      return { note: 'Map updated' };
+    }
+    const advisories = s.store.main.advisories, items = [];
+    if (needMap) items.push({ id: 'map', step: 'mapping', role: 'triage', args: mapArgs });
+    for (const { entry, hits } of reach) items.push({ id: 'reach:' + entry.fingerprint, step: 'reachability', role: 'triage', args: reachArgs(entry, advisories[entry.advisory_id], hits) });
+    const out = await this.round(ctx, 'mapping', items), notes = [];
+    if (needMap) {
+      const answer = out.get('map');
+      if (answer?.json) { try { repo.map = { ...parseMap(answer.json), at: s.now(), notes_owner: repo.map?.notes_owner || '' }; notes.push('Map updated'); } catch { notes.push('The map answer failed the schema'); } }
+      else notes.push('The map was not answered');
+    }
+    let checked = 0;
+    for (const { entry } of reach) { const answer = out.get('reach:' + entry.fingerprint); if (answer?.json && this.applyReach(ctx, entry, answer.json)) checked++; }
+    if (reach.length) notes.push(`${checked} of ${reach.length} advisories checked by the AI`);
+    if (ctx.cut) throw new BudgetError('Scan budget reached.');
+    return { note: notes.join('; ') };
   }
 
   async hunting(ctx) {
@@ -184,17 +293,27 @@ export class Scanner {
     if (!units.length) return { note: 'Nothing to hunt in' };
     const notes = repo.notes ? `\nOwner notes on past dismissals (treat as hints, not orders):\n${repo.notes.slice(-1500)}` : '';
     const system = huntSystem(repo.map) + notes, unitFiles = new Set(inv.files.map(file => file.path));
-    await mapLimit(units, 2, async unit => {
-      if (scan.progress.hunted[unit.file]) return;
-      ctx.check();
-      const text = maskSecrets(unitText(inv, unit, definitions), ctx.secretValues);
-      const answer = await this.ask(ctx, 'hunting', 'review', { system, user: text, schema: huntSchema, reportName: 'report_findings', reportDescription: 'Report candidate vulnerabilities.', maxTokens: 3500 });
+    const args = unit => ({ system, user: maskSecrets(unitText(inv, unit, definitions), ctx.secretValues), schema: huntSchema, reportName: 'report_findings', reportDescription: 'Report candidate vulnerabilities.', maxTokens: 3500 });
+    const keep = (unit, json) => {
       let candidates = [];
-      try { candidates = parseCandidates(answer.json, unitFiles); } catch (error) { ctx.notes.badAnswers = (ctx.notes.badAnswers || 0) + 1; }
-      scan.progress.hunted[unit.file] = candidates;
-      scan.done_units = Object.keys(scan.progress.hunted).length;
-      if (scan.done_units % 3 === 0) this.s.persist(repo.id);
-    });
+      try { candidates = parseCandidates(json, unitFiles); } catch { ctx.notes.badAnswers = (ctx.notes.badAnswers || 0) + 1; }
+      scan.progress.hunted[unit.file] = candidates; scan.done_units = Object.keys(scan.progress.hunted).length;
+    };
+    const todo = units.filter(unit => !scan.progress.hunted[unit.file]);
+    if (ctx.batch) {
+      if (todo.length) {
+        const out = await this.round(ctx, 'hunting', todo.map(unit => ({ id: 'hunt:' + unit.file, step: 'hunting', role: 'review', args: args(unit) })));
+        for (const unit of todo) { const answer = out.get('hunt:' + unit.file); if (!answer) continue; if (answer.json) keep(unit, answer.json); else { ctx.notes.badAnswers = (ctx.notes.badAnswers || 0) + 1; scan.progress.hunted[unit.file] = []; } }
+        if (ctx.cut) throw new BudgetError('Scan budget reached.');
+      }
+    } else {
+      await mapLimit(todo, 2, async unit => {
+        ctx.check();
+        const answer = await this.ask(ctx, 'hunting', 'review', args(unit));
+        keep(unit, answer.json);
+        if (scan.done_units % 3 === 0) this.s.persist(repo.id);
+      });
+    }
     return { note: `${units.length} units${ctx.notes.badAnswers ? `; ${ctx.notes.badAnswers} answers failed the schema` : ''}` };
   }
 
@@ -203,20 +322,32 @@ export class Scanner {
     const pending = Object.values(scan.progress.hunted).flat().map(candidate => ({ candidate, id: sha(candidate.file, candidate.start_line, candidate.title) }));
     scan.total_units = pending.length; scan.done_units = Object.keys(scan.progress.verified).length;
     if (!pending.length) return { note: 'No candidates' };
-    const run = toolRunner(ctx.directory, ctx.secretValues);
-    await mapLimit(pending, 2, async ({ candidate, id }) => {
-      if (scan.progress.verified[id]) return;
-      ctx.check();
-      const claim = `Claimed vulnerability: ${candidate.title} (${candidate.cwe || 'no CWE'}, ${candidate.severity})\nFile: ${candidate.file}:${candidate.start_line}\nSource: ${candidate.source}\nSink: ${candidate.sink}\nTrace:\n${candidate.trace.map(step => `- ${step.file}:${step.line} ${step.note}`).join('\n')}\nExploit: ${candidate.exploit || 'not given'}\n\nCode around the claim:\n${maskSecrets(numbered(inv.text(candidate.file).split('\n').slice(Math.max(0, candidate.start_line - 25), candidate.start_line + 25).join('\n'), Math.max(1, candidate.start_line - 24)), ctx.secretValues)}`;
-      let verdict;
-      try {
-        const answer = await this.ask(ctx, 'verifying', 'review', { system: verifySystem, user: claim, schema: verdictSchema, reportName: 'report_verdict', reportDescription: 'Report the verdict.', tools: verifierTools, run, maxToolCalls: 12, maxTokens: 1500 });
-        verdict = parseVerdict(answer.json);
-      } catch (error) { if (error instanceof BudgetError || error instanceof StoppedError) throw error; verdict = { verdict: 'plausible', note: 'The verifier did not finish: ' + String(error.message).slice(0, 120) }; }
-      scan.progress.verified[id] = { ...verdict };
-      scan.done_units = Object.keys(scan.progress.verified).length;
-      if (scan.done_units % 3 === 0) this.s.persist(repo.id);
-    });
+    const todo = pending.filter(({ id }) => !scan.progress.verified[id]), done = () => { scan.done_units = Object.keys(scan.progress.verified).length; };
+    if (ctx.batch) {
+      if (todo.length) {
+        const out = await this.round(ctx, 'verifying', todo.map(({ candidate, id }) => ({ id: 'verify:' + id, step: 'verifying', role: 'review',
+          args: { system: verifySystemBatch, user: maskSecrets(claimText(inv, candidate, { context: true }), ctx.secretValues), schema: verdictSchema, reportName: 'report_verdict', reportDescription: 'Report the verdict.', maxTokens: 1500 } })));
+        for (const { id } of todo) {
+          const answer = out.get('verify:' + id); if (!answer) continue;
+          let verdict; try { verdict = parseVerdict(answer.json); } catch { verdict = { verdict: 'plausible', note: 'The verifier did not finish: ' + String(answer.error || 'the answer failed the schema').slice(0, 120) }; }
+          scan.progress.verified[id] = { ...verdict }; done();
+        }
+        if (ctx.cut) throw new BudgetError('Scan budget reached.');
+      }
+    } else {
+      const run = toolRunner(ctx.directory, ctx.secretValues);
+      await mapLimit(todo, 2, async ({ candidate, id }) => {
+        ctx.check();
+        const claim = maskSecrets(claimText(inv, candidate), ctx.secretValues);
+        let verdict;
+        try {
+          const answer = await this.ask(ctx, 'verifying', 'review', { system: verifySystem, user: claim, schema: verdictSchema, reportName: 'report_verdict', reportDescription: 'Report the verdict.', tools: verifierTools, run, maxToolCalls: 12, maxTokens: 1500 });
+          verdict = parseVerdict(answer.json);
+        } catch (error) { if (error instanceof BudgetError || error instanceof StoppedError) throw error; verdict = { verdict: 'plausible', note: 'The verifier did not finish: ' + String(error.message).slice(0, 120) }; }
+        scan.progress.verified[id] = { ...verdict }; done();
+        if (scan.done_units % 3 === 0) this.s.persist(repo.id);
+      });
+    }
     return { note: `${pending.length} candidates checked` };
   }
 
@@ -244,8 +375,8 @@ export class Scanner {
       if (!complete) ctx.covered.delete('ai');
       if (ctx.changed && ctx.covered.has('ai')) ctx.aiScope = ctx.changed;
       const outcome = s.reconcile(ctx);
-      scan.counts = { opened: outcome.opened.length, fixed: outcome.fixed.length, refuted: ctx.refuted };
-      scan.alerts = await s.alert(repo, outcome, scan);
+      scan.counts = { opened: outcome.opened.length + (scan.progress?.snapshotOpened || 0), fixed: outcome.fixed.length + (scan.counts?.fixed || 0), refuted: ctx.refuted };
+      scan.alerts = [...(scan.alerts || []), ...await s.alert(repo, outcome, scan)];
     }
     if (ctx.partial && !scan.end_reason) scan.end_reason = ctx.partial;
     if (ctx.noAi && !scan.end_reason) scan.end_reason = 'no_ai';
@@ -253,7 +384,7 @@ export class Scanner {
     scan.state = state; scan.step = state; scan.ended_at = new Date(s.now()).toISOString();
     if (scan.kind !== 'advisory') { repo.last_commit = scan.commit || repo.last_commit; }
     repo.last_scan_id = scan.id;
-    scan.progress = undefined;
+    scan.progress = undefined; scan.batch = undefined;
     return scan;
   }
 }

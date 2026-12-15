@@ -1,15 +1,21 @@
 // Security view of the MonitorBot console. Built against docs/security-v7.md.
-import {h,put,icon,Button,IconButton,busy,ConfirmAction,Switch,Tabs,Chips,Counter,Badge,Progress,Meter,EmptyState,Skeleton,Status,Disclosure,CodeExcerpt,Diff,Stepper,Row,settleRows,removeRow,Sheet,SheetTitle,toast,field,fmt,reduced} from './ui.mjs';
+import {h,put,icon,Button,IconButton,busy,flash,ConfirmAction,Switch,Tabs,Chips,ToggleChip,Counter,Badge,Progress,Meter,EmptyState,Collapse,LiveText,SplitButton,Skeleton,Status,Disclosure,CodeExcerpt,Diff,Stepper,Row,settleRows,removeRow,Sheet,SheetTitle,toast,field,fmt,reduced,focusSoft} from './ui.mjs';
 import {formatAge} from './form-tools.mjs';
 
 const SEVERITIES=['critical','high','medium','low','info'];
 const SEVERITY_NAME={critical:'Critical',high:'High',medium:'Medium',low:'Low',info:'Info'};
 const KIND_NAME={advisory:'Dependency',secret:'Secret',pattern:'Code pattern',ai:'AI review',import:'Imported'};
-const STEP_NAME={queued:'Waiting in the queue',fetching:'Fetching the code',inventory:'Listing files',dependencies:'Checking dependencies',secrets:'Looking for secrets',patterns:'Matching code patterns',mapping:'Mapping the code',hunting:'Reviewing code',verifying:'Verifying findings'};
-const END_NAME={budget:'stopped at the budget cap',limit_size:'repository is too large',limit_files:'too many files',limit_time:'ran out of time',stopped:'stopped by a person',no_ai:'ran without AI',error:'failed'};
+const STEP_NAME={waiting:'Waiting for the provider',queued:'Waiting in the queue',fetching:'Fetching the code',inventory:'Listing files',dependencies:'Checking dependencies',secrets:'Looking for secrets',patterns:'Matching code patterns',reachability:'Checking which packages the code uses',mapping:'Mapping the code',hunting:'Reviewing code',verifying:'Verifying findings'};
+const WAIT_STEP={mapping:'mapping the code',hunting:'reviewing code',verifying:'verifying findings'};
+const REACH_BASIS={static:'Checked by text search',ai:'Checked by AI'};
+const REACH_TEXT={used:'The code uses this package.',not_used:'The code does not appear to use this package.',unknown:'MonitorBot could not tell whether the code uses this package.'};
+// Providers that offer a batch API. The kinds list may say so itself; this is the fallback.
+const BATCH_KINDS=['anthropic','openai','gemini'];
+const canBatch=item=>!!item&&(item.batch_supported??BATCH_KINDS.includes(item.kind));
+const END_NAME={batch_failed:'the provider’s batch job failed or expired',budget:'stopped at the budget cap',limit_size:'repository is too large',limit_files:'too many files',limit_time:'ran out of time',stopped:'stopped by a person',no_ai:'ran without AI',error:'failed'};
 const EVENT_NAME={opened:'Found',fixed:'Fixed',reopened:'Reopened',dismissed:'Dismissed',snoozed:'Snoozed',sent_to_agent:'Copied as a prompt'};
 const VIEWS={open:['Open',{state:'open',verdict:'confirmed'}],unconfirmed:['Unconfirmed',{state:'open',verdict:'plausible'}],snoozed:['Snoozed',{state:'snoozed'}],dismissed:['Dismissed',{state:'dismissed'}],fixed:['Fixed',{state:'fixed'}]};
-const DEFAULT_FILTERS={repo:'',kind:'',severity:'',q:'',view:'open',group:'severity'};
+const DEFAULT_FILTERS={repo:'',kind:'',severity:'',q:'',view:'open',group:'severity',hideUnused:false};
 const HINT_KEY='monitorbot-security-ai-hint';
 
 const query=params=>{const s=new URLSearchParams();for(const [k,v] of Object.entries(params))if(v!==''&&v!=null)s.set(k,v);const t=s.toString();return t?'?'+t:'';};
@@ -18,8 +24,15 @@ const total=counts=>SEVERITIES.reduce((n,s)=>n+(counts?.[s]||0),0);
 const isoDate=days=>{const d=new Date(Date.now()+days*864e5);return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10);};
 const longDate=iso=>new Date(iso.length===10?iso+'T12:00':iso).toLocaleDateString([],{month:'short',day:'numeric'});
 const ageEl=iso=>iso?h('time',{datetime:iso,title:new Date(iso).toLocaleString()},formatAge(iso)):'';
-const mono=text=>h('span',{class:'sec-mono'},text);
+const mono=text=>h('span',{class:'sec-mono',translate:'no'},text);
+const plural=(n,one,many=one+'s')=>`${fmt.number(n)}\u00a0${n===1?one:many}`;
+const reachOf=f=>f?.reachability?.state||null;
+// Quiet chip for the reachability of an advisory. Nothing shows for unknown or no check.
+const reachBadge=r=>r&&(r.state==='not_used'||r.state==='used')?Badge({value:r.state,quiet:true,title:r.note||REACH_TEXT[r.state]}):null;
+const isWaiting=s=>s?.state==='waiting';
+const nextCheck=iso=>{const ms=Date.parse(iso)-Date.now();if(!(ms>0))return 'Checking now.';const m=Math.max(1,Math.round(ms/6e4));return m<90?`Next check in ${m}\u00a0min.`:`Next check in ${Math.round(m/60)}\u00a0h.`;};
 const dollars=cents=>fmt.money(cents);
+const moneyRange=(low,high)=>low===high?dollars(low):`${dollars(low)} to ${dollars(high)}`;
 const safeStorage={get:k=>{try{return localStorage.getItem(k);}catch{return null;}},set:(k,v)=>{try{localStorage.setItem(k,v);}catch{/* private mode */}}};
 
 export function createSecurityView({request,node,table,action,show,can}){
@@ -28,7 +41,19 @@ export function createSecurityView({request,node,table,action,show,can}){
  const admin=()=>can('admin');
  const state={tab:'findings',overview:null,repos:[],findings:[],order:[],cursor:null,filters:{...DEFAULT_FILTERS},settings:null,providers:null,
   loaded:false,built:false,token:0,findingsToken:0,known:new Set(),running:new Map(),focusId:null,patches:new Map(),usageMonth:null};
- let root,ov,tabs,panel,pollTimer,findingSheet,repoSheet,providerSheet,listHost,repoRows=new Map();
+ let root,ov,tabs,panel,pollTimer,findingSheet,repoSheet,providerSheet,listHost,reachChip,repoRows=new Map();
+
+ /* ================= Scans that are active: running now, or waiting for the provider ================= */
+ // A waiting scan holds no slot, so it may only show in the repository summary. Look at both.
+ const active=()=>{
+  const map=new Map();
+  for(const s of state.overview?.running||[])map.set(s.id,s);
+  for(const r of state.repos)if(isWaiting(r.last_scan)&&!r.last_scan.ended_at)map.set(r.last_scan.id,r.last_scan);
+  return [...map.values()].sort((a,b)=>isWaiting(a)-isWaiting(b));
+ };
+ const providerList=()=>state.providers?.providers||[];
+ const batchProviders=()=>providerList().filter(canBatch);
+ const providerName=()=>(batchProviders()[0]||providerList()[0])?.name||'the provider';
 
  /* ================= Entry points ================= */
  // Decides whether the nav item shows. It hides on 403, 404 or a network error.
@@ -41,8 +66,8 @@ export function createSecurityView({request,node,table,action,show,can}){
   if(!state.built)root.replaceChildren(Skeleton({rows:4}));
   const overview=await api('');
   if(overview.enabled===false){state.built=false;state.loaded=false;stopPoll();renderOff();return;}
-  const repos=await api('/repos');
-  state.overview=overview;state.repos=repos.repos;
+  const [repos,providers]=await Promise.all([api('/repos'),api('/providers').catch(()=>null)]);
+  state.overview=overview;state.repos=repos.repos;if(providers)state.providers=providers;
   if(!state.built)build();
   ov.update(overview);
   await renderTab(state.tab,{quiet:state.loaded});
@@ -63,6 +88,22 @@ export function createSecurityView({request,node,table,action,show,can}){
   state.built=true;
   document.addEventListener('keydown',onGlobalKey);
  }
+ // The calm line for a scan that waits for the provider. The overview and the repository row share it.
+ function waitLine(){
+  const name=h('strong',{}),step=LiveText(),requests=h('span',{}),sent=h('span',{});
+  const sep=()=>h('span',{class:'sec-sep','aria-hidden':'true'},'·');
+  // The details sit in one group. On a phone the group drops to its own line, so no dot starts a line.
+  const el=h('p',{class:'sec-scan-text sec-scan-wait'},icon('hourglass-medium'),h('span',{class:'sec-wait-lead'},'Waiting for ',name),h('span',{class:'sec-wait-detail'},h('span',{class:'sec-sep sec-sep-lead','aria-hidden':'true'},'·'),step,sep(),requests,sep(),sent));
+  el.set=scan=>{
+   const w=scan.waiting||{};
+   name.textContent=providerName();step.set(WAIT_STEP[w.step]||w.step||'working');
+   requests.textContent=plural(w.requests||0,'request');
+   sent.replaceChildren(...(w.submitted_at?['sent ',ageEl(w.submitted_at)]:['just sent']));
+  };
+  return el;
+ }
+ const waitNote=scan=>`Results usually arrive within a day. ${scan.waiting?.next_check_at?nextCheck(scan.waiting.next_check_at):''}`.trim();
+
  function buildOverview(){
   const stats=SEVERITIES.map(sev=>{
    const num=Counter({value:0,className:'sec-sev-num'});
@@ -73,15 +114,22 @@ export function createSecurityView({request,node,table,action,show,can}){
   const unconfirmed=h('button',{type:'button',class:'sec-sev sec-sev-un ui-reset','aria-pressed':'false',on:{click:()=>{state.filters={...state.filters,severity:'',view:'unconfirmed'};goFindings();}}},unNum,h('span',{class:'sec-sev-label'},'Unconfirmed'));
   const segs=SEVERITIES.map(sev=>h('span',{class:'sec-hist-seg','data-sev':sev}));
   const hist=h('div',{class:'sec-hist','aria-hidden':'true'},...segs);
+  // The scan line has three modes: idle, running and waiting for the provider. Each fades in when it takes over.
   const done=Counter({value:0}),totalUnits=Counter({value:0});
   const name=h('strong',{},''),units=h('span',{class:'sec-units'},' · ',done,' of ',totalUnits),more=h('span',{class:'sec-more'});
   const runningLine=h('p',{class:'sec-scan-text'},'Scanning ',name,units,more);
+  const waiting$=waitLine();
   const progress=Progress({label:'Scan progress',className:'sec-scan-bar'});
-  const step=h('p',{class:'sec-scan-step'});
+  const stepText=LiveText(),step=h('p',{class:'sec-scan-step'},stepText);
   const idle=h('p',{class:'sec-scan-text sec-idle'});
-  const scan=h('div',{class:'sec-scan','aria-live':'polite'},runningLine,progress,step,idle);
-  const spendText=h('span',{class:'sec-spend-text'}),meter=Meter({label:'Spend this month',className:'sec-spend-meter'});
-  const spend=h('div',{class:'sec-spend'},h('span',{class:'sec-spend-label'},'AI spend this month'),spendText,meter);
+  const scan=h('div',{class:'sec-scan','aria-live':'polite','data-mode':'idle'},idle,runningLine,waiting$,progress,step);
+  const setMode=mode=>{
+   scan.dataset.mode=mode;
+   idle.hidden=mode!=='idle';runningLine.hidden=mode!=='live';waiting$.hidden=mode!=='waiting';progress.hidden=mode==='idle';step.hidden=mode==='idle';
+  };
+  setMode('idle');
+  const spendText=h('span',{class:'sec-spend-text'}),spendSub=h('span',{class:'sec-spend-sub'}),meter=Meter({label:'Spend this month',className:'sec-spend-meter'});
+  const spend=h('div',{class:'sec-spend'},h('span',{class:'sec-spend-label'},'AI spend this month'),spendText,meter,spendSub);
   const statusRow=h('div',{class:'sec-status'},scan,spend);
   const el=h('div',{class:'sec-overview'},h('div',{class:'sec-sevs',role:'group','aria-label':'Open findings by severity'},...stats.map(s=>s.button),unconfirmed),hist,statusRow);
   return {el,update(data){
@@ -91,19 +139,26 @@ export function createSecurityView({request,node,table,action,show,can}){
    unconfirmed.setAttribute('aria-pressed',String(state.filters.view==='unconfirmed'));unconfirmed.dataset.zero=String(!(data.counts?.unconfirmed));
    segs.forEach((seg,i)=>{const n=open[SEVERITIES[i]]||0;seg.style.flexGrow=String(n);seg.dataset.n=String(n);});
    tabs?.setCount('findings',total(open));
-   const running=data.running||[];
-   scan.dataset.running=String(!!running.length);
-   if(running.length){
-    const first=running[0];
+   const running=active(),live=running.filter(x=>!isWaiting(x)),waiting=running.filter(isWaiting);
+   const first=live[0]||waiting[0],mode=live.length?'live':waiting.length?'waiting':'idle';
+   setMode(mode);
+   if(mode==='live'){
     name.textContent=first.repo_name||first.repo_id;
     units.hidden=!(first.total_units>0);done.update(first.done_units||0);totalUnits.update(first.total_units||0);
     more.textContent=running.length>1?` and ${running.length-1} more`:'';
     progress.update({value:first.done_units,max:first.total_units});
-    step.textContent=STEP_NAME[first.state]||first.label||'';
+    stepText.set(STEP_NAME[first.state]||first.label||'');
+   }else if(mode==='waiting'){
+    const extra=waiting.length>1?` ${waiting.length-1} more waiting.`:'';
+    waiting$.set(first);
+    progress.update({calm:true,text:'Waiting for the provider'});
+    stepText.set(`${first.repo_name||first.repo_id}. ${waitNote(first)}${extra}`);
    }else idle.textContent=lastScanLine();
    const s=data.spend||{cents:0,cap_cents:0};
    statusRow.hidden=!state.repos.length&&!running.length&&!s.cents;
    spendText.textContent=s.cap_cents?`${dollars(s.cents)} of ${dollars(s.cap_cents)}`:dollars(s.cents);
+   const [sy,sm]=String(s.month||'').split('-').map(Number);
+   spendSub.textContent=s.cap_cents&&sy&&sm?`Resets ${new Date(Date.UTC(sy,sm,1)).toLocaleDateString([],{month:'short',day:'numeric',timeZone:'UTC'})}`:'';spendSub.hidden=!spendSub.textContent;
    meter.update(s.cents,s.cap_cents);
   }};
  }
@@ -126,15 +181,16 @@ export function createSecurityView({request,node,table,action,show,can}){
   const render={findings:renderFindings,dependencies:renderDependencies,repositories:renderRepositories,setup:renderSetup}[id];
   if(!quiet)panel.replaceChildren(Skeleton({rows:5}));
   panel.setAttribute('aria-busy',String(!quiet));
-  try{const content=await render(()=>token===state.token);if(token===state.token&&content)swapPanel(content);}
+  try{const content=await render(()=>token===state.token);if(token===state.token&&content)swapPanel(content,{animate:!quiet});}
   catch(error){
    if(token!==state.token)return;
    swapPanel(EmptyState({icon:'warning',title:'This section did not load.',text:error.message,action:{label:'Try again',icon:'arrows-clockwise',onClick:()=>renderTab(id).catch(e=>show(e.message,true))}}));
   }finally{if(token===state.token)panel.removeAttribute('aria-busy');}
  }
- function swapPanel(content){
+ function swapPanel(content,{animate=true}={}){
   panel.replaceChildren(content);
-  if(!reduced()){panel.classList.remove('is-swapped');void panel.offsetWidth;panel.classList.add('is-swapped');}
+  // A quiet refresh keeps the screen as it is. Only a real change of view fades in.
+  if(animate&&!reduced()){panel.classList.remove('is-swapped');void panel.offsetWidth;panel.classList.add('is-swapped');}
  }
 
  /* ================= Polling: 5 s while a scan runs, 30 s otherwise ================= */
@@ -142,7 +198,8 @@ export function createSecurityView({request,node,table,action,show,can}){
  function schedule(){
   clearTimeout(pollTimer);
   if(!panelActive())return;
-  pollTimer=setTimeout(tick,state.overview?.running?.length?5000:30000);
+  // A scan that waits for the provider changes slowly, so it polls every 30 seconds.
+  pollTimer=setTimeout(tick,active().some(x=>!isWaiting(x))?5000:30000);
  }
  function stopPoll(){clearTimeout(pollTimer);}
  async function tick(){
@@ -152,17 +209,19 @@ export function createSecurityView({request,node,table,action,show,can}){
   schedule();
  }
  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&panelActive())tick();});
- function rememberRunning(){state.running=new Map((state.overview?.running||[]).map(s=>[s.id,s]));}
+ function rememberRunning(){state.running=new Map(active().map(s=>[s.id,s]));}
  async function refreshLight(){
   const before=state.running;
   const data=await api('');
   state.overview=data;
-  const nowIds=new Set((data.running||[]).map(s=>s.id));
+  // A waiting scan shows in the repository summary, not always in the running list, so read both.
+  try{state.repos=(await api('/repos')).repos;}catch{/* the next tick tries again */}
+  const now=active(),nowIds=new Set(now.map(s=>s.id));
   const finished=[...before.values()].filter(s=>!nowIds.has(s.id));
   rememberRunning();
   ov.update(data);
   if(finished.length){await onFinished(finished);return;}
-  for(const scan of data.running||[])repoRows.get(scan.repo_id)?.scan(scan);
+  for(const scan of now)repoRows.get(scan.repo_id)?.scan(scan);
   document.querySelectorAll('.sec-panel time[datetime]').forEach(t=>{t.textContent=formatAge(t.dateTime);});
  }
  async function onFinished(finished){
@@ -193,20 +252,29 @@ export function createSecurityView({request,node,table,action,show,can}){
  }
 
  /* ================= Findings tab ================= */
+ const goTab=id=>{state.tab=id;state.focusId=null;tabs.select(id);panel.setAttribute('aria-labelledby','sec-tab-'+id);renderTab(id).catch(error=>show(error.message,true));};
+ // Where the scans stand: none started, one still running, or at least one finished.
+ function scanPhase(){
+  if(active().length)return 'running';
+  if(state.repos.some(r=>r.last_scan&&r.last_scan.ended_at))return 'done';
+  return state.repos.some(r=>r.last_scan)?'running':'never';
+ }
+ // First run: one block. The action sits on the first step, so there is one place to click.
  function firstRun(){
-  const add=admin()?{label:'Add repository',icon:'plus',variant:'primary',onClick:()=>openRepoSheet(null)}:{label:'Refresh',icon:'arrows-clockwise',onClick:()=>renderTab('findings').catch(e=>show(e.message,true))};
+  const isAdmin=admin();
+  const act=isAdmin?Button({label:'Add repository',icon:'plus',variant:'primary',onClick:()=>openRepoSheet(null)}):Button({label:'Refresh',icon:'arrows-clockwise',onClick:()=>renderTab('findings').catch(e=>show(e.message,true))});
   const steps=[
-   {title:'Add a repository',note:admin()?'Paste the git address and a read-only token.':'An admin adds the first repository.',state:'current'},
-   {title:'First result in about a minute',note:'Dependency advisories and secrets. No AI key is needed.'},
+   {title:'Add a repository',note:isAdmin?'Paste the git address and a read-only token.':'An admin adds the first repository.',state:'current',action:act},
+   {title:'Get a first result in about a minute',note:'Dependency advisories and secrets. No AI key is needed.'},
    {title:'Add an AI key to scan the code',note:'Optional. You choose the provider and the monthly budget.'}
   ];
-  return h('div',{class:'sec-first'},EmptyState({icon:'git-branch',title:'No repositories yet.',text:'Add one to see what MonitorBot finds.',action:add}),Stepper({steps,className:'sec-first-steps'}));
+  return h('div',{class:'sec-first'},EmptyState({icon:'git-branch',title:'Scan your first repository.',text:'MonitorBot lists known advisories, leaked secrets and risky code patterns.',children:Stepper({steps})}));
  }
  async function renderFindings(live){
   if(!state.repos.length)return firstRun();
   const f=state.filters;
   const search=h('input',{type:'search',name:'q',placeholder:'Search findings…','aria-label':'Search findings',autocomplete:'off',spellcheck:'false','prop':{value:f.q}});
-  let debounce;search.addEventListener('input',()=>{clearTimeout(debounce);debounce=setTimeout(()=>{f.q=search.value;loadFindings();},250);});
+  let debounce;search.addEventListener('input',()=>{clearTimeout(debounce);debounce=setTimeout(()=>{f.q=search.value;loadFindings();syncClear();},250);});
   const select=(label,key,options)=>{
    const el=h('select',{name:key,'aria-label':label},...options.map(([value,text])=>h('option',{value,selected:f[key]===value?'':null},text)));
    el.addEventListener('change',()=>{f[key]=el.value;ov.update(state.overview);loadFindings();syncClear();});return el;
@@ -217,17 +285,27 @@ export function createSecurityView({request,node,table,action,show,can}){
   const repoSelect=select('Repository','repo',[['','All repositories'],...state.repos.map(r=>[r.id,r.name])]);
   const kindSelect=select('Kind','kind',[['','All kinds'],...Object.entries(KIND_NAME)]);
   const group=Tabs({mode:'radio',label:'Group findings',idPrefix:'sec-group',value:f.group,items:[{id:'severity',label:'By severity'},{id:'file',label:'By file'}],onChange:id=>{f.group=id;drawFindings();}});
-  const clear=Button({label:'Clear filters',icon:'x',variant:'text',onClick:()=>{Object.assign(f,{...DEFAULT_FILTERS,group:f.group});search.value='';repoSelect.value='';kindSelect.value='';viewSelect.value='open';ov.update(state.overview);loadFindings();syncClear();}});
-  const syncClear=()=>{clear.hidden=!(f.repo||f.kind||f.severity||f.q||f.view!=='open');};
+  reachChip=ToggleChip({label:'Hide not used',icon:'eye-slash',pressed:f.hideUnused,onChange:value=>{f.hideUnused=value;syncClear();drawFindings();topUp();}});
+  reachChip.title='Hide dependency findings where the code does not use the package';
+  reachChip.hidden=true;
+  const clear=Button({label:'Clear filters',icon:'x',variant:'text',onClick:()=>{Object.assign(f,{...DEFAULT_FILTERS,group:f.group});search.value='';repoSelect.value='';kindSelect.value='';viewSelect.value='open';reachChip.setPressed(false);ov.update(state.overview);loadFindings();syncClear();}});
+  const syncClear=()=>{clear.hidden=!(f.repo||f.kind||f.severity||f.q||f.view!=='open'||f.hideUnused);};
   syncClear();
   listHost=h('div',{class:'sec-list-host'});
   const keys=h('p',{class:'sec-keys'},h('kbd',{},'j'),' ',h('kbd',{},'k'),' move · ',h('kbd',{},'Enter'),' open · ',h('kbd',{},'d'),' dismiss · ',h('kbd',{},'s'),' snooze');
-  const wrap=h('div',{class:'sec-findings'},h('div',{class:'sec-toolbar'},h('label',{class:'sec-search'},icon('magnifying-glass'),search),repoSelect,kindSelect,viewSelect,group,clear),keys,listHost);
+  const wrap=h('div',{class:'sec-findings'},h('div',{class:'sec-toolbar'},h('label',{class:'sec-search'},icon('magnifying-glass'),search),repoSelect,kindSelect,viewSelect,group,reachChip,clear),keys,listHost);
   await loadFindings({quiet:true});
   return live()?wrap:null;
  }
  function viewParams(){return VIEWS[state.filters.view][1];}
- async function loadFindings({append=false,quiet=false}={}){
+ // Findings the list shows. Not-used advisories drop out when the chip is on. Other kinds never drop out.
+ const visibleFindings=()=>state.filters.hideUnused?state.findings.filter(x=>reachOf(x)!=='not_used'):state.findings;
+ // When hiding leaves a short page, read the next pages so the list does not look empty by mistake.
+ async function topUp(){
+  let guard=0;
+  while(state.filters.hideUnused&&state.cursor&&visibleFindings().length<12&&guard++<5)await loadFindings({append:true,quiet:true,auto:true});
+ }
+ async function loadFindings({append=false,quiet=false,auto=false}={}){
   if(!listHost)return;
   const token=++state.findingsToken,f=state.filters;
   if(!quiet&&!append)listHost.replaceChildren(Skeleton({rows:5}));
@@ -236,8 +314,8 @@ export function createSecurityView({request,node,table,action,show,can}){
    if(token!==state.findingsToken)return;
    state.cursor=data.next_cursor||null;
    state.findings=append?[...state.findings,...data.findings]:data.findings;
-   state.order=state.findings.map(x=>x.id);
    drawFindings({append});
+   if(!append)topUp();
   }catch(error){
    if(token!==state.findingsToken)return;
    listHost.replaceChildren(EmptyState({icon:'warning',title:'Findings did not load.',text:error.message,action:{label:'Try again',icon:'arrows-clockwise',onClick:()=>loadFindings()}}));
@@ -256,24 +334,41 @@ export function createSecurityView({request,node,table,action,show,can}){
   if(f.verdict==='plausible'&&state.filters.view!=='unconfirmed')marks.append(Badge({value:'plausible'}));
   if(f.state!=='open')marks.append(Badge({value:f.state}));
   if(f.state==='snoozed'&&f.snoozed_until)marks.append(h('span',{class:'sec-f-until'},'until '+longDate(f.snoozed_until)));
+  const reach=reachBadge(f.reachability);if(reach)marks.append(reach);
   const button=h('button',{type:'button',class:'sec-finding ui-reset','data-id':f.id,tabindex:'-1','aria-haspopup':'dialog',on:{click:()=>openFinding(f.id)}},
    Badge({value:f.severity}),h('span',{class:'sec-f-main'},h('span',{class:'sec-f-title'},f.title),meta,marks),h('span',{class:'sec-f-age'},ageEl(f.first_seen)));
   const row=Row(button,{entering});row.dataset.id=f.id;return row;
  }
  function emptyFindings(){
   const f=state.filters,filtered=f.repo||f.kind||f.severity||f.q;
-  if(filtered)return EmptyState({icon:'funnel',title:'No findings match these filters.',action:{label:'Clear filters',icon:'x',onClick:()=>{Object.assign(f,{...DEFAULT_FILTERS,group:f.group});ov.update(state.overview);renderTab('findings').catch(e=>show(e.message,true));}}});
+  const clearAll=()=>{Object.assign(f,{...DEFAULT_FILTERS,group:f.group});ov.update(state.overview);renderTab('findings').catch(e=>show(e.message,true));};
+  if(state.findings.length&&!visibleFindings().length)return EmptyState({icon:'eye-slash',title:state.cursor?'Nothing on this page is in use.':`${plural(state.findings.length,'finding')} hidden. The code does not use ${state.findings.length===1?'this package':'these packages'}.`,text:'They stay in the list when you turn the filter off.',action:{label:'Show them',icon:'eye-slash',onClick:()=>{f.hideUnused=false;reachChip?.setPressed(false);drawFindings();}}});
+  if(filtered)return EmptyState({icon:'funnel',title:'No findings match these filters.',action:{label:'Clear filters',icon:'x',onClick:clearAll}});
   if(f.view==='open'){
-   if(!state.repos.some(r=>r.last_scan&&r.last_scan.ended_at))return EmptyState({icon:'hourglass',title:'The first scan is still running.',text:'Dependency results arrive in about a minute.',action:{label:'See progress',icon:'git-branch',onClick:()=>{state.tab='repositories';tabs.select('repositories');renderTab('repositories');}}});
-   return EmptyState({icon:'tray',title:'No open findings in the last scan.',action:{label:'View repositories',icon:'git-branch',onClick:()=>{state.tab='repositories';tabs.select('repositories');renderTab('repositories');}}});
+   const phase=scanPhase();
+   if(phase==='never')return EmptyState({icon:'play-circle',title:'No scan has run yet.',text:'Start one from Repositories. Dependency results arrive in about a minute.',action:{label:'Open repositories',icon:'git-branch',onClick:()=>goTab('repositories')}});
+   if(phase==='running')return EmptyState({icon:'hourglass-medium',title:'The first scan is still running.',text:'Dependency results arrive in about a minute.',action:{label:'See progress',icon:'git-branch',onClick:()=>goTab('repositories')}});
+   return EmptyState({icon:'tray',title:'No open findings in the last scan.',text:'New advisories appear here as MonitorBot checks them.',action:{label:'View repositories',icon:'git-branch',onClick:()=>goTab('repositories')}});
   }
   const text={unconfirmed:'No unconfirmed findings.',snoozed:'Nothing is snoozed.',dismissed:'Nothing is dismissed.',fixed:'No finding has been fixed yet.'}[f.view];
   return EmptyState({icon:'tray',title:text,action:{label:'Show open findings',icon:'list-checks',onClick:()=>{f.view='open';ov.update(state.overview);renderTab('findings').catch(e=>show(e.message,true));}}});
  }
+ // Shows the reachability chip only when some advisory was checked. It counts what it hides.
+ function syncReach(){
+  if(!reachChip)return;
+  const checked=state.findings.some(x=>x.reachability);
+  reachChip.hidden=!checked&&!state.filters.hideUnused;
+  reachChip.setCount(state.filters.hideUnused?state.findings.length-visibleFindings().length:0);
+ }
  function drawFindings({append=false}={}){
-  const list=state.findings;
+  const list=visibleFindings();
+  state.order=list.map(x=>x.id);
+  syncReach();
   const listKey=JSON.stringify([state.filters.repo,state.filters.kind,state.filters.severity,state.filters.q,state.filters.view]);
   if(listKey!==state.listKey){state.listKey=listKey;state.known=new Set();}
+  // A changed filter or grouping fades the list in. A refresh or "Show more" does not.
+  const swapKey=listKey+state.filters.group+state.filters.hideUnused;
+  const swapped=swapKey!==state.swapKey&&!append;state.swapKey=swapKey;
   if(!list.length){listHost.replaceChildren(emptyFindings());return;}
   const firstDraw=!state.known.size&&!append;
   const focusId=document.activeElement?.closest?.('.sec-finding')?.dataset.id;
@@ -292,10 +387,11 @@ export function createSecurityView({request,node,table,action,show,can}){
    const ul=h('ul',{class:'sec-list','aria-labelledby':id});
    for(const f of items){const row=findingRow(f,!firstDraw&&!state.known.has(f.id));rows.push(row);ul.append(row);}
    const title=state.filters.group==='file'?mono(key):SEVERITY_NAME[key];
-   sections.append(h('section',{class:'sec-group','data-sev':state.filters.group==='severity'?key:null},h('h3',{class:'sec-group-title',id},title,h('span',{class:'sec-group-count'},String(items.length))),ul));
+   sections.append(h('section',{class:'sec-group','data-sev':state.filters.group==='severity'?key:null},h('h2',{class:'sec-group-title',id},title,h('span',{class:'sec-group-count'},String(items.length))),ul));
   }
   const more=state.cursor?Button({label:'Show more',icon:'caret-down',onClick:(e,b)=>busy(b,()=>loadFindings({append:true}),'Loading…')}):null;
   listHost.replaceChildren(...[hintRow,sections,more].filter(Boolean));
+  if(swapped&&!reduced()){listHost.classList.remove('is-swapped');void listHost.offsetWidth;listHost.classList.add('is-swapped');}
   state.known=new Set(list.map(f=>f.id));
   settleRows(rows);
   const buttons=listHost.querySelectorAll('.sec-finding');
@@ -338,7 +434,7 @@ export function createSecurityView({request,node,table,action,show,can}){
   if(index>=0)nav.append(h('span',{class:'ui-sheet-pos'},`${index+1} of ${state.order.length}`),
    IconButton({icon:'caret-up',ariaLabel:'Previous finding',disabled:index<=0,onClick:()=>go(-1)}),IconButton({icon:'caret-down',ariaLabel:'Next finding',disabled:index>=state.order.length-1,onClick:()=>go(1)}));
   nav.append(IconButton({icon:'x',ariaLabel:'Close',onClick:()=>sheet.close()}));
-  const badges=h('div',{class:'sec-sheet-badges'},Badge({value:f.severity}),f.state!=='open'&&Badge({value:f.state}),f.verdict==='plausible'&&Badge({value:'plausible'}),f.advisory?.kev&&Badge({value:'danger',text:'Known exploited'}));
+  const badges=h('div',{class:'sec-sheet-badges'},Badge({value:f.severity}),f.state!=='open'&&Badge({value:f.state}),f.verdict==='plausible'&&Badge({value:'plausible'}),f.advisory?.kev&&Badge({value:'danger',text:'Known exploited'}),reachBadge(f.reachability));
   const metaLine=h('p',{class:'sec-sheet-meta'},f.repo_name||f.repo_id,' · ',KIND_NAME[f.kind]||f.kind);
   if(where(f))metaLine.append(' · ',mono(where(f)));
   if(f.cwe)metaLine.append(' · ',f.cwe);
@@ -353,6 +449,15 @@ export function createSecurityView({request,node,table,action,show,can}){
    if(a){fact('Advisory',mono(a.id));fact('Also known as',a.aliases?.length?a.aliases.join(', '):null);fact('Severity score',a.cvss!=null?`CVSS ${a.cvss}`:null);fact('Exploit chance',a.epss!=null?`EPSS ${fmt.percent(a.epss)}`:null);
     if(a.kev)fact('Exploited now','Listed in the CISA catalog of exploited vulnerabilities.');}
    body.push(section('What it is',facts));
+  }
+  if(f.reachability){
+   // Does the code use the package? A text search or the AI answers. Unknown is shown, never hidden.
+   const r=f.reachability,files=(r.files||[]).slice(0,5);
+   body.push(section('Reachability',h('div',{class:'sec-reach'},
+    h('div',{class:'sec-reach-head'},Badge({value:r.state,quiet:true}),h('span',{class:'sec-reach-basis'},REACH_BASIS[r.basis]||'Checked',r.checked_at?[' · ',ageEl(r.checked_at)]:null)),
+    h('p',{class:'sec-prose'},r.note||REACH_TEXT[r.state]||''),
+    files.length?h('div',{},h('p',{class:'sec-reach-basis'},'Where the package appears'),h('ul',{class:'sec-files'},...files.map(file=>h('li',{},icon('file-code'),mono(file))))):null,
+    r.state==='not_used'?h('p',{class:'sec-cost'},'The severity stays the same. No push alert is sent unless the advisory is on the CISA exploited list.'):null)));
   }
   if(f.excerpt?.length)body.push(section('Where',CodeExcerpt({file:where(f),lines:f.excerpt,href:f.git_url})));
   else if(f.git_url)body.push(section('Where',h('a',{class:'sec-link',href:f.git_url,target:'_blank',rel:'noopener noreferrer'},icon('arrow-square-out'),'Open in the git host')));
@@ -370,7 +475,7 @@ export function createSecurityView({request,node,table,action,show,can}){
   const patchHost=h('div',{class:'sec-patch'});
   const showPatch=patch=>{
    patchHost.replaceChildren(Diff({text:patch.diff}),h('div',{class:'sec-patch-foot'},patch.note&&h('p',{class:'sec-prose'},patch.note),h('p',{class:'sec-cost'},`Patch cost about ${dollars(patch.cost_cents||0)}. The checkout is unchanged.`),
-    Button({label:'Copy patch',icon:'copy',onClick:async()=>{try{await navigator.clipboard.writeText(patch.diff);status.say('Patch copied.','ok');}catch{status.say('Could not copy. Select the patch and copy it.','error');}}})));
+    Button({label:'Copy patch',icon:'copy',onClick:async(e,b)=>{try{await navigator.clipboard.writeText(patch.diff);flash(b,'Copied');status.say('Patch copied.','ok');}catch{status.say('Could not copy. Select the patch and copy it.','error');}}})));
   };
   if(state.patches.has(f.id))showPatch(state.patches.get(f.id));
   else if(admin()&&f.state==='open'&&['ai','pattern','import'].includes(f.kind)){
@@ -393,14 +498,14 @@ export function createSecurityView({request,node,table,action,show,can}){
 
   // Footer: triage panel above the actions.
   const status=Status();
-  const triage=h('div',{class:'sec-triage'}),triageIn=h('div',{class:'sec-triage-in'});triage.append(triageIn);
-  const closeTriage=()=>{triage.dataset.open='false';};
-  const openTriage=content=>{triageIn.replaceChildren(content);triage.dataset.open='true';content.querySelector('button,input')?.focus({preventScroll:true});};
+  const triage=Collapse({className:'sec-triage'}),triageIn=triage.inner;
+  const closeTriage=()=>triage.set(false);
+  const openTriage=content=>{triageIn.replaceChildren(content);triage.set(true);content.querySelector('button,input')?.focus({preventScroll:true});};
   const actions=h('div',{class:'ui-sheet-actions'});
   const copy=Button({label:'Copy as prompt',icon:'copy',onClick:(e,b)=>busy(b,async()=>{
    try{
     const {prompt}=await api(`/findings/${f.id}/agent`,{method:'POST',body:{}});
-    try{await navigator.clipboard.writeText(prompt);status.say('Prompt copied. Paste it into your coding agent.','ok');}
+    try{await navigator.clipboard.writeText(prompt);flash(b,'Copied');status.say('Prompt copied. Paste it into your coding agent.','ok');}
     catch{openTriage(h('div',{class:'sec-promptbox'},h('p',{},'Copy the prompt by hand.'),h('textarea',{readonly:true,rows:6,'aria-label':'Prompt','prop':{value:prompt}})));}
    }catch(error){status.say(error.message,'error');}
   })});
@@ -460,18 +565,28 @@ export function createSecurityView({request,node,table,action,show,can}){
   if(!live())return null;
   const repoSelect=h('select',{name:'repo','aria-label':'Repository'},h('option',{value:''},'All repositories'),...state.repos.map(r=>h('option',{value:r.id,selected:repo===r.id?'':null},r.name)));
   repoSelect.addEventListener('change',()=>{state.depRepo=repoSelect.value;renderTab('dependencies');});
-  const goRepos=()=>{state.tab='repositories';tabs.select('repositories');renderTab('repositories');};
-  const advisoryIds=data.advisories.map(a=>a.finding_id);
-  const advisories=data.advisories.length?h('ul',{class:'sec-list'},...data.advisories.map(a=>{
+  const hide=state.filters.hideUnused;
+  const shown=hide?data.advisories.filter(a=>a.reachability?.state!=='not_used'):data.advisories;
+  const chip=ToggleChip({label:'Hide not used',icon:'eye-slash',pressed:hide,onChange:value=>{state.filters.hideUnused=value;renderTab('dependencies',{quiet:true});}});
+  chip.title='Hide advisories where the code does not use the package';
+  chip.setCount(hide?data.advisories.length-shown.length:0);
+  chip.hidden=!data.advisories.some(a=>a.reachability)&&!hide;
+  const advisoryIds=shown.map(a=>a.finding_id);
+  const phase=scanPhase();
+  const noScan=phase==='never'?EmptyState({icon:'play-circle',title:'No scan has run yet.',text:'Start one from Repositories. Dependency results arrive in about a minute.',action:{label:'Open repositories',icon:'git-branch',onClick:()=>goTab('repositories')}}):phase==='running'?EmptyState({icon:'hourglass-medium',title:'The first scan is still running.',text:'Dependency results arrive in about a minute.',action:{label:'See progress',icon:'git-branch',onClick:()=>goTab('repositories')}}):null;
+  // Before any scan finished there is nothing to list. One state says so, not two.
+  if(noScan&&!data.advisories.length&&!data.updates.length)return h('div',{class:'sec-deps'},noScan);
+  const advisories=shown.length?h('ul',{class:'sec-list'},...shown.map(a=>{
    const fix=a.fixed_version?h('span',{},' → ',mono(a.fixed_version)):h('span',{class:'sec-nofix'},' · no fix yet');
    const marks=h('span',{class:'sec-f-marks'});
    if(a.kev)marks.append(Badge({value:'danger',text:'Known exploited'}));
    if(a.epss!=null)marks.append(Badge({value:a.epss>0.1?'warning':'neutral',text:`EPSS ${fmt.percent(a.epss)}`}));
+   const reach=reachBadge(a.reachability);if(reach)marks.append(reach);
    const button=h('button',{type:'button',class:'sec-finding sec-dep ui-reset','aria-haspopup':'dialog',on:{click:()=>openFinding(a.finding_id,{order:advisoryIds})}},
     Badge({value:a.severity}),
     h('span',{class:'sec-f-main'},h('span',{class:'sec-f-title'},mono(`${a.package} ${a.version}`),fix),h('span',{class:'sec-f-meta'},mono(a.advisory_id),a.aliases?.[0]?` · ${a.aliases[0]}`:'',` · ${a.repo_name||a.repo_id} · ${a.ecosystem} · ${a.direct?'direct':'indirect'}`),marks));
    return Row(button);
-  })):EmptyState({icon:'package',title:'No known advisories in the last scan.',action:{label:'View repositories',icon:'git-branch',onClick:goRepos}});
+  })):data.advisories.length?EmptyState({icon:'eye-slash',title:`${plural(data.advisories.length,'advisory','advisories')} hidden. The code does not use ${data.advisories.length===1?'this package':'these packages'}.`,text:'They stay in the list when you turn the filter off.',action:{label:'Show them',icon:'eye-slash',onClick:()=>{state.filters.hideUnused=false;renderTab('dependencies',{quiet:true});}}}):EmptyState({icon:'package',title:'No known advisories in the last scan.',action:{label:'View repositories',icon:'git-branch',onClick:()=>goTab('repositories')}});
   const updates=data.updates.length?h('ul',{class:'sec-list'},...data.updates.map(u=>{
    const inRange=u.newest_in_range&&u.newest_in_range!==u.current;
    const text=h('span',{class:'sec-f-title'},mono(u.package),' ',mono(u.current),inRange?h('span',{},' → ',mono(u.newest_in_range)):null);
@@ -480,16 +595,17 @@ export function createSecurityView({request,node,table,action,show,can}){
    if(u.removes?.length)marks.append(Badge({value:'healthy',text:`Removes ${u.removes.length} advisor${u.removes.length===1?'y':'ies'}`}));
    if(u.too_new)marks.append(Badge({value:'warning',text:'Released under 7 days ago'}));
    return Row(h('div',{class:'sec-finding sec-update'},h('span',{class:'sec-update-icon','aria-hidden':'true'},icon('arrow-right')),h('span',{class:'sec-f-main'},text,meta,marks)));
-  })):EmptyState({icon:'package',title:'No updates found in the last scan.',action:{label:'View repositories',icon:'git-branch',onClick:goRepos}});
-  return h('div',{class:'sec-deps'},h('div',{class:'sec-toolbar'},repoSelect),
-   h('section',{class:'sec-group'},h('h3',{class:'sec-group-title'},'Advisories',h('span',{class:'sec-group-count'},String(data.advisories.length))),advisories),
-   h('section',{class:'sec-group'},h('h3',{class:'sec-group-title'},'Updates',h('span',{class:'sec-group-count'},String(data.updates.length))),updates));
+  })):EmptyState({icon:'package',title:'No updates found in the last scan.',action:{label:'View repositories',icon:'git-branch',onClick:()=>goTab('repositories')}});
+  return h('div',{class:'sec-deps'},h('div',{class:'sec-toolbar'},repoSelect,chip),
+   h('section',{class:'sec-group'},h('h2',{class:'sec-group-title'},'Advisories',h('span',{class:'sec-group-count'},String(shown.length))),advisories),
+   h('section',{class:'sec-group'},h('h2',{class:'sec-group-title'},'Updates',h('span',{class:'sec-group-count'},String(data.updates.length))),updates));
  }
 
  /* ================= Repositories tab ================= */
  async function renderRepositories(live){
-  const data=await api('/repos');
+  const [data,providers]=await Promise.all([api('/repos'),api('/providers').catch(()=>null)]);
   if(!live())return null;
+  if(providers)state.providers=providers;
   state.repos=data.repos;repoRows=new Map();
   const head=h('div',{class:'sec-subhead'},h('p',{class:'sec-sub'},admin()?'Add a repository to scan it. Tokens are stored encrypted and never shown again.':'You can view repositories. An admin adds or changes them.'),
    admin()?Button({label:'Add repository',icon:'plus',variant:'primary',onClick:()=>openRepoSheet(null)}):null);
@@ -499,56 +615,104 @@ export function createSecurityView({request,node,table,action,show,can}){
   for(const scan of state.overview?.running||[])repoRows.get(scan.repo_id)?.scan(scan);
   return h('div',{},head,list);
  }
+ const SCAN_KIND={full:'Full scan',incremental:'Quick scan',advisory:'Advisory check'};
+ const batchOffered=repo=>admin()&&repo.ai_enabled&&!!state.overview?.ai?.configured&&batchProviders().length>0;
  function repoRow(repo){
-  const running=()=>(state.overview?.running||[]).find(s=>s.repo_id===repo.id);
+  const running=()=>active().find(s=>s.repo_id===repo.id);
   const idBlock=h('div',{class:'sec-repo-id'},h('strong',{},repo.name),h('span',{class:'sec-repo-url'},repo.url),h('span',{class:'sec-repo-line'},mono(repo.default_branch),` · ${repo.schedule} scans`,repo.ai_enabled?' · AI on':' · AI off',repo.last_commit?h('span',{},' · ',mono(repo.last_commit)):null));
   const last=repo.last_scan,counts=repo.counts||{};
-  const scanText=!last?'Not scanned yet.':last.state==='failed'?'The last scan failed.':last.state==='partial'?`Last scan ended early: ${END_NAME[last.end_reason]||'partial'}.`:`Scanned ${formatAge(last.ended_at||last.started_at)}.`;
+  const scanText=!last?'Not scanned yet.':isWaiting(last)?'Waiting for the provider.':last.state==='failed'?'The last scan failed.':last.state==='partial'?`Last scan ended early: ${END_NAME[last.end_reason]||'partial'}.`:`Scanned ${formatAge(last.ended_at||last.started_at)}.`;
   const counted=SEVERITIES.filter(s=>counts[s]);
   const countLine=h('span',{class:'sec-repo-counts'},...(counted.length?counted.map(s=>h('span',{class:'sec-count','data-sev':s},`${counts[s]} ${SEVERITY_NAME[s].toLowerCase()}`)):[last&&last.ended_at?'No open findings in the last scan':'']));
-  const scanBlock=h('div',{class:'sec-repo-scan'},h('span',{},scanText),countLine);
+  const scanBlock=h('div',{class:'sec-repo-scan'},h('span',{},scanText,last?.mode==='batch'?h('span',{class:'sec-repo-mode'},Badge({value:'batch',quiet:true,title:'This scan used the provider’s batch API at half price.'})):null),countLine);
   const cap=repo.budget_month_cents;
   const meter=Meter({label:`Spend this month for ${repo.name}`,value:repo.spend_month_cents,max:cap});
-  const spendBlock=h('div',{class:'sec-repo-spend'},h('span',{},repo.ai_enabled?(cap?`${dollars(repo.spend_month_cents)} of ${dollars(cap)}`:dollars(repo.spend_month_cents)):'No AI spend'),repo.ai_enabled&&cap?meter:null,repo.checkout?.present?h('span',{class:'sec-repo-size'},`Checkout ${(repo.checkout.bytes/1048576).toFixed(1)} MB`):null);
-  // Progress line while a scan runs.
-  const runDone=Counter({value:0}),runTotal=Counter({value:0}),runName=h('span',{});
+  const spendBlock=h('div',{class:'sec-repo-spend'},h('span',{},repo.ai_enabled?(cap?`${dollars(repo.spend_month_cents)} of ${dollars(cap)}`:dollars(repo.spend_month_cents)):'No AI spend'),repo.ai_enabled&&cap?meter:null,repo.checkout?.present?h('span',{class:'sec-repo-size'},`Checkout ${(repo.checkout.bytes/1048576).toFixed(1)} MB`):null);
+  // Progress while a scan runs, or a calm line while it waits for the provider.
+  const runDone=Counter({value:0}),runTotal=Counter({value:0}),runName=LiveText();
   const bar=Progress({label:`Scan progress for ${repo.name}`});
   const units=h('span',{class:'sec-units'},' · ',runDone,' of ',runTotal);
+  const runLine=h('p',{class:'sec-scan-text'},runName,units),waiting$=waitLine(),waitText=LiveText(),waitNoteEl=h('p',{class:'sec-scan-step'},waitText);
+  const runCollapse=Collapse({className:'sec-repo-run',children:[h('div',{class:'sec-repo-wait'},runLine,waiting$,bar,waitNoteEl)]});
   const stop=Button({label:'Stop scan',icon:'stop',onClick:(e,b)=>busy(b,async()=>{const s=running();if(!s)return;try{await api('/scans/'+s.id,{method:'DELETE'});toast({text:`Stopping the scan of ${repo.name}…`});await refreshLight();}catch(error){toast({text:error.message,tone:'error'});}},'Stopping…')});
-  const runBlock=h('div',{class:'sec-repo-run',hidden:true},h('p',{class:'sec-scan-text'},runName,units),bar);
-  const estimate=h('div',{class:'sec-estimate'}),estimateIn=h('div',{class:'sec-estimate-in'});estimate.append(estimateIn);
-  const full=Button({label:'Scan now',icon:'play',variant:'secondary',onClick:()=>startScan(repo,'full',estimateIn,estimate)});
+  // A batch job can run for hours, so stopping it asks first.
+  const stopWaiting=ConfirmAction({label:'Stop scan',icon:'stop',variant:'secondary',message:'Stop this scan? It keeps what it already confirmed.',confirmLabel:'Stop scan',keepLabel:'Keep waiting',onConfirm:async()=>{const s=running();if(!s)return;await api('/scans/'+s.id,{method:'DELETE'});toast({text:`Stopped the scan of ${repo.name}.`});await refreshLight();}});
+  const estimate=Collapse({className:'sec-estimate'});
+  const scanNow=()=>startScan(repo,'full',{batch:false},estimate),scanHalf=()=>startScan(repo,'full',{batch:true},estimate);
+  const full=batchOffered(repo)?SplitButton({label:'Scan now',icon:'play',onClick:scanNow,menuLabel:'More ways to scan',items:[
+   {label:'Scan now',icon:'play',hint:'Runs at once at the normal price.',onClick:scanNow},
+   {label:'Scan at half price',icon:'coins',hint:'The same scan at half the AI cost. Results come within a day.',onClick:scanHalf}]}):Button({label:'Scan now',icon:'play',variant:'secondary',onClick:scanNow});
   const advisory=Button({label:'Advisories only',icon:'package',variant:'text',onClick:(e,b)=>busy(b,()=>postScan(repo,'advisory'))});
   const edit=Button({label:'Edit',icon:'pencil-simple',variant:'text',onClick:()=>openRepoSheet(repo)});
   const actionsEl=h('div',{class:'sec-repo-actions'});
+  let mode=null;
   const paint=scan=>{
-   runBlock.hidden=!scan;actionsEl.replaceChildren(...(scan?[stop]:admin()?[full,advisory,edit]:[]));
-   if(scan){runName.textContent=`${STEP_NAME[scan.state]||scan.label||'Scanning'}`;units.hidden=!(scan.total_units>0);runDone.update(scan.done_units||0);runTotal.update(scan.total_units||0);bar.update({value:scan.done_units,max:scan.total_units});}
+   const next=!scan?'idle':isWaiting(scan)?'waiting':'live';
+   runCollapse.set(!!scan);
+   // Swap the buttons only when the mode changes, so a poll never steals focus from them.
+   if(next!==mode){
+    mode=next;
+    actionsEl.replaceChildren(...(!admin()?[]:next==='idle'?[full,advisory,edit]:next==='live'?[stop]:[stopWaiting]));
+    runLine.hidden=next!=='live';waiting$.hidden=next!=='waiting';waitNoteEl.hidden=next!=='waiting';
+   }
+   if(!scan)return;
+   if(next==='waiting'){waiting$.set(scan);bar.update({calm:true,text:'Waiting for the provider'});waitText.set(waitNote(scan));}
+   else{runName.set(STEP_NAME[scan.state]||scan.label||'Scanning');units.hidden=!(scan.total_units>0);runDone.update(scan.done_units||0);runTotal.update(scan.total_units||0);bar.update({value:scan.done_units,max:scan.total_units});}
   };
   paint(running());
-  const row=Row(h('div',{class:'sec-repo'},h('div',{class:'sec-repo-main'},idBlock,scanBlock,spendBlock,actionsEl),runBlock,estimate));
+  // History loads when it opens. Each scan shows its mode, its result and why it ended early.
+  const historyHost=h('div',{class:'sec-history-host'});
+  const history=Disclosure({title:'Recent scans',className:'sec-repo-history',children:[historyHost],onToggle:open=>{if(open)loadHistory(repo,historyHost);}});
+  const row=Row(h('div',{class:'sec-repo'},h('div',{class:'sec-repo-main'},idBlock,scanBlock,spendBlock,actionsEl),runCollapse,estimate,history));
   row.dataset.id=repo.id;
   return {el:row,scan:paint};
  }
- async function postScan(repo,kind){
+ async function loadHistory(repo,host){
+  host.replaceChildren(h('p',{class:'sec-history-empty',role:'status'},'Loading…'));
   try{
-   await api(`/repos/${repo.id}/scans`,{method:'POST',body:{kind}});
-   toast({text:kind==='advisory'?`Checking advisories for ${repo.name}.`:`Scan started for ${repo.name}.`});
+   const {scans}=await api('/scans'+query({repo:repo.id,limit:10}));
+   if(!scans.length){host.replaceChildren(h('p',{class:'sec-history-empty'},'No scans yet.'));return;}
+   host.replaceChildren(h('ul',{class:'sec-history'},...scans.map(historyItem)));
+  }catch(error){host.replaceChildren(h('p',{class:'sec-history-empty',role:'alert'},error.message));}
+ }
+ function historyItem(scan){
+  const c=scan.counts||{};
+  const result=scan.state==='done'?Badge({value:'healthy',text:'Done'}):scan.state==='partial'?Badge({value:'warning',text:'Ended early'}):scan.state==='failed'?Badge({value:'danger',text:'Failed'}):Badge({value:'neutral',text:isWaiting(scan)?'Waiting':STEP_NAME[scan.state]||scan.label||'Running'});
+  const detail=scan.state==='partial'||scan.state==='failed'?`${scan.state==='failed'?'Failed':'Ended early'}: ${END_NAME[scan.end_reason]||'see the scan steps'}.`:scan.ended_at?`${c.opened||0} new, ${c.fixed||0} fixed${c.refuted?`, ${c.refuted} ruled out`:''}.`:isWaiting(scan)?'Waiting for the provider. The scan carries on by itself.':'In progress.';
+  return h('li',{},
+   h('div',{class:'sec-history-main'},h('span',{class:'sec-history-title'},SCAN_KIND[scan.kind]||scan.kind,scan.mode==='batch'?Badge({value:'batch',quiet:true,title:'This scan used the provider’s batch API at half price.'}):null,result),h('span',{class:'sec-history-meta'},ageEl(scan.ended_at||scan.started_at))),
+   h('span',{class:'sec-history-meta'},detail),
+   h('span',{class:'sec-history-cost'},scan.cost_cents>0?dollars(scan.cost_cents):'No AI cost'));
+ }
+ async function postScan(repo,kind,{batch=false}={}){
+  try{
+   await api(`/repos/${repo.id}/scans`,{method:'POST',body:batch?{kind,batch:true}:{kind}});
+   toast({text:kind==='advisory'?`Checking advisories for ${repo.name}.`:batch?`Half-price scan started for ${repo.name}. Results come within a day.`:`Scan started for ${repo.name}.`});
    await refreshLight();schedule();
   }catch(error){toast({text:error.message,tone:'error'});}
  }
- // Shows the estimate range before an AI scan. A scan without AI starts at once.
- async function startScan(repo,kind,host,wrap){
+ // Shows the estimate before an AI scan: the live price, and the half price next to it when the provider offers batch.
+ async function startScan(repo,kind,{batch=false}={},wrap){
   if(!(repo.ai_enabled&&state.overview?.ai?.configured))return postScan(repo,kind);
   let est;try{est=await api(`/repos/${repo.id}/estimate`);}catch(error){toast({text:error.message,tone:'error'});return;}
   if(!est.ai)return postScan(repo,kind);
-  const close=()=>{wrap.dataset.open='false';};
-  const go=Button({label:'Start scan',icon:'play',variant:'primary',onClick:(e,b)=>busy(b,async()=>{close();await postScan(repo,kind);},'Starting…')});
-  host.replaceChildren(h('div',{class:'sec-estimate-body',role:'group','aria-label':'Scan estimate'},
-   h('p',{class:'sec-estimate-text'},`This scan uses about ${fmt.tokens(est.tokens_low)} to ${fmt.tokens(est.tokens_high)} tokens. Estimated cost: ${dollars(est.cents_low)} to ${dollars(est.cents_high)}.`),
-   h('p',{class:'sec-cost'},est.within_cap?`The scan cap is ${dollars(est.cap_cents)}.`:`The upper estimate is over the ${dollars(est.cap_cents)} cap. The scan stops at the cap and keeps what it confirmed.`),
-   h('div',{class:'actions'},go,Button({label:'Cancel',variant:'text',onClick:close}))));
-  wrap.dataset.open='true';go.focus({preventScroll:true});
+  const canBatch=!!est.batch?.available;
+  if(batch&&!canBatch){toast({text:'Half-price scans are not available for this repository right now.',tone:'error'});return;}
+  let choice=batch?'batch':'live';
+  const close=()=>wrap.set(false);
+  const go=Button({label:'Start scan',icon:'play',variant:'primary',onClick:(e,b)=>busy(b,async()=>{close();await postScan(repo,kind,{batch:choice==='batch'});},'Starting…')});
+  const text=h('p',{class:'sec-estimate-text'}),capLine=h('p',{class:'sec-cost'});
+  const liveRange=moneyRange(est.cents_low,est.cents_high),halfRange=canBatch?moneyRange(est.batch.cents_low,est.batch.cents_high):'';
+  const chips=canBatch?Chips({label:'When to scan',value:choice,options:[{value:'live',label:`Now · ${liveRange}`},{value:'batch',label:`Half price · ${halfRange}`}],onChange:value=>{choice=value;paintChoice();}}):null;
+  const paintChoice=()=>{
+   const half=choice==='batch',high=half?est.batch.cents_high:est.cents_high;
+   text.textContent=half?`At half price this scan costs about ${halfRange}. Results come back within a day, usually sooner. Live price: ${liveRange}.`:`This scan uses about ${fmt.tokens(est.tokens_low)} to ${fmt.tokens(est.tokens_high)} tokens. Estimated cost: ${liveRange}.${canBatch?` At half price: ${halfRange}.`:''}`;
+   capLine.textContent=high<=est.cap_cents?`The scan cap is ${dollars(est.cap_cents)}.`:`The upper estimate is over the ${dollars(est.cap_cents)} cap. The scan stops at the cap and keeps what it confirmed.`;
+   go.querySelector('.ui-btn-label').textContent=half?'Start at half price':'Start scan';
+  };
+  paintChoice();
+  wrap.inner.replaceChildren(h('div',{class:'sec-estimate-body',role:'group','aria-label':'Scan estimate'},chips,text,capLine,h('div',{class:'actions'},go,Button({label:'Cancel',variant:'text',onClick:close}))));
+  wrap.set(true);go.focus({preventScroll:true});
  }
 
  /* ----- Repository sheet (add and edit) ----- */
@@ -622,7 +786,7 @@ export function createSecurityView({request,node,table,action,show,can}){
   }
   sheet.head.replaceChildren(h('div',{class:'ui-sheet-bar'},h('span'),IconButton({icon:'x',ariaLabel:'Close',onClick:()=>sheet.close()})),SheetTitle(sheet,editing?`Edit ${repo.name}`:'Add repository'));
   sheet.foot.replaceChildren();sheet.swap(form,...extra);sheet.open();
-  (editing?name:url).focus({preventScroll:true});
+  focusSoft(editing?name:url);
  }
  async function exportRepo(repo,format){
   const doc=await api(`/repos/${repo.id}/export${query({format})}`);
@@ -661,11 +825,11 @@ export function createSecurityView({request,node,table,action,show,can}){
    result.replaceChildren(h('p',{class:'sec-test-line'},'Testing…'));
    try{
     const r=await api(`/providers/${p.id}/test`,{method:'POST',body:{}});
-    result.replaceChildren(r.ok?h('div',{'data-tone':'ok'},h('p',{class:'sec-test-line'},icon('check-circle'),`Works. ${r.model} answered in ${fmt.number(r.latency_ms)} ms.`),h('p',{class:'sec-cost'},r.retention_note||p.retention_note)):h('p',{class:'sec-test-line','data-tone':'error'},icon('warning'),r.error||'The test failed.'));
+    result.replaceChildren(r.ok?h('div',{'data-tone':'ok'},h('p',{class:'sec-test-line'},icon('check-circle'),`Works. ${r.model} answered in ${fmt.number(r.latency_ms)}\u00a0ms.`),h('p',{class:'sec-cost'},r.retention_note||p.retention_note)):h('p',{class:'sec-test-line','data-tone':'error'},icon('warning'),r.error||'The test failed.'));
    }catch(error){result.replaceChildren(h('p',{class:'sec-test-line','data-tone':'error'},icon('warning'),error.message));}
   },'Testing…')});
   return Row(h('div',{class:'sec-provider'},h('div',{class:'sec-provider-main'},
-   h('div',{class:'sec-provider-id'},h('strong',{},p.name),h('span',{class:'sec-repo-url'},`Key ${p.key_hint||'saved'}`),h('span',{class:'sec-repo-line'},`Triage: `,mono(p.triage_model),' · Review: ',mono(p.review_model))),
+   h('div',{class:'sec-provider-id'},h('strong',{},p.name),h('span',{class:'sec-repo-url'},`Key ${p.key_hint||'saved'}`),h('span',{class:'sec-repo-line'},`Triage: `,mono(p.triage_model),' · Review: ',mono(p.review_model)),canBatch(p)?h('span',{class:'sec-repo-line'},p.batch?'Half-price batch scans on for scheduled scans.':'Batch scans off.'):null),
    h('div',{class:'sec-provider-q'},h('span',{},quality),p.retention_note&&h('span',{class:'sec-cost'},p.retention_note)),
    admin()?h('div',{class:'sec-repo-actions'},test,Button({label:'Edit',icon:'pencil-simple',variant:'text',onClick:()=>openProviderSheet(p)})):null),
    q.warning?h('p',{class:'sec-warn'},icon('warning'),q.warning):null,result));
@@ -684,16 +848,20 @@ export function createSecurityView({request,node,table,action,show,can}){
    }
   };
   const modelNote=h('p',{class:'ui-hint'});
-  const batch=Switch({label:'Batch mode',hint:'Half price on supported providers. Results arrive within a day.',checked:!!provider?.batch});
+  // Only providers with a batch API get the switch. It starts on for a new key, because it halves the AI cost.
+  const batch=Switch({label:'Half-price batch scans for scheduled scans',hint:'Scheduled scans use the provider’s batch API at half the AI cost. Results arrive within a day. Manual scans stay live unless you choose half price.',checked:editing?!!provider.batch:true});
+  const batchBox=Collapse({className:'sec-batch',open:false,children:[batch]});
+  const batchOn=()=>canBatch(editing?provider:kinds.find(k=>k.kind===kindSelect.value));
   const zdr=Switch({label:'Ask for zero data retention',hint:'Sends a request flag where the provider supports it.',checked:!!provider?.zdr});
   const error=h('p',{class:'ui-error',role:'alert'});
-  const showKind=()=>{const k=kinds.find(x=>x.kind===kindSelect.value);retention.textContent=k?.retention_note||provider?.retention_note||'';};
+  const showKind=()=>{const k=kinds.find(x=>x.kind===kindSelect.value);retention.textContent=k?.retention_note||provider?.retention_note||'';batchBox.set(batchOn());};
   kindSelect.addEventListener('change',showKind);showKind();
   const submit=Button({label:editing?'Save changes':'Add AI key',icon:editing?'check':'plus',variant:'primary',type:'submit'});
   const form=h('form',{class:'ui-form',novalidate:true,on:{submit:async event=>{
    event.preventDefault();error.textContent='';
    if(!editing&&!key.value.trim()){error.textContent='Enter the API key.';key.focus();return;}
-   const body={batch:batch.value(),zdr:zdr.value()};
+   const body={zdr:zdr.value()};
+   if(batchOn())body.batch=batch.value();
    if(key.value.trim())body.key=key.value.trim();
    if(editing){body.triage_model=triage.value;body.review_model=review.value;}else body.kind=kindSelect.value;
    try{await busy(submit,async()=>{
@@ -703,12 +871,12 @@ export function createSecurityView({request,node,table,action,show,can}){
    },editing?'Saving…':'Adding…');}catch(e){error.textContent=e.message;}
   }}},
    field('Provider',kindSelect),retention,field(editing?'Replace the key (optional)':'API key',key,'MonitorBot stores the key encrypted. It is never shown again.'),
-   editing?h('div',{class:'ui-form-row'},field('Triage model',triage,'Cheap model. Maps the code.'),field('Review model',review,'Strong model. Hunts and verifies.')):null,editing?modelNote:null,batch,zdr,error,
+   editing?h('div',{class:'ui-form-row'},field('Triage model',triage,'Cheap model. Maps the code.'),field('Review model',review,'Strong model. Hunts and verifies.')):null,editing?modelNote:null,batchBox,zdr,error,
    h('div',{class:'actions'},submit,Button({label:'Cancel',variant:'text',onClick:()=>sheet.close()})),
    editing?ConfirmAction({label:'Remove this provider',icon:'trash',message:'Remove the key? Scans with AI stop until you add another.',confirmLabel:'Remove provider',onConfirm:async()=>{await api('/providers/'+provider.id,{method:'DELETE'});await sheet.close();toast({text:'Removed the AI provider.'});await refreshCounts();await renderTab('setup',{quiet:true});}}):null);
   sheet.head.replaceChildren(h('div',{class:'ui-sheet-bar'},h('span'),IconButton({icon:'x',ariaLabel:'Close',onClick:()=>sheet.close()})),SheetTitle(sheet,editing?`Edit ${provider.name}`:'Add AI key'));
   sheet.foot.replaceChildren();sheet.swap(form);sheet.open();
-  (editing?triage:kindSelect).focus({preventScroll:true});
+  focusSoft(editing?triage:kindSelect);
   if(editing){
    fillModels([]);modelNote.textContent='Loading models…';
    try{const {models}=await api(`/providers/${provider.id}/models`);fillModels(models||[]);modelNote.textContent='';}

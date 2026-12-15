@@ -9,6 +9,8 @@ document.addEventListener('keydown',()=>{lastKeyAt=performance.now();},true);
 // Keyboard-driven actions skip animation: people repeat them many times a day.
 export const fromKeyboard=()=>performance.now()-lastKeyAt<500;
 export const nextId=prefix=>`${prefix}-${++uid}`;
+// Focus a field on a fine pointer only. On a phone the keyboard would cover half of a sheet.
+export const focusSoft=(el,options={preventScroll:true})=>{if(el&&matchMedia('(pointer:fine)').matches)el.focus(options);};
 
 /* ---------- Building blocks ---------- */
 export function put(el,kids){
@@ -62,6 +64,22 @@ export async function busy(button,work,busyLabel){
  try{return await work();}
  finally{button.disabled=false;button.removeAttribute('aria-busy');if(text&&busyLabel)text.textContent=previous;}
 }
+// Confirms an action on the button itself: the icon turns into a check and the label changes for a moment.
+export function flash(button,label='Copied',name='check',ms=1600){
+ button.__restore?.();
+ const text=button.querySelector('.ui-btn-label'),was=button.querySelector('.icon'),next=icon(name),before=text?.textContent;
+ const pop=(el,from,to)=>{if(!reduced())el.animate([from,to],{duration:300,easing:'cubic-bezier(.2,0,0,1)'});};
+ if(was)was.replaceWith(next);else button.prepend(next);
+ if(text)text.textContent=label;
+ pop(next,{opacity:0,transform:'scale(.25)',filter:'blur(4px)'},{opacity:1,transform:'none',filter:'blur(0)'});
+ let timer;
+ const restore=()=>{
+  clearTimeout(timer);button.__restore=null;
+  if(was){next.replaceWith(was);pop(was,{opacity:0,transform:'scale(.25)',filter:'blur(4px)'},{opacity:1,transform:'none',filter:'blur(0)'});}else next.remove();
+  if(text)text.textContent=before;
+ };
+ button.__restore=restore;timer=setTimeout(restore,ms);
+}
 // Two-step confirmation in place. The trigger swaps to a short question with Yes and Keep.
 export function ConfirmAction({label,icon:name,message,confirmLabel,keepLabel='Keep',onConfirm,variant='danger'}){
  const host=h('div',{class:'ui-confirm-host'});
@@ -77,6 +95,46 @@ export function ConfirmAction({label,icon:name,message,confirmLabel,keepLabel='K
   host.replaceChildren(h('div',{class:'ui-confirm',role:'group','aria-label':message},h('p',{class:'ui-confirm-text'},message),h('div',{class:'actions'},yes,keep),error));
   keep.focus();
  }
+ return host;
+}
+
+/* ---------- Split button: one main action and a small menu of other ways to do it ---------- */
+// The menu is a popover, so rows with overflow:hidden never clip it. Esc and a click outside close it.
+export function SplitButton({label,icon:name,onClick,items=[],menuLabel='More options',variant='secondary'}){
+ const menuId=nextId('menu');
+ const main=Button({label,icon:name,variant,className:'ui-split-main',onClick});
+ const toggle=Button({icon:'caret-down',variant,ariaLabel:menuLabel,className:'ui-split-toggle'});
+ toggle.setAttribute('popovertarget',menuId);toggle.setAttribute('aria-haspopup','menu');toggle.setAttribute('aria-expanded','false');toggle.setAttribute('aria-controls',menuId);
+ const buttons=items.map(item=>h('button',{type:'button',role:'menuitem',class:'ui-menu-item ui-reset',tabindex:'-1',on:{click:()=>{menu.hidePopover();item.onClick?.();}}},
+  item.icon&&h('span',{class:'ui-menu-icon','aria-hidden':'true'},icon(item.icon)),
+  h('span',{class:'ui-menu-text'},h('span',{class:'ui-menu-title'},item.label),item.hint&&h('span',{class:'ui-menu-hint'},item.hint))));
+ const menu=h('div',{class:'ui-menu',id:menuId,role:'menu',popover:'auto','aria-label':menuLabel},...buttons);
+ const host=h('div',{class:'ui-split',role:'group'},main,toggle,menu);
+ // Place the menu under the arrow, flipped above when there is no room. The origin sits on the arrow.
+ menu.addEventListener('beforetoggle',event=>{
+  if(event.newState!=='open')return;
+  const r=host.getBoundingClientRect(),t=toggle.getBoundingClientRect(),w=Math.min(300,innerWidth-16),height=buttons.length*62+12;
+  const left=Math.max(8,Math.min(r.right-w,innerWidth-w-8));
+  const below=innerHeight-r.bottom>=height+12||r.top<height+12;
+  menu.style.left=left+'px';menu.style.top=(below?r.bottom+6:Math.max(8,r.top-height-6))+'px';
+  menu.style.transformOrigin=`${Math.round(t.left+t.width/2-left)}px ${below?'0':'100%'}`;
+  menu.classList.toggle('is-instant',fromKeyboard()||reduced());
+ });
+ menu.addEventListener('toggle',event=>{
+  const open=event.newState==='open';toggle.setAttribute('aria-expanded',String(open));
+  if(open)buttons[0]?.focus({preventScroll:true});
+  else if(menu.contains(document.activeElement))toggle.focus({preventScroll:true});
+ });
+ menu.addEventListener('focusout',event=>{if(event.relatedTarget&&!menu.contains(event.relatedTarget)&&event.relatedTarget!==toggle&&menu.matches(':popover-open'))menu.hidePopover();});
+ menu.addEventListener('keydown',event=>{
+  const at=buttons.indexOf(document.activeElement);
+  const to={ArrowDown:at+1,ArrowUp:at-1,Home:0,End:buttons.length-1}[event.key];
+  if(to==null)return;
+  event.preventDefault();buttons[(to+buttons.length)%buttons.length].focus();
+ });
+ toggle.addEventListener('keydown',event=>{if(event.key==='ArrowDown'&&!menu.matches(':popover-open')){event.preventDefault();menu.showPopover();}});
+ addEventListener('resize',()=>{if(menu.matches(':popover-open'))menu.hidePopover();});
+ host.main=main;host.toggle=toggle;host.menu=menu;
  return host;
 }
 
@@ -146,16 +204,35 @@ export function Tabs({items,value,onChange,label,idPrefix,mode='tabs'}){
  return root;
 }
 // Chips: a small single-choice group (dismiss reasons, snooze presets).
+// Arrow keys move and choose, as in a native radio group. Only the chosen chip is a tab stop.
 export function Chips({options,value=null,onChange,label}){
  const root=h('div',{class:'ui-chips',role:'radiogroup','aria-label':label});
  let current=value;
  const buttons=options.map(option=>{
-  const button=h('button',{type:'button',role:'radio',class:'ui-chip ui-reset','aria-checked':String(option.value===current),'data-value':option.value,on:{click:()=>{choose(option.value);onChange?.(option.value);}}},option.label);
+  const button=h('button',{type:'button',role:'radio',class:'ui-chip ui-reset','aria-checked':String(option.value===current),'data-value':option.value,on:{click:()=>{choose(option.value);onChange?.(option.value);},keydown:onKey}},option.label);
   root.append(button);return button;
  });
- function choose(next){current=next;for(const button of buttons)button.setAttribute('aria-checked',String(button.dataset.value===next));}
+ function paint(){const at=buttons.findIndex(b=>b.dataset.value===current);buttons.forEach((b,i)=>{b.tabIndex=i===(at<0?0:at)?0:-1;});}
+ function choose(next){current=next;for(const button of buttons)button.setAttribute('aria-checked',String(button.dataset.value===next));paint();}
+ function onKey(event){
+  const at=buttons.indexOf(event.currentTarget),last=buttons.length-1;
+  const to={ArrowRight:at+1,ArrowDown:at+1,ArrowLeft:at-1,ArrowUp:at-1,Home:0,End:last}[event.key];
+  if(to==null)return;
+  event.preventDefault();
+  const next=buttons[(to+buttons.length)%buttons.length];next.focus();choose(next.dataset.value);onChange?.(next.dataset.value);
+ }
+ paint();
  root.choose=choose;root.value=()=>current;
  return root;
+}
+// A chip that switches one filter on or off. It shows an optional count of what it hides.
+export function ToggleChip({label,icon:name,pressed=false,onChange}){
+ const count=h('span',{class:'ui-chip-count'});
+ const el=h('button',{type:'button',class:'ui-chip ui-toggle-chip ui-reset','aria-pressed':String(!!pressed),on:{click:()=>{const next=el.getAttribute('aria-pressed')!=='true';el.setAttribute('aria-pressed',String(next));onChange?.(next);}}},name&&icon(name),h('span',{},label),count);
+ el.setCount=n=>{count.textContent=n>0?String(n):'';count.hidden=!(n>0);};
+ el.setPressed=value=>el.setAttribute('aria-pressed',String(!!value));
+ el.setCount(0);
+ return el;
 }
 
 /* ---------- Numbers, badges, progress, meter ---------- */
@@ -185,10 +262,11 @@ export function Counter({value=0,className='',format=n=>String(n)}={}){
  el.update(value);
  return el;
 }
-const LABELS={critical:'Critical',high:'High',medium:'Medium',low:'Low',info:'Info',open:'Open',fixed:'Fixed',dismissed:'Dismissed',snoozed:'Snoozed',plausible:'Unconfirmed',confirmed:'Confirmed'};
+const LABELS={critical:'Critical',high:'High',medium:'Medium',low:'Low',info:'Info',open:'Open',fixed:'Fixed',dismissed:'Dismissed',snoozed:'Snoozed',plausible:'Unconfirmed',confirmed:'Confirmed',used:'Used',not_used:'Not used',unknown:'Unknown',batch:'Batch',waiting:'Waiting'};
 // Badge: severity, state or a plain tone (healthy, warning, danger, neutral). It settles when the value changes.
-export function Badge({value,text}){
- const el=h('span',{class:'ui-badge'});
+// A quiet badge is a muted label with no dot, for facts that should not compete with severity.
+export function Badge({value,text,quiet=false,title}){
+ const el=h('span',{class:'ui-badge','data-quiet':quiet?'true':null,title});
  el.update=(next,label)=>{
   const changed=el.dataset.tone&&el.dataset.tone!==next;
   el.dataset.tone=next;el.textContent=label??LABELS[next]??next;
@@ -198,13 +276,14 @@ export function Badge({value,text}){
  return el;
 }
 // Progress: a determinate bar eases to its value. With no total it shows a calm sliding bar.
-export function Progress({label,value=0,max=0,className=''}={}){
+// calm slows the slide down, for work that waits on someone else.
+export function Progress({label,value=0,max=0,className='',calm=false}={}){
  const bar=h('span',{class:'ui-progress-bar'});
  const el=h('span',{class:('ui-progress '+className).trim(),role:'progressbar','aria-label':label,'aria-valuemin':'0'},bar);
- el.update=({value:v=0,max:m=0,text}={})=>{
+ el.update=({value:v=0,max:m=0,text,calm:c=calm}={})=>{
   const wait=!(m>0);
-  el.toggleAttribute('data-indeterminate',wait);
-  if(wait){el.removeAttribute('aria-valuenow');el.removeAttribute('aria-valuemax');el.removeAttribute('aria-valuetext');bar.style.removeProperty('--p');return;}
+  el.toggleAttribute('data-indeterminate',wait);el.toggleAttribute('data-calm',!!c&&wait);
+  if(wait){el.removeAttribute('aria-valuenow');el.removeAttribute('aria-valuemax');if(text)el.setAttribute('aria-valuetext',text);else el.removeAttribute('aria-valuetext');bar.style.removeProperty('--p');return;}
   el.setAttribute('aria-valuenow',String(v));el.setAttribute('aria-valuemax',String(m));el.setAttribute('aria-valuetext',text||`${v} of ${m}`);
   bar.style.setProperty('--p',String(Math.min(1,Math.max(0,v/m))));
  };
@@ -226,11 +305,39 @@ export function Meter({label,value=0,max=0,className=''}={}){
 }
 
 /* ---------- Empty, loading, status ---------- */
-// Every list gets an icon, one line and one action.
-export function EmptyState({icon:name,title,text,action,children}){
- const body=h('div',{class:'ui-empty-body'},h('p',{class:'ui-empty-title'},title),text&&h('p',{class:'ui-empty-text'},text),children);
+// Every list gets an icon, one line and one action. Extra content (a checklist) goes under the action.
+export function EmptyState({icon:name,title,text,action,children,className=''}){
+ const body=h('div',{class:'ui-empty-body'},h('p',{class:'ui-empty-title'},title),text&&h('p',{class:'ui-empty-text'},text));
  if(action)body.append(Button({variant:'secondary',...action,className:'ui-empty-action'}));
- return h('div',{class:'ui-empty',role:'group'},h('span',{class:'ui-empty-icon','aria-hidden':'true'},icon(name)),body);
+ if(children)put(body,[children]);
+ return h('div',{class:('ui-empty '+className).trim(),role:'group'},h('span',{class:'ui-empty-icon','aria-hidden':'true'},icon(name)),body);
+}
+// A block that opens and closes by height. Used for panels that appear under a control.
+export function Collapse({open=false,children=[],className=''}={}){
+ const inner=h('div',{class:'ui-collapse-in'},...[children].flat());
+ const el=h('div',{class:('ui-collapse '+className).trim(),'data-open':String(!!open)},inner);
+ el.inner=inner;el.set=value=>{el.dataset.open=String(!!value);};el.isOpen=()=>el.dataset.open==='true';
+ return el;
+}
+// Text that changes while people watch it. The old words leave, the new ones arrive.
+export function LiveText({text='',className=''}={}){
+ const el=h('span',{class:('ui-live '+className).trim()},text);
+ let target=text,running=false;
+ const ease='cubic-bezier(.23,1,.32,1)';
+ el.set=next=>{
+  if(next===target)return;
+  target=next;
+  if(running)return;
+  if(reduced()||!el.isConnected||!el.textContent){el.textContent=next;return;}
+  running=true;
+  const out=el.animate([{opacity:1,transform:'none'},{opacity:0,transform:'translateY(-3px)'}],{duration:110,easing:ease,fill:'forwards'});
+  out.onfinish=()=>{
+   el.textContent=target;out.cancel();
+   const into=el.animate([{opacity:0,transform:'translateY(3px)'},{opacity:1,transform:'none'}],{duration:200,easing:ease});
+   into.onfinish=()=>{running=false;if(el.textContent!==target)el.set(target);};
+  };
+ };
+ return el;
 }
 // Shimmer shows only while data loads.
 export function Skeleton({rows=4,className=''}={}){
@@ -248,9 +355,10 @@ export function Status(){
  };
  return el;
 }
-export function Disclosure({title,meta,open=false,children=[],className=''}){
+export function Disclosure({title,meta,open=false,children=[],className='',onToggle}){
  const el=h('details',{class:('ui-disclosure '+className).trim()},h('summary',{},h('span',{class:'ui-disc-title'},title),meta!=null&&h('span',{class:'ui-disc-meta'},meta)),h('div',{class:'ui-disc-body'},...children));
- el.open=open;return el;
+ el.open=open;if(onToggle)el.addEventListener('toggle',()=>onToggle(el.open));
+ return el;
 }
 
 /* ---------- Code, diff, steps ---------- */

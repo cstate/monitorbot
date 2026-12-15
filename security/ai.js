@@ -31,6 +31,11 @@ export const verifySystem = `You are an adversarial security verifier. ${untrust
 A reviewer claims a vulnerability. Your job is to try to refute it. Read the code with the tools (at most 12 calls). Check whether the source is attacker-controlled, whether anything on the path validates, escapes or authorizes, and whether the sink is really dangerous.
 Verdict: confirmed (reachable and exploitable as described), plausible (could be real, you could not settle it), refuted (not exploitable, with the reason).`;
 
+export const verifySystemBatch = `You are an adversarial security verifier. ${untrusted}
+
+A reviewer claims a vulnerability. Your job is to try to refute it. You cannot call tools in this run: use only the code shown. Check whether the source is attacker-controlled, whether anything on the path validates, escapes or authorizes, and whether the sink is really dangerous.
+Verdict: confirmed (reachable and exploitable as described, and the code shown supports it), plausible (could be real, the code shown does not settle it), refuted (not exploitable, with the reason).`;
+
 export const verifierTools = [
   { name: 'read_file', description: 'Read lines of a file in the repository. Up to 200 lines.', input_schema: { type: 'object', required: ['path'], properties: { path: { type: 'string' }, start: { type: 'integer' }, end: { type: 'integer' } } } },
   { name: 'grep', description: 'Search the repository for a regular expression. Returns up to 30 matches.', input_schema: { type: 'object', required: ['pattern'], properties: { pattern: { type: 'string' }, path: { type: 'string' } } } },
@@ -78,6 +83,18 @@ export function toolRunner(directory, secrets = []) {
     } catch (error) { return 'Tool error: ' + error.message.slice(0, 100); }
     return 'Unknown tool.';
   };
+}
+
+// The claim a verifier checks. With context, the trace files are shown too, for runs that cannot call tools.
+export function claimText(inv, candidate, { context = false } = {}) {
+  const window = (file, line, radius) => numbered(inv.text(file).split('\n').slice(Math.max(0, line - radius - 1), line + radius).join('\n'), Math.max(1, line - radius));
+  const parts = [`Claimed vulnerability: ${candidate.title} (${candidate.cwe || 'no CWE'}, ${candidate.severity})\nFile: ${candidate.file}:${candidate.start_line}\nSource: ${candidate.source}\nSink: ${candidate.sink}\nTrace:\n${candidate.trace.map(step => `- ${step.file}:${step.line} ${step.note}`).join('\n')}\nExploit: ${candidate.exploit || 'not given'}`,
+    `Code around the claim:\n${window(candidate.file, candidate.start_line, 24)}`];
+  if (context) {
+    const seen = new Set([candidate.file]);
+    for (const step of candidate.trace) { if (seen.has(step.file) || seen.size > 4) continue; seen.add(step.file); parts.push(`--- ${step.file} (trace)\n${window(step.file, step.line, 15)}`); }
+  }
+  return parts.join('\n\n');
 }
 
 export const numbered = (source, from = 1) => source.split('\n').map((line, index) => `${from + index}: ${line}`).join('\n');

@@ -30,8 +30,8 @@ All routes are under `/v1/security`. Responses are JSON. Times are ISO 8601 UTC.
 | state | `open`, `fixed`, `dismissed`, `snoozed` |
 | verdict | `confirmed`, `plausible` (kept in "Unconfirmed", never pushed). Refuted findings are dropped and counted |
 | scan.kind | `full`, `incremental`, `advisory` |
-| scan.state | `queued`, `fetching`, `inventory`, `dependencies`, `secrets`, `patterns`, `mapping`, `hunting`, `verifying`, `done`, `partial`, `failed` |
-| scan.end_reason | `null`, `budget`, `limit_size`, `limit_files`, `limit_time`, `stopped`, `no_ai`, `error` |
+| scan.state | `queued`, `fetching`, `inventory`, `dependencies`, `secrets`, `patterns`, `reachability`, `mapping`, `hunting`, `verifying`, `waiting`, `done`, `partial`, `failed` |
+| scan.end_reason | `null`, `budget`, `limit_size`, `limit_files`, `limit_time`, `stopped`, `no_ai`, `batch_failed`, `error` |
 | auth_kind | `token`, `ssh`, `local`, `app` (reserved) |
 | provider.kind | `anthropic`, `openai`, `gemini`, `deepseek`, `openrouter` |
 
@@ -102,7 +102,8 @@ Repo = {
 ```json
 ScanSummary = {
   "id": "scan-…", "repo_id": "api", "repo_name": "api", "commit": "9f1c2ab", "kind": "full",
-  "state": "hunting", "step": "hunting", "label": "Hunting",
+  "state": "hunting", "step": "hunting", "label": "Hunting", "mode": "live",
+  "waiting": null,
   "done_units": 14, "total_units": 60,
   "started_at": "…", "ended_at": null, "end_reason": null,
   "tokens_in": 120000, "tokens_out": 8000, "cost_cents": 21,
@@ -113,7 +114,17 @@ ScanSummary = {
 
 `GET /scans?repo=&state=running|ended&limit=20` → `{"scans": [ScanSummary]}`. `GET /scans/{id}` → `{"scan": ScanSummary}`. `DELETE /scans/{id}` (admin) stops the scan and keeps what it confirmed (`end_reason: "stopped"`).
 
-`steps[].state` is `pending`, `running`, `done`, `skipped` or `failed`. `note` says why a step was skipped ("gitleaks not installed", "No AI provider").
+`steps[].state` is `pending`, `running`, `waiting`, `done`, `skipped` or `failed`. `note` says why a step was skipped ("gitleaks not installed", "No AI provider").
+
+#### Batch scans (half price)
+
+`POST /repos/{id}/scans` takes `{"kind": "full", "batch": true}`. A batch scan runs the same steps. The map, the hunt and the verify pass each go to the provider's batch API as one job at half the token price, and results come back within 24 hours (usually much sooner). Claude, OpenAI and Gemini offer it. Without a batch-capable provider, `batch: true` is a 400.
+
+- `mode` is `"live"` or `"batch"`. Scheduled full scans use batch when the provider has `batch: true`.
+- While a job runs, `state` is `"waiting"` (label "Waiting for the provider") and `waiting` is `{"step": "hunting", "requests": 42, "submitted_at": "…", "next_check_at": "…"}`. The scan is not running; it holds no slot. MonitorBot checks the job and carries on by itself, also after a restart.
+- In batch mode the verifier cannot call tools. It gets the code around the claim and the trace files in the prompt, and answers `plausible` when that is not enough.
+- A job that fails or expires ends the scan as `partial` with `end_reason: "batch_failed"` and a note. The reason is in `error`.
+- The estimate (`GET /repos/{id}/estimate`) adds `"batch": {"available": true, "cents_low": 4, "cents_high": 21}`.
 
 ### Findings
 
@@ -127,6 +138,7 @@ FindingSummary = {
   "state": "open", "verdict": "confirmed", "snoozed_until": null,
   "component": {"ecosystem": "npm", "name": "lodash", "version": "4.17.15", "direct": true, "fixed_version": "4.17.21"} | null,
   "advisory": {"id": "GHSA-…", "aliases": ["CVE-…"], "kev": false, "epss": 0.042, "cvss": 7.4} | null,
+  "reachability": {"state": "not_used", "basis": "static", "note": "Nothing in the code or config names this package.", "files": [], "checked_at": "…"} | null,
   "first_seen": "…", "last_seen": "…"
 }
 ```
@@ -146,6 +158,15 @@ FindingDetail = FindingSummary + {
 ```
 
 Secret excerpts are masked (`AKIA************`). `PATCH /findings/{id}` `{"state": "dismissed", "reason": "test fixture"}` or `{"state": "snoozed", "snoozed_until": "2026-12-22"}` or `{"state": "open"}`. Needs `security`. A dismissal reason is required. `POST /findings/{id}/fix` (admin) asks the review model for a patch: `{"diff": "--- a/…", "note": "…", "cost_cents": 3}`. It needs an AI provider and never changes the checkout. `POST /findings/{id}/agent` records "sent to agent" and returns `{"prompt": "…"}`, the finding as a task for a coding agent.
+
+#### Reachability (advisory findings)
+
+A full scan asks, for each high or critical advisory on a direct dependency, whether the code uses the package at all. `reachability.state` is `used`, `not_used` or `unknown`. `basis` is `static` (a text search of the checkout, no AI) or `ai` (the triage model read the lines that import the package and the advisory text). `files` are up to 5 paths that import it.
+
+- Static `not_used` is only given for npm, Go and Rust, where the import name is the package name. It means no source file and no config file names the package. It can still be loaded some other way, so the note says so.
+- Other ecosystems and transitive packages stay `unknown` unless the AI step reads the imports and decides.
+- `unknown` never hides a finding. `not_used` does not change the severity. It stops the push alert unless the advisory is in the CISA KEV list.
+- `GET /findings?reachability=used|not_used|unknown` filters. Dependencies rows carry the same `reachability` object.
 
 ### Dependencies
 
@@ -172,11 +193,12 @@ Advisories are in risk order: KEV, then EPSS above 0.10, then severity, then dir
 ### AI providers
 
 `GET /providers` → `{"providers": [Provider], "kinds": [{kind, name, base_url, retention_note, default_triage_model, default_review_model}]}`.
-`POST /providers` (admin) `{"kind": "anthropic", "key": "sk-…", "triage_model": "…", "review_model": "…", "zdr": false}` (`zdr` only applies to OpenRouter). `PATCH /providers/{id}`, `DELETE /providers/{id}`. `POST /providers/{id}/test` → `{"ok": true, "model": "…", "latency_ms": 640, "retention_note": "…"}` or `{"ok": false, "error": "…"}`. `GET /providers/{id}/models` → `{"models": ["…"]}`.
+`POST /providers` (admin) `{"kind": "anthropic", "key": "sk-…", "triage_model": "…", "review_model": "…", "zdr": false}` (`zdr` only applies to OpenRouter). `batch` (boolean) turns on batch mode for scheduled full scans; it is only valid when `batch_supported` is true (Claude, OpenAI, Gemini). It defaults to true where supported. `PATCH /providers/{id}`, `DELETE /providers/{id}`. `POST /providers/{id}/test` → `{"ok": true, "model": "…", "latency_ms": 640, "retention_note": "…"}` or `{"ok": false, "error": "…"}`. `GET /providers/{id}/models` → `{"models": ["…"]}`.
 
 ```json
 Provider = {"id": "prov-…", "kind": "anthropic", "name": "Claude", "base_url": "https://api.anthropic.com",
   "key_hint": "…9d2c", "triage_model": "…", "review_model": "…", "zdr": false,
+  "batch_supported": true, "batch": true,
   "retention_note": "…", "quality": {"confirmed": 31, "real": 26, "share": 0.84, "warning": null}}
 ```
 
@@ -216,7 +238,10 @@ The cState Cloud webhook gets `security.finding` and `security.scan` events with
 - Gitleaks and Opengrep are optional. A missing binary skips its step with a note.
 - Secrets are masked in every excerpt, prompt and answer.
 - AI never starts an action. Model output must pass the JSON schema. Refuted findings are counted, not shown.
-- "No AI" is valid. Steps 1 to 5 run without a key.
+- "No AI" is valid. The fetch, inventory, dependency, secret and pattern steps and the text-search part of the reachability step run without a key.
+- The step order is `fetching`, `inventory`, `dependencies`, `secrets`, `patterns`, `reachability`, `mapping`, `hunting`, `verifying`. In a batch scan the reachability question is sent with the map.
+- A batch scan records the dependency, secret and pattern results as soon as the first job is sent. Only the AI findings wait. A batch scan keeps the code it started with until it ends.
+- Batch usage is recorded at half the list price. The estimate in the console is still an estimate.
 - The advisory watch asks OSV about every stored component every `watch_minutes` and needs no push.
 - An empty list reads "No open findings in the last scan". The product never says "secure".
 

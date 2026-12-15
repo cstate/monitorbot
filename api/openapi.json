@@ -3625,7 +3625,7 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "description": "kind: full, incremental or advisory"
+                "description": "kind: full, incremental or advisory; batch (boolean): send the AI steps through the provider's batch API at half price, results within 24 hours. Needs a provider that offers batch (Claude, OpenAI, Gemini)."
               }
             }
           }
@@ -3644,7 +3644,7 @@
         }
       ],
       "get": {
-        "summary": "Estimate the AI cost of a full scan",
+        "summary": "Estimate the AI cost of a full scan, live and at batch price",
         "responses": {
           "200": {
             "description": "OK"
@@ -3850,7 +3850,7 @@
         "x-required-scope": "security"
       },
       "delete": {
-        "summary": "Stop a running scan and keep what it confirmed",
+        "summary": "Stop a running or waiting scan and keep what it confirmed",
         "responses": {
           "200": {
             "description": "OK"
@@ -3870,7 +3870,7 @@
     },
     "/v1/security/findings": {
       "get": {
-        "summary": "List findings (?repo, ?state, ?severity, ?kind, ?verdict, ?q, ?limit, ?cursor)",
+        "summary": "List findings (?repo, ?state, ?severity, ?kind, ?verdict, ?reachability=used|not_used|unknown, ?q, ?limit, ?cursor)",
         "responses": {
           "200": {
             "description": "OK"
@@ -4069,7 +4069,7 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "description": "kind, key, triage_model, review_model, zdr"
+                "description": "kind, key, triage_model, review_model, zdr, batch (boolean, Claude, OpenAI and Gemini only)"
               }
             }
           }

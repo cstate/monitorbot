@@ -30,7 +30,7 @@ export async function routeSecurity(service, { method, segments, query, body, pr
       if (method === 'PATCH') return ok({ repo: await service.updateRepo(a, body, principal) });
       return ok(await service.deleteRepo(a, { checkoutOnly: query.get('checkout') === 'only' }, principal));
     }
-    if (b === 'scans') { only('POST'); write(); return ok({ scan: await service.start(a, body.kind || 'full', principal) }, 202); }
+    if (b === 'scans') { only('POST'); write(); return ok({ scan: await service.start(a, body.kind || 'full', principal, { batch: body.batch ?? false }) }, 202); }
     if (b === 'estimate') { only('GET'); service.getRepo(a); return ok(await service.estimate(a)); }
     if (b === 'components') { only('GET'); return ok({ components: service.components(a) }); }
     if (b === 'updates') { only('GET'); return ok({ updates: service.dependencies(a).updates }); }
@@ -55,7 +55,7 @@ export async function routeSecurity(service, { method, segments, query, body, pr
     if (!a) {
       only('GET');
       return ok(service.list({ repo: query.get('repo') || undefined, state: query.has('state') ? query.get('state') : 'open', severity: query.get('severity') || undefined, kind: query.get('kind') || undefined,
-        verdict: query.get('verdict') || undefined, q: query.get('q') || undefined, limit: query.get('limit') || 50, cursor: query.get('cursor') || 0 }));
+        verdict: query.get('verdict') || undefined, reachability: query.get('reachability') || undefined, q: query.get('q') || undefined, limit: query.get('limit') || 50, cursor: query.get('cursor') || 0 }));
     }
     if (!b) {
       only('GET', 'PATCH');
