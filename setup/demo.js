@@ -12,8 +12,8 @@ import { smtpCapture } from './smtp-capture.js';
 
 export async function demo() {
   const root = fileURLToPath(new URL('../', import.meta.url));
-  const theme = path.resolve(process.env.MONITORBOT_THEME_ROOT || path.join(root, '../../cstate'));
-  if (!fs.existsSync(path.join(theme, 'exampleSite/config.yml'))) throw new Error('Keep the cstate theme checkout beside cstate-extra, or set MONITORBOT_THEME_ROOT.');
+  const theme = path.resolve(process.env.MONITORBOT_THEME_ROOT || path.join(root, '../cstate-pages'));
+  if (!fs.existsSync(path.join(theme, 'exampleSite/config.yml'))) throw new Error('Keep the cstate theme checkout beside monitorbot, or set MONITORBOT_THEME_ROOT.');
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cstate-demo-')), site = path.join(directory, 'site');
   fs.cpSync(path.join(theme, 'exampleSite'), site, { recursive: true });
   const port = Number(process.env.MONITORBOT_DEMO_PORT || 8135), sitePort = port + 1, fixturePort = port + 2;
