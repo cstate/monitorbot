@@ -29,6 +29,7 @@ import { ComponentService } from './api/components.js';
 import { Subscribers } from './response/subscribers.js';
 import { createSubscriberDelivery } from './response/subscriber-delivery.js';
 import { PublicMetrics } from './monitoring/public-metrics.js';
+import { SecurityService } from './security/service.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -67,11 +68,13 @@ const workers=new WorkerCoordinator({store,runtime,records,workers:apiConfig.wor
 const components=new ComponentService({store,runtime,deployer:new Deployer(),dryRun:config.testMode});
 const publicMetrics = new PublicMetrics({store,runtime,deployer:new Deployer(),dryRun:config.testMode,sources:apiConfig.metricSources,pollIntervalSeconds:apiConfig.metricPollSeconds,autoPublish:apiConfig.metricAutoPublish});
 const upstreams=new Upstreams({store,deployer:new Deployer(),dryRun:config.testMode,sources:apiConfig.upstreamSources,pollSeconds:apiConfig.upstreamPollSeconds,autoPublish:apiConfig.upstreamAutoPublish});
+const security = apiConfig.security.enabled ? new SecurityService({ directory: path.join(store.directory, 'security'), events, oncall, notify: cloudNotify }) : null;
 let server, scheduler, outbox;
 let stopping = false;
 async function stop() {
   if (stopping) return; stopping = true;
   clearInterval(scheduler); clearInterval(outbox); asks.stop(); oncall.stopping=true; subscribers.stopping=true; publicMetrics.stopping=true; slack.stopping=true; upstreams.stopping=true;
+  await security?.stop();
   if (server) await new Promise(resolve => { server.close(resolve); server.closeIdleConnections(); });
   await store.tail;
   while (runtime.running || events.running || oncall.running || subscribers.running || publicMetrics.running || maintenance.running || slack.running || upstreams.running) await new Promise(resolve => setTimeout(resolve, 50));
@@ -82,7 +85,7 @@ process.once('SIGINT', () => { stop().then(() => process.exit(0)); });
 try {
   if (apiConfig.enabled) {
     if (!Number.isInteger(apiConfig.port) || apiConfig.port < 1 || apiConfig.port > 65535) throw new Error('Invalid API port.');
-    server = createApiServer({ config: apiConfig, records, runtime, store, oncall,components,subscribers,publicMetrics,coordination,maintenance,slack,upstreams,team,workers,asks,skills });
+    server = createApiServer({ config: apiConfig, records, runtime, store, oncall,components,subscribers,publicMetrics,coordination,maintenance,slack,upstreams,team,workers,asks,skills,security });
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(apiConfig.port, apiConfig.host, resolve); });
     console.log(`MonitorBot API listening on ${apiConfig.host}:${apiConfig.port} (dry-run: ${config.testMode}).`);
   }
@@ -108,5 +111,6 @@ try {
     asks.tick().catch(() => console.error('Ask expiry failed; inspect the private state.'));
     subscribers.flush().catch(() => console.error('Subscriber delivery remains queued; inspect private delivery configuration.'));
     publicMetrics.tick().catch(() => console.error('Metric collection failed; existing public data was retained.'));
+    security?.tick().catch(() => console.error('Security watch failed; inspect the security state directory.'));
   }, 1000);
 } catch (error) { console.error('MonitorBot startup failed:', error.message); await stop(); process.exitCode = 1; }

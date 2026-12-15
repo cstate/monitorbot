@@ -33,6 +33,7 @@ export default {
   skills: { enabled: !['off', 'false', '0'].includes((process.env.MONITORBOT_SKILLS || '').trim().toLowerCase()),
     directory: process.env.MONITORBOT_SKILLS_DIR || path.join(process.env.MONITORBOT_STATE_DIR || path.resolve('.monitorbot'), 'skills'),
     environment: (process.env.MONITORBOT_ENVIRONMENT || '').trim() || null },
+  security: { enabled: process.env.MONITORBOT_SECURITY_ENABLED === 'true' },
   upstreamSources: json('MONITORBOT_UPSTREAM_SOURCES', []),
   upstreamPollSeconds: Number(process.env.MONITORBOT_UPSTREAM_POLL_SECONDS || 0),
   upstreamAutoPublish:process.env.MONITORBOT_UPSTREAM_AUTO_PUBLISH==='true',

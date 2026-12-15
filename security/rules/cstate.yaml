@@ -1,0 +1,42 @@
+# cState rules for Opengrep. The same ids exist in security/rules.js, which always runs.
+rules:
+  - id: cstate.php-eval
+    languages: [php]
+    severity: ERROR
+    message: eval of a variable
+    pattern: eval($X)
+    metadata: { cwe: CWE-95, confidence: high }
+  - id: cstate.php-unserialize
+    languages: [php]
+    severity: WARNING
+    message: unserialize of a variable
+    pattern: unserialize($X)
+    metadata: { cwe: CWE-502, confidence: low }
+  - id: cstate.js-eval
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: eval of a dynamic value
+    patterns:
+      - pattern: eval($X)
+      - pattern-not: eval("...")
+    metadata: { cwe: CWE-95, confidence: high }
+  - id: cstate.js-child-process-template
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: Shell command built from a template string
+    pattern: $CP.exec(`...${$X}...`)
+    metadata: { cwe: CWE-78, confidence: high }
+  - id: cstate.py-yaml-load
+    languages: [python]
+    severity: ERROR
+    message: yaml.load without a safe loader
+    patterns:
+      - pattern: yaml.load($X)
+      - pattern-not: yaml.load($X, Loader=yaml.SafeLoader)
+    metadata: { cwe: CWE-502, confidence: high }
+  - id: cstate.py-shell-true
+    languages: [python]
+    severity: WARNING
+    message: subprocess with shell=True
+    pattern: subprocess.$F(..., shell=True, ...)
+    metadata: { cwe: CWE-78, confidence: low }

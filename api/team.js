@@ -2,10 +2,10 @@ import Iron from '@hapi/iron';
 import {scrypt,randomBytes,randomUUID,timingSafeEqual,createHash} from 'node:crypto';
 import {promisify} from 'node:util';
 import {requireValue} from './errors.js';
-import {roles,authorize} from './access.js';
+import {roles,authorize,capabilities} from './access.js';
 const derive=promisify(scrypt),digest=v=>createHash('sha256').update(v).digest('hex');
 const options={N:32768,r:8,p:1,maxmem:64*1024*1024},cookieName='cstate_session';
-const publicUser=u=>({id:u.id,username:u.username,name:u.name,role:u.role,disabled:!!u.disabled,memberId:u.memberId || null,scopes:roles[u.role]});
+const publicUser=u=>({id:u.id,username:u.username,name:u.name,role:u.role,disabled:!!u.disabled,memberId:u.memberId || null,security:!!u.security || u.role==='owner',scopes:capabilities({role:u.role,security:u.security})});
 export class TeamAccess{
  constructor({store,config={},now=Date.now}){Object.assign(this,{store,config,now});store.data.users ||= {};store.data.sessions ||= {};store.data.audit ||= [];this.attempts=new Map();if(config.proxy?.enabled)requireValue(typeof config.proxy.secret==='string'&&config.proxy.secret.length>=32&&config.proxy.users&&Object.values(config.proxy.users).every(u=>roles[u.role]),'Identity proxy needs a 32-character shared secret and explicit role mappings.');}
  async change(action){return this.store.exclusive(async()=>{const before=this.store.data;this.store.data={...before,users:structuredClone(before.users),sessions:structuredClone(before.sessions),audit:[...before.audit]};try{const result=await action();this.store.save();return result;}catch(error){this.store.data=before;throw error;}});}
@@ -15,7 +15,7 @@ export class TeamAccess{
   const old=Object.values(this.store.data.users).find(u=>u.username===input.username);if(!old)requireValue(input.password,'New users need a password.');let password;
   if(input.password!==undefined){requireValue(typeof input.password==='string'&&input.password.length>=12&&Buffer.byteLength(input.password)<=1024,'Use a password of 12–1024 bytes.');const salt=randomBytes(16);password={salt:salt.toString('base64'),hash:(await derive(input.password,salt,32,options)).toString('base64'),algorithm:'scrypt-v1'};}
   return this.change(()=>{
-   const current=Object.values(this.store.data.users).find(u=>u.username===input.username);const user={...current,id:current?.id || randomUUID(),username:input.username,name:input.name.trim(),role:input.role,disabled:input.disabled===undefined?!!current?.disabled:input.disabled===true,memberId:input.memberId===undefined?current?.memberId || null:input.memberId || null,password:password || current?.password,version:(current?.version || 0)+1};
+   const current=Object.values(this.store.data.users).find(u=>u.username===input.username);const user={...current,id:current?.id || randomUUID(),username:input.username,name:input.name.trim(),role:input.role,disabled:input.disabled===undefined?!!current?.disabled:input.disabled===true,memberId:input.memberId===undefined?current?.memberId || null:input.memberId || null,security:input.security===undefined?!!current?.security:input.security===true,password:password || current?.password,version:(current?.version || 0)+1};
    if(current?.role==='owner'&&(user.role!=='owner'||user.disabled))requireValue(Object.values(this.store.data.users).some(u=>u.id!==user.id&&u.role==='owner'&&!u.disabled),'Keep an active owner; provision a recovery owner locally first.',409);
    this.store.data.users[user.id]=user;for(const [id,session] of Object.entries(this.store.data.sessions))if(session.userId===user.id)delete this.store.data.sessions[id];
    this.store.data.audit.push({at:new Date(this.now()).toISOString(),principal:principal?.id || 'local-setup',action:'user.updated',subject:user.id});this.store.data.audit=this.store.data.audit.slice(-2000);return publicUser(user);

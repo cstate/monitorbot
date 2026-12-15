@@ -1,0 +1,65 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+const emptyMain = () => ({
+  repos: {}, providers: {}, usage: [], advisories: {}, versions: {}, kev: { at: 0, ids: [] }, watch: { last_at: null, remote_at: {}, digest_at: null },
+  settings: {
+    budgets: { scan_cents: 200, repo_month_cents: 2000, workspace_month_cents: 10000 },
+    alerts: { critical_push: true, secret_push: true, page_oncall: false, scan_failed_inbox: true, digest: 'weekly' },
+    watch_minutes: 30, full_scan: 'weekly', prices: {},
+  },
+});
+const emptyRepo = () => ({ findings: {}, components: [], scans: [], inventory: { hashes: {}, structure: null }, events: [] });
+
+function writeAtomic(file, value) {
+  const temp = file + '.tmp';
+  fs.writeFileSync(temp, JSON.stringify(value), { mode: 0o600 });
+  fs.renameSync(temp, file);
+}
+function readJson(file, fallback) {
+  if (!fs.existsSync(file)) return fallback;
+  if (fs.lstatSync(file).isSymbolicLink()) throw new Error('Security state files must not be symlinks.');
+  return JSON.parse(fs.readFileSync(file, 'utf8'));
+}
+
+// Plain JSON files with atomic replacement. One MonitorBot process owns the directory.
+// security.json holds repositories, providers, settings and caches. Each repository has its own file for
+// findings, components and scans, so a large repository does not slow the others.
+export class SecurityStore {
+  constructor(directory) {
+    this.directory = path.resolve(directory);
+    fs.mkdirSync(path.join(this.directory, 'repos'), { recursive: true, mode: 0o700 });
+    fs.mkdirSync(path.join(this.directory, 'checkouts'), { recursive: true, mode: 0o700 });
+    this.file = path.join(this.directory, 'security.json');
+    const saved = readJson(this.file, null);
+    const base = emptyMain();
+    this.main = saved ? { ...base, ...saved, settings: { ...base.settings, ...saved.settings, budgets: { ...base.settings.budgets, ...saved.settings?.budgets }, alerts: { ...base.settings.alerts, ...saved.settings?.alerts } },
+      watch: { ...base.watch, ...saved.watch } } : base;
+    this.repoCache = new Map();
+    this.dirty = new Set();
+    this.tail = Promise.resolve();
+  }
+  repoFile(id) { return path.join(this.directory, 'repos', id + '.json'); }
+  checkout(id) { return path.join(this.directory, 'checkouts', id); }
+  repo(id) {
+    if (!this.repoCache.has(id)) this.repoCache.set(id, { ...emptyRepo(), ...readJson(this.repoFile(id), {}) });
+    return this.repoCache.get(id);
+  }
+  touch(id) { this.dirty.add(id); }
+  save() {
+    writeAtomic(this.file, this.main);
+    for (const id of this.dirty) if (this.repoCache.has(id) && this.main.repos[id]) writeAtomic(this.repoFile(id), this.repoCache.get(id));
+    this.dirty.clear();
+  }
+  dropRepo(id) {
+    this.repoCache.delete(id); this.dirty.delete(id);
+    fs.rmSync(this.repoFile(id), { force: true });
+    fs.rmSync(this.checkout(id), { recursive: true, force: true });
+  }
+  // Serialize writes that must read, change and save together.
+  exclusive(action) {
+    const task = this.tail.then(action);
+    this.tail = task.catch(() => {});
+    return task;
+  }
+}

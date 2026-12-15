@@ -15,6 +15,7 @@ import {MigrationService} from '../migrations/service.js';
 import {MailIntake} from '../integrations/mail.js';
 import { AlertReceiver } from '../integrations/alerts.js';
 import { providers, previewImport, suggestServiceURL } from '../imports/providers.js';
+import { routeSecurity } from '../security/routes.js';
 
 function equal(a, b) {
   return timingSafeEqual(createHash('sha256').update(String(a)).digest(), createHash('sha256').update(String(b)).digest());
@@ -38,11 +39,11 @@ async function body(req, max, parse = true, contentType = /^application\/json(?:
   const raw = Buffer.concat(chunks);
   return { raw, parsed: parse ? parseJson(raw) : null };
 }
-export function createApiServer({ config, records, runtime, store, oncall, components, subscribers, publicMetrics, coordination, maintenance, slack, upstreams, team, workers, asks, skills }) {
+export function createApiServer({ config, records, runtime, store, oncall, components, subscribers, publicMetrics, coordination, maintenance, slack, upstreams, team, workers, asks, skills, security }) {
   requireValue(Array.isArray(config.tokens || []),'API tokens must be an array.');
   const tokens = (config.tokens || []).map((t,i)=>({...t,id:t.id || `token-${i+1}`,scopes:t.role?roles[t.role]:t.scopes}));
   requireValue((tokens.length || config.team?.enabled || config.team?.proxy?.enabled) && tokens.every(t => typeof t.token === 'string' && t.token.length >= 32 &&
-    Array.isArray(t.scopes) && t.scopes.every(s => ['read', 'write', 'control','respond','admin','agent'].includes(s))), 'API tokens require at least 32 characters and explicit read/write/control scopes.');
+    Array.isArray(t.scopes) && t.scopes.every(s => ['read', 'write', 'control','respond','admin','agent','security','ci'].includes(s))), 'API tokens require at least 32 characters and explicit read/write/control scopes.');
   team ||= new TeamAccess({store,config:config.team});
   asks ||= new Asks({store});
   skills ||= new Skills({...config.skills,directory:config.skills?.directory || path.join(store.directory,'skills')});
@@ -94,6 +95,8 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
         '/dashboard/monitor-form.mjs':['monitor-form.mjs','text/javascript; charset=utf-8'],
         '/dashboard/response-view.mjs':['response-view.mjs','text/javascript; charset=utf-8'],
         '/dashboard/team-view.mjs':['team-view.mjs','text/javascript; charset=utf-8'],
+        '/dashboard/ui.mjs':['ui.mjs','text/javascript; charset=utf-8'],
+        '/dashboard/security-view.mjs':['security-view.mjs','text/javascript; charset=utf-8'],
         '/dashboard/sw.js':['sw.js','text/javascript; charset=utf-8'],
         '/dashboard/manifest.webmanifest':['manifest.webmanifest','application/manifest+json'],
         '/dashboard/icon.svg':['icon.svg','image/svg+xml'],
@@ -152,7 +155,7 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
       if(req.method==='POST'&&pathname==='/v1/slack/commands'){
         requireValue(slack,'Slack is not enabled.',404);const {raw}=await body(req,config.maxBodyBytes || 131072,false,/^application\/x-www-form-urlencoded(?:;|$)/i);return send(res,200,await slack.receive(raw,req.headers));
       }
-      if(pathname==='/v1/auth/capabilities'&&req.method==='GET')return send(res,200,{localSignIn:!!team.config.enabled,identityProxy:!!team.config.proxy?.enabled,asks:true,skills:skills.enabled});
+      if(pathname==='/v1/auth/capabilities'&&req.method==='GET')return send(res,200,{localSignIn:!!team.config.enabled,identityProxy:!!team.config.proxy?.enabled,asks:true,skills:skills.enabled,security:!!security});
       if(pathname==='/v1/auth/login'&&req.method==='POST'){
         const {parsed}=await body(req,8192);const result=await team.login(parsed,{client:ip});actor=result.user;return send(res,200,{user:result.user},{'Set-Cookie':result.cookie});
       }
@@ -161,8 +164,20 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
       const principal = authorization?tokens.find(t => equal(authorization, `Bearer ${t.token}`)):await team.principal(req) || team.proxy(req);
       actor=principal;
       requireValue(principal, 'Bearer authentication required.', 401);
-      const scope = pathname==='/v1/auth/logout'?'read':/^\/v1\/skills(?:\/[^/]+)?$/.test(pathname)?(req.method==='GET'?null:'control'):/^\/v1\/(?:asks|pages)(?:\/|$)/.test(pathname)?(pathname.endsWith('/answer')?'respond':'agent'):pathname==='/v1/status'&&req.method==='GET'&&!allowed(principal,'read')?'agent':/^\/v1\/(?:responses|oncall\/(?:pages|covers))(?:\/|$)/.test(pathname)&&req.method!=='GET'?'respond':/^\/v1\/(?:subscribers|migrations|upstreams)(?:\/|$)/.test(pathname) || /^\/v1\/monitors\/(?:export|[a-z0-9-]+)$/.test(pathname) || pathname.endsWith('/heartbeat') ? 'control' : req.method === 'GET' ? 'read' : /^\/v1\/(monitors|imports|oncall|metrics)/.test(pathname) ? 'control' : 'write';
+      // Security routes check their own scopes: reading needs "security", changes also need "admin".
+      const scope = /^\/v1\/security(?:\/|$)/.test(pathname)?null:pathname==='/v1/auth/logout'?'read':/^\/v1\/skills(?:\/[^/]+)?$/.test(pathname)?(req.method==='GET'?null:'control'):/^\/v1\/(?:asks|pages)(?:\/|$)/.test(pathname)?(pathname.endsWith('/answer')?'respond':'agent'):pathname==='/v1/status'&&req.method==='GET'&&!allowed(principal,'read')?'agent':/^\/v1\/(?:responses|oncall\/(?:pages|covers))(?:\/|$)/.test(pathname)&&req.method!=='GET'?'respond':/^\/v1\/(?:subscribers|migrations|upstreams)(?:\/|$)/.test(pathname) || /^\/v1\/monitors\/(?:export|[a-z0-9-]+)$/.test(pathname) || pathname.endsWith('/heartbeat') ? 'control' : req.method === 'GET' ? 'read' : /^\/v1\/(monitors|imports|oncall|metrics)/.test(pathname) ? 'control' : 'write';
       if(scope)authorize(principal,scope);
+      if(/^\/v1\/security(?:\/|$)/.test(pathname)){
+        // An admin can still learn why the Security view is empty.
+        if(!security&&req.method==='GET'&&pathname==='/v1/security'&&allowed(principal,'admin'))return send(res,200,{enabled:false,repos:0,message:'Security scanning is off. Set MONITORBOT_SECURITY_ENABLED=true and restart MonitorBot.'});
+        requireValue(security,'Security scanning is off. Set MONITORBOT_SECURITY_ENABLED=true.',404);
+        const segments=pathname.split('/').slice(3).filter(Boolean).map(part=>decodeURIComponent(part)),query=new URL(req.url,'http://localhost').searchParams;
+        let parsed={};
+        if(['POST','PATCH','PUT'].includes(req.method)&&(req.headers['content-length']!=='0'||req.headers['content-type']))
+          ({parsed}=await body(req,segments[2]==='sarif'?config.maxImportBytes || 10*1024*1024:config.maxBodyBytes || 131072));
+        const result=await routeSecurity(security,{method:req.method,segments,query,body:parsed,principal});
+        return send(res,result.status,result.body);
+      }
       if(req.method==='GET'&&pathname==='/v1/auth/me')return send(res,200,{user:{id:principal.id,name:principal.name || principal.id,role:principal.role || null,memberId:principal.memberId || null,scopes:principal.scopes}});
       if(req.method==='POST'&&pathname==='/v1/auth/logout'){const result=await team.logout(principal);return send(res,200,{signedOut:true},{'Set-Cookie':result.cookie});}
       if(pathname==='/v1/team'||pathname==='/v1/team/audit'){
@@ -216,7 +231,7 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
       if(req.method==='POST'&&integration){const {raw}=await body(req,config.maxBodyBytes || 131072,false);let parsed;try{parsed=JSON.parse(raw);}catch{throw new ApiError(400,'Invalid JSON.');}return send(res,200,await alertReceiver.receive(integration[1],parsed,createHash('sha256').update(raw).digest('hex')));}
       if (req.method === 'GET' && pathname === '/v1/openapi.json') return send(res, 200, apiSchema);
       if (req.method === 'GET' && pathname === '/v1/status') return send(res, 200, { apiVersion: '1.1', dryRun: records.dryRun, running: runtime.running, lastRun: runtime.lastRun,
-        scopes: principal.scopes, principal:{id:principal.id,name:principal.name || principal.id,role:principal.role || null,memberId:principal.memberId || null}, recordTypes: Object.keys(recordSections), capabilities: { subscriptions: !!subscribers?.config.enabled, metrics: !!publicMetrics,team:!!team.config.enabled,asks:true,skills:skills.enabled } });
+        scopes: principal.scopes, principal:{id:principal.id,name:principal.name || principal.id,role:principal.role || null,memberId:principal.memberId || null}, recordTypes: Object.keys(recordSections), capabilities: { subscriptions: !!subscribers?.config.enabled, metrics: !!publicMetrics,team:!!team.config.enabled,asks:true,skills:skills.enabled,security:!!security } });
       if(req.method==='GET'&&pathname==='/v1/components'){
         requireValue(components,'Component synchronization is unavailable.',503);return send(res,200,{systems:components.list()});
       }

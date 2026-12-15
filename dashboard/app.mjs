@@ -2,6 +2,7 @@ import {setupFormTools,formatAge} from './form-tools.mjs';
 import {createTeamView} from './team-view.mjs';
 import {createResponseView} from './response-view.mjs';
 import {createOperations} from './operations.mjs';
+import {createSecurityView} from './security-view.mjs';
 import {monitorFields} from './monitor-form.mjs';
 let token='',principal={},scopes=[],preview=null,oncall={members:{},schedules:{},pages:{},routes:[],notifications:[],current:[],covers:{}};
 const $=selector=>document.querySelector(selector),message=$('#message');
@@ -21,7 +22,7 @@ document.addEventListener('submit',event=>{const form=event.target;form.querySel
 document.addEventListener('input',event=>{const field=event.target;if(field.getAttribute('aria-invalid')==='true'){field.removeAttribute('aria-invalid');field.closest('.field-group')?.querySelector('.form-message')?.replaceChildren();}});
 async function request(route,{method='GET',body,revision,requestId}={}){
  const response=await fetch('/v1/'+route,{method,headers:{...(token?{Authorization:`Bearer ${token}`} : {}),...(body?{'Content-Type':'application/json'}:{}),...(method!=='GET'?{'Idempotency-Key':requestId || crypto.randomUUID()}:{}),...(revision?{'If-Match':String(revision)}:{})},body:body?JSON.stringify(body):undefined});
- const data=await response.json();if(!response.ok)throw new Error(data.error || 'Request failed.');if(method==='GET'){viewLoadedAt[activeView()]=Date.now();updateAge();}return data;
+ const data=await response.json().catch(()=>({}));if(!response.ok){const failure=new Error(data.error || 'Request failed.');failure.status=response.status;throw failure;}if(method==='GET'){viewLoadedAt[activeView()]=Date.now();updateAge();}return data;
 }
 const can=scope=>scopes.includes(scope)||scope==='respond'&&(scopes.includes('write')||scopes.includes('control'));
 function icon(name){const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),use=document.createElementNS(svg.namespaceURI,'use');svg.setAttribute('class','icon');svg.setAttribute('viewBox','0 0 256 256');svg.setAttribute('aria-hidden','true');svg.setAttribute('focusable','false');use.setAttribute('href','#ph-'+name);svg.append(use);return svg;}
@@ -34,6 +35,7 @@ function table(target,columns,rows){
 }
 const teamView=createTeamView({request,node,table,action,show,can});
 const responseView=createResponseView({request,node,table,action,show,can});
+const securityView=createSecurityView({request,node,table,action,show,can});
 const formTools=setupFormTools({request,node,show});
 const operations=createOperations({request,node,table,action,show,monitors,can,formTools,openResponse:responseView.openResponse});
 async function monitors(){
@@ -89,11 +91,12 @@ document.querySelectorAll('[data-view]').forEach(button=>button.addEventListener
  show('');
  document.querySelectorAll('[data-view]').forEach(b=>b.removeAttribute('aria-current'));button.setAttribute('aria-current','page');
  document.querySelectorAll('[data-panel]').forEach(panel=>panel.hidden=panel.dataset.panel!==button.dataset.view);updateAge();
- if(scopes.length)try{if(['oncall','notifications'].includes(button.dataset.view))await loadOncall();if(button.dataset.view==='monitors')await monitors();const loaders={records:operations.loadRecords,components:operations.loadComponents,subscribers:operations.loadSubscribers,metrics:operations.loadMetrics,team:teamView.load};if(loaders[button.dataset.view])await loaders[button.dataset.view]();}catch(error){show(error.message,true);}
+ if(scopes.length)try{if(['oncall','notifications'].includes(button.dataset.view))await loadOncall();if(button.dataset.view==='monitors')await monitors();const loaders={records:operations.loadRecords,components:operations.loadComponents,subscribers:operations.loadSubscribers,metrics:operations.loadMetrics,team:teamView.load,security:securityView.load};if(loaders[button.dataset.view])await loaders[button.dataset.view]();}catch(error){show(error.message,true);}
 }));
 async function connected(){const status=await request('status');principal=status.principal || {};scopes=status.scopes || [];const connectionLabel=status.dryRun?'Connected · Dry run':'Connected';
  document.querySelector('[data-view=subscribers]').hidden=!status.capabilities?.subscriptions || !can('control');document.querySelector('[data-view=metrics]').hidden=!status.capabilities?.metrics || !can('control');document.querySelector('[data-view=imports]').hidden=!can('control');document.querySelector('[data-view=team]').hidden=!status.capabilities?.team || !can('admin');
  if(!token){$('#connect').hidden=true;$('#local-signin').hidden=true;$('#identity').hidden=false;$('#identity-name').textContent=status.principal?.name || status.principal?.id || 'Signed in';$('#signout').hidden=status.principal?.id?.startsWith('proxy:');}
+ document.querySelector('[data-view=security]').hidden=!await securityView.probe();
  await monitors();if(can('control'))await loadProviders();await formTools.components();const select=$('#mobile-view');select.replaceChildren();for(const b of document.querySelectorAll('[data-view]'))if(!b.hidden)select.append(node('option',b.textContent,{value:b.dataset.view}));const requested=location.hash.slice(1),button=[...document.querySelectorAll('[data-view]')].find(b=>b.dataset.view===requested&&!b.hidden);select.value=button?.dataset.view||'monitors';if(button)button.click();$('#connection-settings').hidden=true;$('#workspace').hidden=false;document.body.dataset.connected='true';$('#connection').textContent=connectionLabel;$('#disconnect').hidden=!token;show('');return status;}
 $('#mobile-view').addEventListener('change',e=>document.querySelector(`[data-view="${e.target.value}"]`)?.click());
 $('#refresh-view').addEventListener('click',()=>document.querySelector('[data-view][aria-current]')?.click());

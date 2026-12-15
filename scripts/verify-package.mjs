@@ -16,7 +16,7 @@ try{
  // npm intentionally omits package-lock.json from published tarballs. Exercise the install consumers actually run.
  if(manifest.dependencies)run(npm,['install','--omit=dev','--ignore-scripts','--no-audit','--no-fund'],{cwd:directory});
  if(manifest.name==='cstate-monitorbot'){
-  for(const file of ['workers/client.js','workers/coordinator.js','migrations/service.js','mail.js','migrate.js','worker.js','setup/users.js','setup/demo.js','dashboard/sw.js','api/openapi.json'])assert.ok(names.includes(file),'Missing runtime file '+file);
+  for(const file of ['workers/client.js','workers/coordinator.js','security/service.js','security/rules/cstate.yaml','migrations/service.js','mail.js','migrate.js','worker.js','setup/users.js','setup/demo.js','dashboard/sw.js','api/openapi.json'])assert.ok(names.includes(file),'Missing runtime file '+file);
   const configuration=path.join(temp,'empty.json');fs.writeFileSync(configuration,JSON.stringify({runningMethod:'single',monitors:[]}));
   run(process.execPath,['index.js'],{cwd:directory,env:{...env,MONITORBOT_CONFIG:configuration,MONITORBOT_STATE_DIR:path.join(temp,'private'),RUNNING_METHOD:'single',TESTMODE:'true',DEPLOYMENT_METHOD:'local',LOCAL_CSTATE_PATH:path.join(temp,'site')}});
   run(process.execPath,['bin/monitorbot.mjs','init',path.join(temp,'operator')],{cwd:directory,env});

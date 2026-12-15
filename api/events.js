@@ -6,7 +6,8 @@ export function sign(secret, timestamp, id, body) {
   return 'sha256=' + createHmac('sha256', secret).update(`${timestamp}.${id}.`).update(body).digest('hex');
 }
 // Slack targets without an explicit list post only check and record changes.
-const wants = (target, type) => (target.events || (target.kind === 'slack' ? slackEvents : null))?.includes(type) ?? true;
+// Security events are never sent to a target that did not ask for them by name.
+const wants = (target, type) => type.startsWith('security.') ? !!target.events?.includes(type) : (target.events || (target.kind === 'slack' ? slackEvents : null))?.includes(type) ?? true;
 const logId = value => String(value ?? '').replace(/[^\w-]/g, '').slice(0, 80);
 const maxQueued = 1000;
 export class EventDispatcher {

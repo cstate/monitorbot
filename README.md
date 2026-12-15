@@ -30,6 +30,7 @@ The cState MonitorBot is a Node.js-based monitoring tool that checks the status 
 *   **Incident Report Format:** Generates cState v6/v7-compatible incident Markdown with `section: issue` and `automated: true` frontmatter.
 *   **cState v7 Records:** Can optionally write experiment records to `content/experiments` without changing component health.
 *   **Slack Alerts:** Posts check failures, recoveries and incident changes to a Slack channel through an incoming webhook. See [Slack alerts](#slack-alerts).
+*   **Security scanning (off by default):** Watches your code repositories for advisories in the packages you ship, outdated packages, secrets and known bad patterns. With your own AI key it also reads the code and reports findings that a second pass confirmed. Set `MONITORBOT_SECURITY_ENABLED=true`. See [docs/security-v7.md](docs/security-v7.md).
 *   **Extensible, e.g. for staff notifications (your own)**: Can act as push service for notifications if extended with custom code.
 
 ## Requirements

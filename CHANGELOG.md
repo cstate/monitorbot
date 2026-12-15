@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased security scanning — 2026-12-15
+
+- New module: MonitorBot watches code repositories for security problems. Off by default; set `MONITORBOT_SECURITY_ENABLED=true`. Contract and routes: [docs/security-v7.md](docs/security-v7.md). Plan: `cstate-pages/plans/023-cstate-security.md`.
+- Advisory watch: lockfiles (npm, pnpm, Yarn, Composer, Bundler, Poetry, uv, pip requirements, Go, Cargo, Swift Package Manager) are parsed as text. OSV, EPSS and CISA KEV are asked about every stored package every 30 minutes. No push is needed.
+- Update list, secrets scan (built-in token formats, or Gitleaks when `MONITORBOT_GITLEAKS` points to it), pattern scan (38 own rules, plus Opengrep when `MONITORBOT_OPENGREP` points to it), SARIF 2.1.0 import and export, CycloneDX export.
+- Optional AI code scan with the owner's own key (Claude, OpenAI, Gemini, DeepSeek, OpenRouter): map, hunt, then a separate verify pass with read-only tools. Unverified findings stay in an "Unconfirmed" list and are never pushed. Spend caps per scan, per repository and per workspace; an estimate before a full scan; scans resume after a restart.
+- New permission `security` (the owner role has it; `"security": true` on a user or a token scope grants it). Writes also need `admin`. New token scope `ci` for SARIF upload.
+- Alerts go to the on-call page (optional), the cState Cloud webhook and `security.finding`, `security.scan` and `security.digest` outbound events. A target receives them only when it lists them in `events`. Payloads carry severity, repository name and count only.
+- Web console: new Security view.
+- Not in this release: GitHub App, PR checks, fix PRs, reachability checks, hosted runner.
+
 ## Unreleased safety fixes — 2026-12-15
 
 - A full subscriber queue (10,000 messages) no longer blocks publishing. Before, a queue full of failed messages made `POST /v1/records` and the automatic incident records return 503 `Subscriber delivery queue is full.` until someone edited `api-state.json`. Now MonitorBot drops the oldest failed messages first, then the oldest queued ones, and logs one warning a minute. The record is published and the notices that fit are queued.

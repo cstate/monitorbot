@@ -10,6 +10,7 @@ COPY --chown=node:node integrations ./integrations
 COPY --chown=node:node monitors ./monitors
 COPY --chown=node:node monitoring ./monitoring
 COPY --chown=node:node response ./response
+COPY --chown=node:node security ./security
 COPY --chown=node:node imports ./imports
 COPY --chown=node:node migrations ./migrations
 COPY --chown=node:node workers ./workers

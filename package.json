@@ -54,6 +54,7 @@
     "monitoring/",
     "monitors/",
     "response/",
+    "security/",
     "setup/",
     "utils/",
     "workers/",
