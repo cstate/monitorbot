@@ -81,7 +81,7 @@ export function cloudNotifier({send,members=()=>({})}){
   if(!send)return ()=>{};
   return (event,subject,memberIds)=>{
     const page=event.startsWith('page.'),all=members(),ids=page?memberIds || subject.recipients || []:Object.keys(all);
-    send({event,id:subject.id,title:subject.title,detail:subject.detail || '',...(subject.recordId?{recordId:subject.recordId}:{}),target:page?'oncall':'all',
+    send({event,id:subject.id,title:subject.title,detail:subject.detail || '',...(page?{}:{hasDetail:Boolean(subject.detail)}),...(subject.recordId?{recordId:subject.recordId}:{}),target:page?'oncall':'all',
       user_emails:[...new Set(ids.map(id=>all[id]?.email).filter(Boolean))]}).catch(()=>{});
   };
 }

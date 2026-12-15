@@ -140,8 +140,8 @@ test('cloud webhook signs the exact body, retries twice and reports ask and page
  await f.req('oncall/pages/'+page.id+'/resolve',{as:'responder',method:'POST',body:{}});
  for(const item of received){assert.equal(item.signature,'sha256='+createHmac('sha256',secret).update(item.raw).digest('hex'));assert.match(item.type,/^application\/json/);}
  assert.deepEqual(received.map(item=>JSON.parse(item.raw)),[
-  {event:'ask.created',id:ask.id,title:'Push to main',detail:'git push',target:'all',user_emails:['alice@example.test','bob@example.test']},
-  {event:'ask.answered',id:ask.id,title:'Push to main',detail:'git push',target:'all',user_emails:['alice@example.test','bob@example.test']},
+  {event:'ask.created',id:ask.id,title:'Push to main',detail:'git push',hasDetail:true,target:'all',user_emails:['alice@example.test','bob@example.test']},
+  {event:'ask.answered',id:ask.id,title:'Push to main',detail:'git push',hasDetail:true,target:'all',user_emails:['alice@example.test','bob@example.test']},
   {event:'page.triggered',id:page.id,title:'Disk full',detail:'/var is at 99%',target:'oncall',user_emails:['alice@example.test']},
   {event:'page.resolved',id:page.id,title:'Disk full',detail:'/var is at 99%',target:'oncall',user_emails:['alice@example.test']}]);
  await f.store.tail;assert.ok(f.store.data.audit.some(a=>a.action==='page.triggered'&&a.subject===page.id&&a.principal==='agent'));
