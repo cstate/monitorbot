@@ -76,12 +76,18 @@ export function createCloudWebhook({url,secret,fetchImpl=fetch,dryRun=false,retr
     logger.error(`Cloud webhook delivery failed for ${String(payload.event).replace(/[^\w.]/g,'')}; the event was dropped.`);return false;
   };
 }
+// Optional fields of a security push. Only short plain strings pass; the hosted backend reads them to open the right screen.
+const securityFields=subject=>({
+  ...(['critical','high','medium','low','info'].includes(subject.severity)?{severity:subject.severity}:{}),
+  ...(typeof subject.findingId==='string'&&/^[\w-]{1,80}$/.test(subject.findingId)?{findingId:subject.findingId}:{}),
+  ...(typeof subject.repo==='string'&&subject.repo&&subject.repo.length<=100?{repo:subject.repo}:{}),
+});
 // Maps ask/page changes to the hosted-backend payload. Member emails are the only addresses this service knows.
 export function cloudNotifier({send,members=()=>({})}){
   if(!send)return ()=>{};
   return (event,subject,memberIds)=>{
     const page=event.startsWith('page.'),all=members(),ids=page?memberIds || subject.recipients || []:Object.keys(all);
-    send({event,id:subject.id,title:subject.title,detail:subject.detail || '',...(page?{}:{hasDetail:Boolean(subject.detail)}),...(subject.recordId?{recordId:subject.recordId}:{}),target:page?'oncall':'all',
+    send({event,id:subject.id,title:subject.title,detail:subject.detail || '',...(page?{}:{hasDetail:Boolean(subject.detail)}),...(subject.recordId?{recordId:subject.recordId}:{}),...securityFields(subject),target:page?'oncall':'all',
       user_emails:[...new Set(ids.map(id=>all[id]?.email).filter(Boolean))]}).catch(()=>{});
   };
 }

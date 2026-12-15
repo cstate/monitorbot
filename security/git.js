@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { SecurityError } from './util.js';
+import { mapLimit, SecurityError } from './util.js';
 
 const run = promisify(execFile);
 const safeUrl = /^(?:https:\/\/|ssh:\/\/|git@)[\w.@:/~+-]+$/;
@@ -18,6 +18,10 @@ function environment(repo, secret, extra = {}) {
     const login = secret.includes(':') ? secret : 'x-access-token:' + secret;
     config.push(['http.extraHeader', 'Authorization: Basic ' + Buffer.from(login).toString('base64')]);
   }
+  if (repo.auth_kind === 'app' && secret) {
+    // A GitHub App installation token. The user name is x-access-token. The header is limited to the GitHub host.
+    config.push([`http.${new URL(repo.url).origin}/.extraHeader`, 'Authorization: Basic ' + Buffer.from('x-access-token:' + secret).toString('base64')]);
+  }
   env.GIT_CONFIG_COUNT = String(config.length);
   config.forEach(([name, value], index) => { env['GIT_CONFIG_KEY_' + index] = name; env['GIT_CONFIG_VALUE_' + index] = value; });
   return env;
@@ -28,6 +32,10 @@ export function remoteUrl(repo) {
   return repo.url;
 }
 export function validateRemote(repo) {
+  if (repo.auth_kind === 'app') {
+    if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\.git$/.test(repo.url)) throw new SecurityError(400, 'A GitHub repository uses an https://github.com/owner/name.git address.');
+    return;
+  }
   if (repo.auth_kind === 'local') {
     if (!path.isAbsolute(repo.url)) throw new SecurityError(400, 'A local repository needs an absolute path.');
     if (!fs.existsSync(path.join(repo.url, '.git')) && !fs.existsSync(path.join(repo.url, 'HEAD'))) throw new SecurityError(400, 'That folder is not a git repository.');
@@ -49,8 +57,11 @@ export class Git {
     try {
       return (await run(this.binary, args, { cwd, env, timeout: this.timeout, maxBuffer: 16 * 1024 * 1024, signal })).stdout;
     } catch (error) {
-      const text = String(error.stderr || error.message).split('\n').filter(Boolean).slice(-2).join(' ').slice(0, 300);
-      throw new SecurityError(502, 'git failed: ' + text.replace(/Authorization: Basic \S+/g, 'Authorization: ***'));
+      let text = String(error.stderr || error.message).split('\n').filter(Boolean).slice(-2).join(' ').slice(0, 300);
+      // No token may reach an error text: not the one in use, and nothing shaped like a GitHub token.
+      if (secret && secret.length >= 8) text = text.split(secret).join('***');
+      text = text.replace(/Authorization: Basic \S+/g, 'Authorization: ***').replace(/\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})\b/g, '***').replace(/\/\/[^/@\s]+:[^/@\s]+@/g, '//***@');
+      throw new SecurityError(502, 'git failed: ' + text);
     } finally { if (keyFile) fs.rmSync(keyFile, { force: true }); }
   }
   async keyFile(repo, secret) {
@@ -80,5 +91,48 @@ export class Git {
       await this.git(['clone', '--depth', '1', '--no-tags', '--single-branch', '--no-recurse-submodules', '--branch', repo.default_branch, '--', url, directory], { repo, secret, signal });
     }
     return (await this.git(['rev-parse', 'HEAD'], { cwd: directory, signal })).trim();
+  }
+
+  // Pull request checks. A small repository of its own holds the objects of the commits to check.
+  // The commits are fetched by hash, one level deep, and nothing is checked out.
+  async fetchCommits(repo, secret, directory, shas, { signal } = {}) {
+    for (const sha of shas) if (!/^[0-9a-f]{40}$/.test(sha)) throw new SecurityError(400, 'That is not a commit hash.');
+    if (!fs.existsSync(path.join(directory, '.git'))) {
+      fs.mkdirSync(directory, { recursive: true });
+      await this.git(['init', '--quiet'], { cwd: directory, signal });
+    }
+    await this.git(['fetch', '--quiet', '--depth', '1', '--no-tags', '--no-recurse-submodules', remoteUrl(repo), ...[...new Set(shas)]], { cwd: directory, repo, secret, signal });
+  }
+
+  // Write the regular files of a commit into a folder. entries: [{ from, to }]: read `from` at the commit, write it as `to`.
+  // Symlinks, submodules, files over the size limit and unsafe names are skipped. Returns the paths written and the skipped count.
+  async materialize(directory, commit, entries, target, { maxBytes = 400 * 1024, bigNames = () => false, signal } = {}) {
+    if (!/^[0-9a-f]{40}$/.test(commit)) throw new SecurityError(400, 'That is not a commit hash.');
+    const safe = name => typeof name === 'string' && name && !name.includes('\0') && !path.isAbsolute(name) && !name.split('/').some(part => part === '..' || part === '.git' || part === '');
+    const wanted = entries.filter(entry => safe(entry.from) && safe(entry.to));
+    const written = []; let skipped = entries.length - wanted.length;
+    fs.rmSync(target, { recursive: true, force: true });
+    fs.mkdirSync(target, { recursive: true });
+    if (!wanted.length) return { written, skipped };
+    const listing = await this.git(['ls-tree', '-r', '-z', '--full-tree', commit, '--', ...wanted.map(entry => entry.from)], { cwd: directory, signal });
+    const regular = new Map();
+    for (const row of listing.split('\0').filter(Boolean)) {
+      const tab = row.indexOf('\t'), [mode, type] = row.slice(0, tab).split(' '), name = row.slice(tab + 1);
+      if (type === 'blob' && (mode === '100644' || mode === '100755')) regular.set(name, mode);
+    }
+    const env = environment({}, '');
+    await mapLimit(wanted, 8, async entry => {
+      if (!regular.has(entry.from)) { skipped++; return; }
+      try {
+        const { stdout } = await run(this.binary, ['cat-file', 'blob', `${commit}:${entry.from}`], { cwd: directory, env, timeout: this.timeout, encoding: 'buffer', maxBuffer: 9 * 1024 * 1024, signal });
+        if (stdout.length > maxBytes && !bigNames(entry.to)) { skipped++; return; }
+        const file = path.resolve(target, entry.to);
+        if (!file.startsWith(path.resolve(target) + path.sep)) { skipped++; return; }
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, stdout);
+        written.push(entry.to);
+      } catch { skipped++; }
+    });
+    return { written, skipped };
   }
 }

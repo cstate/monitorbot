@@ -1,6 +1,6 @@
 export class ApiError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  constructor(status, message, code) { super(message); this.status = status; if (code) this.code = code; }
 }
-export function requireValue(condition, message, status = 400) {
-  if (!condition) throw new ApiError(status, message);
+export function requireValue(condition, message, status = 400, code) {
+  if (!condition) throw new ApiError(status, message, code);
 }

@@ -13,7 +13,7 @@ const REACH_TEXT={used:'The code uses this package.',not_used:'The code does not
 const BATCH_KINDS=['anthropic','openai','gemini'];
 const canBatch=item=>!!item&&(item.batch_supported??BATCH_KINDS.includes(item.kind));
 const END_NAME={batch_failed:'the provider’s batch job failed or expired',budget:'stopped at the budget cap',limit_size:'repository is too large',limit_files:'too many files',limit_time:'ran out of time',stopped:'stopped by a person',no_ai:'ran without AI',error:'failed'};
-const EVENT_NAME={opened:'Found',fixed:'Fixed',reopened:'Reopened',dismissed:'Dismissed',snoozed:'Snoozed',sent_to_agent:'Copied as a prompt'};
+const EVENT_NAME={opened:'Found',fixed:'Fixed',reopened:'Reopened',dismissed:'Dismissed',snoozed:'Snoozed',sent_to_agent:'Copied as a prompt',fix_pr_opened:'Fix pull request opened'};
 const VIEWS={open:['Open',{state:'open',verdict:'confirmed'}],unconfirmed:['Unconfirmed',{state:'open',verdict:'plausible'}],snoozed:['Snoozed',{state:'snoozed'}],dismissed:['Dismissed',{state:'dismissed'}],fixed:['Fixed',{state:'fixed'}]};
 const DEFAULT_FILTERS={repo:'',kind:'',severity:'',q:'',view:'open',group:'severity',hideUnused:false};
 const HINT_KEY='monitorbot-security-ai-hint';
@@ -487,6 +487,23 @@ export function createSecurityView({request,node,table,action,show,can}){
    put(fixHost,[h('div',{class:'actions'},patchButton),!canPatch&&h('p',{class:'sec-cost'},'A patch needs an AI key. Add one in Setup.')]);
   }
   fixHost.append(patchHost);
+  // A fix pull request: a branch and a pull request in the repository. A person reviews it before it merges.
+  const prHost=h('div',{class:'sec-fix-pr'});
+  const prLink=pr=>/^https:\/\//.test(pr?.url||'')?h('a',{class:'sec-link',href:pr.url,target:'_blank',rel:'noopener noreferrer'},icon('arrow-square-out'),`Fix pull request #${pr.number}`):null;
+  if(f.fix_pr)put(prHost,[prLink(f.fix_pr)]);
+  else if(admin()&&f.fix_pr_available){
+   const canFix=!!state.overview?.ai?.configured;
+   const prButton=Button({label:'Open a fix pull request',icon:'git-diff',variant:'secondary',disabled:!canFix,title:canFix?'':'Add an AI key in Setup first',onClick:(e,b)=>busy(b,async()=>{
+    try{
+     const pr=await api(`/findings/${f.id}/fix-pr`,{method:'POST',body:{}});
+     f.fix_pr={url:pr.url,number:pr.number};
+     prHost.replaceChildren(prLink(f.fix_pr)||'',h('p',{class:'sec-cost'},'A person must review it before it merges.'));
+     toast({text:`Opened fix pull request #${pr.number}.`});
+    }catch(error){status.say(error.message,'error');}
+   },'Opening…')});
+   put(prHost,[h('div',{class:'actions'},prButton),h('p',{class:'sec-cost'},canFix?'Writes to the repository: a new branch and a pull request. A person must review it.':'A fix pull request needs an AI key. Add one in Setup.')]);
+  }
+  if(prHost.childNodes.length)fixHost.append(prHost);
   if(fixHost.childNodes.length>1||f.fix)body.push(section('Fix',fixHost));
   if(f.events?.length||f.state_reason){
    const items=h('ul',{class:'sec-events'});
@@ -615,11 +632,22 @@ export function createSecurityView({request,node,table,action,show,can}){
   for(const scan of state.overview?.running||[])repoRows.get(scan.repo_id)?.scan(scan);
   return h('div',{},head,list);
  }
- const SCAN_KIND={full:'Full scan',incremental:'Quick scan',advisory:'Advisory check'};
+ const SCAN_KIND={full:'Full scan',incremental:'Quick scan',advisory:'Advisory check',pr:'Pull request check'};
+ // How a pull request check ended: the badge on the scan and the line under it.
+ const PR_BADGE={success:['healthy','Passed'],neutral:['neutral','Not blocking'],failure:['danger','Failed'],cancelled:['neutral','Stopped'],skipped:['neutral','Skipped']};
+ const prDetail=scan=>{
+  const p=scan.pr||{},n=p.new_findings||0;
+  if(scan.state==='failed')return 'The check could not finish. It did not block the pull request.';
+  if(!p.conclusion)return 'In progress.';
+  if(p.conclusion==='success')return 'No new findings in this change.';
+  if(p.conclusion==='failure')return `${plural(n,'new finding')}. The check failed.`;
+  if(p.conclusion==='neutral')return n?`${plural(n,'new finding')}, below the level that fails the check.`:'Nothing new to report.';
+  return p.conclusion==='cancelled'?'Replaced by a newer commit, or stopped.':'Skipped.';
+ };
  const batchOffered=repo=>admin()&&repo.ai_enabled&&!!state.overview?.ai?.configured&&batchProviders().length>0;
  function repoRow(repo){
   const running=()=>active().find(s=>s.repo_id===repo.id);
-  const idBlock=h('div',{class:'sec-repo-id'},h('strong',{},repo.name),h('span',{class:'sec-repo-url'},repo.url),h('span',{class:'sec-repo-line'},mono(repo.default_branch),` · ${repo.schedule} scans`,repo.ai_enabled?' · AI on':' · AI off',repo.last_commit?h('span',{},' · ',mono(repo.last_commit)):null));
+  const idBlock=h('div',{class:'sec-repo-id'},h('strong',{},repo.name),h('span',{class:'sec-repo-url'},repo.github?`GitHub · ${repo.github.full_name}`:repo.url),h('span',{class:'sec-repo-line'},mono(repo.default_branch),` · ${repo.schedule} scans`,repo.ai_enabled?' · AI on':' · AI off',repo.pr_check?.enabled?` · PR checks (fail on ${repo.pr_check.fail_on==='none'?'nothing':repo.pr_check.fail_on})`:'',repo.fix_prs?' · Fix PRs on':'',repo.last_commit?h('span',{},' · ',mono(repo.last_commit)):null));
   const last=repo.last_scan,counts=repo.counts||{};
   const scanText=!last?'Not scanned yet.':isWaiting(last)?'Waiting for the provider.':last.state==='failed'?'The last scan failed.':last.state==='partial'?`Last scan ended early: ${END_NAME[last.end_reason]||'partial'}.`:`Scanned ${formatAge(last.ended_at||last.started_at)}.`;
   const counted=SEVERITIES.filter(s=>counts[s]);
@@ -657,7 +685,7 @@ export function createSecurityView({request,node,table,action,show,can}){
    }
    if(!scan)return;
    if(next==='waiting'){waiting$.set(scan);bar.update({calm:true,text:'Waiting for the provider'});waitText.set(waitNote(scan));}
-   else{runName.set(STEP_NAME[scan.state]||scan.label||'Scanning');units.hidden=!(scan.total_units>0);runDone.update(scan.done_units||0);runTotal.update(scan.total_units||0);bar.update({value:scan.done_units,max:scan.total_units});}
+   else{runName.set((scan.kind==='pr'?`Pull request #${scan.pr?.number}: `:'')+(STEP_NAME[scan.state]||scan.label||'Scanning'));units.hidden=!(scan.total_units>0);runDone.update(scan.done_units||0);runTotal.update(scan.total_units||0);bar.update({value:scan.done_units,max:scan.total_units});}
   };
   paint(running());
   // History loads when it opens. Each scan shows its mode, its result and why it ended early.
@@ -677,10 +705,11 @@ export function createSecurityView({request,node,table,action,show,can}){
  }
  function historyItem(scan){
   const c=scan.counts||{};
-  const result=scan.state==='done'?Badge({value:'healthy',text:'Done'}):scan.state==='partial'?Badge({value:'warning',text:'Ended early'}):scan.state==='failed'?Badge({value:'danger',text:'Failed'}):Badge({value:'neutral',text:isWaiting(scan)?'Waiting':STEP_NAME[scan.state]||scan.label||'Running'});
-  const detail=scan.state==='partial'||scan.state==='failed'?`${scan.state==='failed'?'Failed':'Ended early'}: ${END_NAME[scan.end_reason]||'see the scan steps'}.`:scan.ended_at?`${c.opened||0} new, ${c.fixed||0} fixed${c.refuted?`, ${c.refuted} ruled out`:''}.`:isWaiting(scan)?'Waiting for the provider. The scan carries on by itself.':'In progress.';
+  const prBadge=scan.kind==='pr'&&scan.pr?.conclusion&&PR_BADGE[scan.pr.conclusion];
+  const result=scan.kind==='pr'&&scan.state==='failed'?Badge({value:'warning',text:'Not checked'}):prBadge?Badge({value:prBadge[0],text:prBadge[1]}):scan.state==='done'?Badge({value:'healthy',text:'Done'}):scan.state==='partial'?Badge({value:'warning',text:'Ended early'}):scan.state==='failed'?Badge({value:'danger',text:'Failed'}):Badge({value:'neutral',text:isWaiting(scan)?'Waiting':STEP_NAME[scan.state]||scan.label||'Running'});
+  const detail=scan.kind==='pr'?prDetail(scan):scan.state==='partial'||scan.state==='failed'?`${scan.state==='failed'?'Failed':'Ended early'}: ${END_NAME[scan.end_reason]||'see the scan steps'}.`:scan.ended_at?`${c.opened||0} new, ${c.fixed||0} fixed${c.refuted?`, ${c.refuted} ruled out`:''}.`:isWaiting(scan)?'Waiting for the provider. The scan carries on by itself.':'In progress.';
   return h('li',{},
-   h('div',{class:'sec-history-main'},h('span',{class:'sec-history-title'},SCAN_KIND[scan.kind]||scan.kind,scan.mode==='batch'?Badge({value:'batch',quiet:true,title:'This scan used the provider’s batch API at half price.'}):null,result),h('span',{class:'sec-history-meta'},ageEl(scan.ended_at||scan.started_at))),
+   h('div',{class:'sec-history-main'},h('span',{class:'sec-history-title',title:scan.kind==='pr'?scan.pr?.title:undefined},scan.kind==='pr'?`${SCAN_KIND.pr} #${scan.pr?.number}`:SCAN_KIND[scan.kind]||scan.kind,scan.kind==='pr'&&scan.pr?.head_sha?mono(scan.pr.head_sha.slice(0,7)):null,scan.ai===false?Badge({value:'neutral',quiet:true,text:'no AI',title:'This scan ran without the AI steps.'}):null,scan.mode==='batch'?Badge({value:'batch',quiet:true,title:'This scan used the provider’s batch API at half price.'}):null,result),h('span',{class:'sec-history-meta'},ageEl(scan.ended_at||scan.started_at))),
    h('span',{class:'sec-history-meta'},detail),
    h('span',{class:'sec-history-cost'},scan.cost_cents>0?dollars(scan.cost_cents):'No AI cost'));
  }
@@ -724,34 +753,84 @@ export function createSecurityView({request,node,table,action,show,can}){
   const name=h('input',{name:'name',type:'text',required:true,autocomplete:'off','prop':{value:f.name||''}});
   let nameTouched=editing;name.addEventListener('input',()=>{nameTouched=true;});
   url.addEventListener('input',()=>{if(!nameTouched)name.value=url.value.replace(/\.git$/,'').split(/[/:]/).filter(Boolean).pop()||'';});
+  const linked=!!f.github,githubOn=!!state.overview?.github?.configured;
+  let mode=linked?'github':githubOn&&!editing?'github':'git';
   const auth=h('select',{name:'auth_kind'},...[['token','Access token over HTTPS'],['ssh','Deploy key over SSH'],['local','Folder on this server']].map(([v,t])=>h('option',{value:v,selected:(f.auth_kind||'token')===v?'':null},t)));
   const secretToken=h('input',{name:'secret',type:'password',autocomplete:'off',spellcheck:'false',placeholder:editing&&f.secret_hint?`Unchanged (${f.secret_hint})`:'github_pat_…'});
   const secretKey=h('textarea',{name:'secret_key',rows:'4',autocomplete:'off',spellcheck:'false',class:'sec-mono-field',placeholder:editing&&f.secret_hint?`Unchanged (${f.secret_hint})`:'-----BEGIN OPENSSH PRIVATE KEY-----'});
   const secretToken$=field('Access token',secretToken,'Read-only access is enough. MonitorBot stores it encrypted and never shows it again.');
   const secretKey$=field('Private deploy key',secretKey,'A read-only deploy key. MonitorBot stores it encrypted and never shows it again.');
   const localNote=h('p',{class:'ui-hint'},'Use the absolute path of a folder on the MonitorBot server.');
+  const url$=field('Repository address',url,'An HTTPS or SSH git address, or an absolute folder path.'),auth$=field('Access',auth);
+  // GitHub App: pick one of the repositories the App can see. cState Cloud gives MonitorBot short-lived access, so no token is stored.
+  const ghSelect=h('select',{name:'github_repo','aria-label':'GitHub repository'},h('option',{value:''},'Loading…'));
+  const ghNote=h('p',{class:'ui-hint',role:'status'});
+  const ghField=field('GitHub repository',ghSelect,'The repositories the cState GitHub App can see. MonitorBot stores no token for them.');
+  const ghPane=h('div',{class:'sec-github-pane'},linked?h('p',{class:'ui-hint'},'GitHub repository ',mono(f.github.full_name),'. Its address and access cannot change. Remove the repository and add it again to link another.'):[ghField,ghNote]);
+  const ghMeta=new Map();
+  if(mode==='github'&&!linked)api('/github/repositories').then(({installations})=>{
+   const groups=[];ghMeta.clear();
+   for(const item of installations||[]){
+    const free=(item.repositories||[]).filter(r=>!r.linked);
+    if(!free.length)continue;
+    for(const r of free)ghMeta.set(`${item.id}|${r.full_name}`,r);
+    groups.push(h('optgroup',{label:item.account||`Installation ${item.id}`},...free.map(r=>h('option',{value:`${item.id}|${r.full_name}`},r.full_name+(r.private?' (private)':'')))));
+   }
+   ghSelect.replaceChildren(h('option',{value:''},groups.length?'Choose a repository':'No repository available'),...groups);
+   ghNote.textContent=groups.length?'':'Every repository the App can see is added already. Give the App access to more repositories in GitHub.';
+  }).catch(error=>{ghSelect.replaceChildren(h('option',{value:''},'Could not load'));ghNote.textContent=error.message;});
+  ghSelect.addEventListener('change',()=>{
+   const meta=ghMeta.get(ghSelect.value);if(!meta)return;
+   if(!nameTouched)name.value=meta.full_name.split('/')[1];
+   if(meta.default_branch)branch.value=meta.default_branch;
+  });
   const branch=h('input',{name:'default_branch',type:'text',autocomplete:'off','prop':{value:f.default_branch||'main'}});
   const schedule=h('select',{name:'schedule'},...[['daily','Every day'],['weekly','Every week'],['manual','Only when I start one']].map(([v,t])=>h('option',{value:v,selected:(f.schedule||'weekly')===v?'':null},t)));
   const hasAi=!!state.overview?.ai?.configured;
-  const aiSwitch=Switch({label:'Scan the code with AI',hint:hasAi?'Uses your AI key and costs money, up to the monthly budget.':'Add an AI key in Setup first.',checked:!!f.ai_enabled&&hasAi,disabled:!hasAi,onChange:v=>{budgetField.hidden=!v;}});
+  const aiSwitch=Switch({label:'Scan the code with AI',hint:hasAi?'Uses your AI key and costs money, up to the monthly budget.':'Add an AI key in Setup first.',checked:!!f.ai_enabled&&hasAi,disabled:!hasAi,onChange:v=>{budgetField.hidden=!v;prAi.setDisabled(!v);if(!v)prAi.update(false);}});
   const budget=h('input',{name:'budget',type:'number',min:'0',step:'1',inputmode:'numeric','prop':{value:String(Math.round((f.budget_month_cents??budgets.repo_month_cents??2000)/100))}});
   const budgetField=field('Monthly AI budget (US dollars)',budget,'Scans stop at this amount and keep what they confirmed.');
   budgetField.hidden=!(f.ai_enabled&&hasAi);
+  // Pull requests: a check on each pull request that lists only what the change adds, and optional fix pull requests.
+  const prOn=Switch({label:'Check pull requests',hint:'Posts a check named cState Security on each pull request. It lists only the findings the change adds.',checked:!!f.pr_check?.enabled,onChange:v=>{prOptions.hidden=!v;}});
+  const failTabs=Tabs({mode:'radio',label:'Fail the check on',value:f.pr_check?.fail_on||'high',items:[{id:'high',label:'High and critical'},{id:'critical',label:'Critical only'},{id:'none',label:'Never fail'}]});
+  const failField=h('div',{class:'ui-field'},h('span',{class:'ui-field-label'},'Fail the check on'),failTabs,h('span',{class:'ui-hint'},'A check that does not fail still shows its findings.'));
+  const prAi=Switch({label:'Review pull requests with AI',hint:hasAi?'Costs money for each pull request, up to the monthly budget.':'Add an AI key in Setup first.',checked:!!f.pr_check?.ai&&hasAi&&!!f.ai_enabled,disabled:!hasAi||!(f.ai_enabled&&hasAi)});
+  const prOptions=h('div',{class:'sec-pr-options'},failField,prAi);prOptions.hidden=!f.pr_check?.enabled;
+  const fixOn=Switch({label:'Open fix pull requests',hint:'Writes to the repository: a branch and a pull request for each fix you ask for. A person must review it.',checked:!!f.fix_prs});
+  const prPane=h('div',{class:'sec-pr-pane'},prOn,prOptions,fixOn);
   const notes=h('textarea',{name:'notes',rows:'3',maxlength:'2000',placeholder:'For example: tests live in /spec. Ignore the demo folder.','prop':{value:f.notes||''}});
   const rights=h('input',{type:'checkbox',name:'confirm_rights'});
   const rightsRow=h('label',{class:'check ui-check'},rights,h('span',{},'I have the right to scan this code.'));
   const error=h('p',{class:'ui-error',role:'alert'});
-  const syncAuth=()=>{const k=auth.value;secretToken$.hidden=k!=='token';secretKey$.hidden=k!=='ssh';localNote.hidden=k!=='local';};
+  // New repository: GitHub App or a plain git address. Shown only when cState Cloud is linked.
+  const modeTabs=!editing&&githubOn?Tabs({mode:'radio',label:'Where the code lives',value:mode,items:[{id:'github',label:'GitHub App'},{id:'git',label:'Git address'}],onChange:id=>{mode=id;syncAuth();}}):null;
+  const syncAuth=()=>{
+   const k=auth.value,gh=mode==='github';
+   url$.hidden=gh;auth$.hidden=gh;secretToken$.hidden=gh||k!=='token';secretKey$.hidden=gh||k!=='ssh';localNote.hidden=gh||k!=='local';
+   ghPane.hidden=!gh;prPane.hidden=!gh;
+  };
   auth.addEventListener('change',syncAuth);syncAuth();
   const submit=Button({label:editing?'Save changes':'Add repository',icon:editing?'check':'plus',variant:'primary',type:'submit'});
   const form=h('form',{class:'ui-form',novalidate:true,on:{submit:async event=>{
    event.preventDefault();error.textContent='';
-   if(!url.value.trim()){error.textContent='Enter the repository address.';url.focus();return;}
-   if(auth.value==='local'&&!url.value.trim().startsWith('/')){error.textContent='A local folder needs an absolute path that starts with /.';url.focus();return;}
+   const github=mode==='github';
+   if(github&&!editing&&!ghSelect.value){error.textContent='Choose a GitHub repository.';ghSelect.focus();return;}
+   if(!github&&!url.value.trim()){error.textContent='Enter the repository address.';url.focus();return;}
+   if(!github&&auth.value==='local'&&!url.value.trim().startsWith('/')){error.textContent='A local folder needs an absolute path that starts with /.';url.focus();return;}
    if(!editing&&!rights.checked){error.textContent='Confirm that you have the right to scan this code.';rights.focus();return;}
-   const body={name:name.value.trim()||undefined,url:url.value.trim(),auth_kind:auth.value,default_branch:branch.value.trim()||'main',schedule:schedule.value,ai_enabled:aiSwitch.value(),budget_month_cents:Math.round((Number(budget.value)||0)*100),notes:notes.value};
-   const secret=auth.value==='token'?secretToken.value:auth.value==='ssh'?secretKey.value:'';
-   if(secret)body.secret=secret;
+   const common={name:name.value.trim()||undefined,default_branch:branch.value.trim()||'main',schedule:schedule.value,ai_enabled:aiSwitch.value(),budget_month_cents:Math.round((Number(budget.value)||0)*100),notes:notes.value};
+   const prFields=()=>({pr_check:{enabled:prOn.value(),fail_on:failTabs.value(),ai:prOn.value()&&prAi.value()&&aiSwitch.value()},fix_prs:fixOn.value()});
+   let body;
+   if(github){
+    // A linked repository keeps its address and access. A new one names the installation and the repository.
+    body={...common,...prFields()};
+    if(!editing){const [installation,...rest]=ghSelect.value.split('|');Object.assign(body,{host:'github',github:{installation_id:Number(installation),full_name:rest.join('|')}});}
+   }else{
+    body={...common,url:url.value.trim(),auth_kind:auth.value};
+    const secret=auth.value==='token'?secretToken.value:auth.value==='ssh'?secretKey.value:'';
+    if(secret)body.secret=secret;
+   }
    if(!editing)body.confirm_rights=true;
    try{
     await busy(submit,async()=>{
@@ -771,8 +850,8 @@ export function createSecurityView({request,node,table,action,show,can}){
     },editing?'Saving…':'Adding…');
    }catch(e){error.textContent=e.message;}
   }}},
-   field('Repository address',url,'An HTTPS or SSH git address, or an absolute folder path.'),field('Name',name),field('Access',auth),secretToken$,secretKey$,localNote,
-   h('div',{class:'ui-form-row'},field('Branch',branch),field('Scan schedule',schedule)),aiSwitch,budgetField,field('Notes for the scanner (optional)',notes,'The AI reads these notes. Mention test folders and accepted risks.'),
+   modeTabs,ghPane,url$,field('Name',name),auth$,secretToken$,secretKey$,localNote,
+   h('div',{class:'ui-form-row'},field('Branch',branch),field('Scan schedule',schedule)),aiSwitch,budgetField,prPane,field('Notes for the scanner (optional)',notes,'The AI reads these notes. Mention test folders and accepted risks.'),
    editing?null:rightsRow,error,h('div',{class:'actions'},submit,Button({label:'Cancel',variant:'text',onClick:()=>sheet.close()})));
   const extra=[];
   if(editing){

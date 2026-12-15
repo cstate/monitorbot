@@ -311,6 +311,7 @@ button.sec-finding{cursor:pointer}
 .sec-facts{display:grid;gap:0;margin:0}.sec-facts>div{display:grid;grid-template-columns:130px minmax(0,1fr);gap:12px;padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}.sec-facts dt{color:var(--secondary)}.sec-facts dd{margin:0;overflow-wrap:anywhere}
 .sec-prose{margin:0 0 8px;font-size:14px;max-width:62ch;text-wrap:pretty;overflow-wrap:anywhere}
 .sec-flow{margin:0 0 12px;font-size:13px;color:var(--secondary);overflow-wrap:anywhere}
+.sec-pr-pane,.sec-pr-options,.sec-github-pane{display:grid;gap:16px}.sec-pr-pane[hidden],.sec-pr-options[hidden],.sec-github-pane[hidden]{display:none}
 .sec-note{display:flex;gap:10px;margin:0 0 24px;font-size:14px;color:var(--secondary)}.sec-note .icon{margin-top:2px}
 .sec-link{display:inline-flex;align-items:center;gap:8px;min-height:44px}
 .sec-patch{margin-top:12px;display:grid;gap:10px}.sec-patch:empty{display:none}.sec-patch-foot{display:grid;gap:8px;justify-items:start}

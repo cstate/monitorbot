@@ -30,6 +30,7 @@ import { Subscribers } from './response/subscribers.js';
 import { createSubscriberDelivery } from './response/subscriber-delivery.js';
 import { PublicMetrics } from './monitoring/public-metrics.js';
 import { SecurityService } from './security/service.js';
+import { PlanLimits } from './api/limits.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -68,7 +69,9 @@ const workers=new WorkerCoordinator({store,runtime,records,workers:apiConfig.wor
 const components=new ComponentService({store,runtime,deployer:new Deployer(),dryRun:config.testMode});
 const publicMetrics = new PublicMetrics({store,runtime,deployer:new Deployer(),dryRun:config.testMode,sources:apiConfig.metricSources,pollIntervalSeconds:apiConfig.metricPollSeconds,autoPublish:apiConfig.metricAutoPublish});
 const upstreams=new Upstreams({store,deployer:new Deployer(),dryRun:config.testMode,sources:apiConfig.upstreamSources,pollSeconds:apiConfig.upstreamPollSeconds,autoPublish:apiConfig.upstreamAutoPublish});
-const security = apiConfig.security.enabled ? new SecurityService({ directory: path.join(store.directory, 'security'), events, oncall, notify: cloudNotify }) : null;
+// Plan limits from cState Cloud. A MonitorBot that never received any has none.
+const plan = new PlanLimits({ directory: store.directory });
+const security = apiConfig.security.enabled ? new SecurityService({ directory: path.join(store.directory, 'security'), events, oncall, notify: cloudNotify, plan, cloud: { url: apiConfig.cloudWebhookUrl, secret: apiConfig.cloudWebhookSecret } }) : null;
 let server, scheduler, outbox;
 let stopping = false;
 async function stop() {
@@ -85,7 +88,7 @@ process.once('SIGINT', () => { stop().then(() => process.exit(0)); });
 try {
   if (apiConfig.enabled) {
     if (!Number.isInteger(apiConfig.port) || apiConfig.port < 1 || apiConfig.port > 65535) throw new Error('Invalid API port.');
-    server = createApiServer({ config: apiConfig, records, runtime, store, oncall,components,subscribers,publicMetrics,coordination,maintenance,slack,upstreams,team,workers,asks,skills,security });
+    server = createApiServer({ config: apiConfig, records, runtime, store, oncall,components,subscribers,publicMetrics,coordination,maintenance,slack,upstreams,team,workers,asks,skills,security,limits:plan });
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(apiConfig.port, apiConfig.host, resolve); });
     console.log(`MonitorBot API listening on ${apiConfig.host}:${apiConfig.port} (dry-run: ${config.testMode}).`);
   }

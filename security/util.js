@@ -57,6 +57,6 @@ export async function mapLimit(items, limit, work) {
 }
 
 export class SecurityError extends Error {
-  constructor(status, message) { super(message); this.status = status; }
+  constructor(status, message, code) { super(message); this.status = status; if (code) this.code = code; }
 }
-export const need = (condition, message, status = 400) => { if (!condition) throw new SecurityError(status, message); };
+export const need = (condition, message, status = 400, code) => { if (!condition) throw new SecurityError(status, message, code); };

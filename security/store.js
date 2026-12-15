@@ -3,6 +3,8 @@ import path from 'node:path';
 
 const emptyMain = () => ({
   repos: {}, providers: {}, usage: [], advisories: {}, versions: {}, kev: { at: 0, ids: [] }, watch: { last_at: null, remote_at: {}, digest_at: null },
+  // The repositories the GitHub App can see (from cState Cloud and from relayed events), and the recent event deliveries.
+  github: { installations: {}, synced_at: null, deliveries: {} },
   settings: {
     budgets: { scan_cents: 200, repo_month_cents: 2000, workspace_month_cents: 10000 },
     alerts: { critical_push: true, secret_push: true, page_oncall: false, scan_failed_inbox: true, digest: 'weekly' },
@@ -34,13 +36,16 @@ export class SecurityStore {
     const saved = readJson(this.file, null);
     const base = emptyMain();
     this.main = saved ? { ...base, ...saved, settings: { ...base.settings, ...saved.settings, budgets: { ...base.settings.budgets, ...saved.settings?.budgets }, alerts: { ...base.settings.alerts, ...saved.settings?.alerts } },
-      watch: { ...base.watch, ...saved.watch } } : base;
+      watch: { ...base.watch, ...saved.watch }, github: { ...base.github, ...saved.github } } : base;
     this.repoCache = new Map();
     this.dirty = new Set();
     this.tail = Promise.resolve();
   }
   repoFile(id) { return path.join(this.directory, 'repos', id + '.json'); }
   checkout(id) { return path.join(this.directory, 'checkouts', id); }
+  // Pull request checks keep their own folders. Repository ids hold no dots, so these names never clash with a checkout.
+  prObjects(id) { return path.join(this.directory, 'checkouts', id + '.pr'); }
+  prFiles(id, side) { return path.join(this.directory, 'checkouts', `${id}.pr-${side}`); }
   repo(id) {
     if (!this.repoCache.has(id)) this.repoCache.set(id, { ...emptyRepo(), ...readJson(this.repoFile(id), {}) });
     return this.repoCache.get(id);
@@ -55,6 +60,7 @@ export class SecurityStore {
     this.repoCache.delete(id); this.dirty.delete(id);
     fs.rmSync(this.repoFile(id), { force: true });
     fs.rmSync(this.checkout(id), { recursive: true, force: true });
+    for (const folder of [this.prObjects(id), this.prFiles(id, 'head'), this.prFiles(id, 'base')]) fs.rmSync(folder, { recursive: true, force: true });
   }
   // Serialize writes that must read, change and save together.
   exclusive(action) {

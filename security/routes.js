@@ -9,7 +9,15 @@ const id = /^[a-z0-9][a-z0-9-]{0,60}$/;
 export async function routeSecurity(service, { method, segments, query, body, principal }) {
   authorize(principal, 'security');
   const write = () => authorize(principal, 'admin');
+  // A CI token (security + ci, no admin) reads, imports SARIF and starts cheap scans. It changes nothing else.
+  const ciOnly = () => capabilities(principal).includes('ci') && !capabilities(principal).includes('admin');
   const [head, a, b, c] = segments;
+  // A read-only workspace refuses writes and scan starts, but still lets a person remove a repository or stop a scan.
+  // A stopped workspace refuses everything except reads.
+  if (method !== 'GET' && service.planState() !== 'active') {
+    const removal = method === 'DELETE' && (head === 'repos' || head === 'scans');
+    if (service.planState() === 'stopped' || !removal) service.assertWritable();
+  }
   const ok = (value, status = 200) => ({ status, body: value });
   const known = () => { throw new SecurityError(404, 'Endpoint not found.'); };
   const only = (...methods) => { if (!methods.includes(method)) throw new SecurityError(405, 'Method not allowed.'); };
@@ -30,7 +38,15 @@ export async function routeSecurity(service, { method, segments, query, body, pr
       if (method === 'PATCH') return ok({ repo: await service.updateRepo(a, body, principal) });
       return ok(await service.deleteRepo(a, { checkoutOnly: query.get('checkout') === 'only' }, principal));
     }
-    if (b === 'scans') { only('POST'); write(); return ok({ scan: await service.start(a, body.kind || 'full', principal, { batch: body.batch ?? false }) }, 202); }
+    if (b === 'scans') {
+      only('POST');
+      // A CI token (security + ci) starts only the cheap scans: advisory or incremental, without the AI steps. Everything else needs admin.
+      if (!capabilities(principal).includes('admin')) {
+        need(capabilities(principal).includes('ci') && ['advisory', 'incremental'].includes(body.kind) && body.ai === false && !body.batch,
+          'A CI token starts scans of kind advisory or incremental with "ai": false. Other scans need an admin token.', 403);
+      }
+      return ok({ scan: await service.start(a, body.kind || 'full', principal, { batch: body.batch ?? false, ai: body.ai }) }, 202);
+    }
     if (b === 'estimate') { only('GET'); service.getRepo(a); return ok(await service.estimate(a)); }
     if (b === 'components') { only('GET'); return ok({ components: service.components(a) }); }
     if (b === 'updates') { only('GET'); return ok({ updates: service.dependencies(a).updates }); }
@@ -45,7 +61,7 @@ export async function routeSecurity(service, { method, segments, query, body, pr
   }
 
   if (head === 'scans') {
-    if (!a) { only('GET'); return ok({ scans: service.listScans({ repo: query.get('repo') || undefined, state: query.get('state') || undefined, limit: query.get('limit') || 20 }) }); }
+    if (!a) { only('GET'); return ok({ scans: service.listScans({ repo: query.get('repo') || undefined, state: query.get('state') || undefined, kind: query.get('kind') || undefined, limit: query.get('limit') || 20 }) }); }
     only('GET', 'DELETE');
     if (method === 'GET') return ok({ scan: service.scanSummary(service.scan(a)) });
     write(); return ok({ scan: await service.stopScan(a) });
@@ -60,10 +76,18 @@ export async function routeSecurity(service, { method, segments, query, body, pr
     if (!b) {
       only('GET', 'PATCH');
       if (method === 'GET') return ok({ finding: service.getFinding(a) });
+      need(!ciOnly(), 'A CI token cannot change findings.', 403);
       return ok({ finding: await service.patchFinding(a, body, principal) });
     }
     if (b === 'fix') { only('POST'); write(); return ok(await service.fix(a, principal)); }
-    if (b === 'agent') { only('POST'); return ok(await service.agentPrompt(a, principal)); }
+    if (b === 'agent') { only('POST'); need(!ciOnly(), 'A CI token cannot change findings.', 403); return ok(await service.agentPrompt(a, principal)); }
+    if (b === 'fix-pr') { only('POST'); write(); return ok(await service.fixPr(a, principal)); }
+    known();
+  }
+
+  // Repositories the GitHub App can see. Events from GitHub arrive at POST /github/events, which api/server.js handles because it needs the raw body.
+  if (head === 'github') {
+    if (a === 'repositories' && !b) { only('GET'); write(); return ok(await service.githubRepositories({ refresh: query.get('refresh') !== 'false' })); }
     known();
   }
 

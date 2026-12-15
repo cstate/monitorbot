@@ -29,10 +29,11 @@ export class Scanner {
   constructor(service) { this.s = service; }
 
   async run(scan, signal) {
+    // A pull request check has its own pipeline: it never touches the repository's findings, checkout or history.
+    if (scan.kind === 'pr') return this.s.checks.run(scan, signal);
     const s = this.s, repo = s.store.main.repos[scan.repo_id], data = s.store.repo(repo.id);
-    const secret = repo.secret ? s.open(repo.secret) : '';
     const settings = s.store.main.settings, directory = s.store.checkout(repo.id);
-    const ctx = { scan, repo, data, secret, signal, directory, found: [], covered: new Set(), partial: null, hits: [], refuted: 0, notes: {}, batch: false, cut: false };
+    const ctx = { scan, repo, data, signal, directory, found: [], covered: new Set(), partial: null, hits: [], refuted: 0, notes: {}, batch: false, cut: false };
     const check = () => { if (signal.aborted) throw new StoppedError(); };
     ctx.cut = !!scan.progress?.cut;
     ctx.check = check;
@@ -64,7 +65,7 @@ export class Scanner {
         await step('fetching', async () => {
           // A batch scan that carries on keeps the code it started with, so the answers still match the lines.
           if (resumed && scan.commit && fs.existsSync(path.join(directory, '.git'))) return { note: scan.commit.slice(0, 7) + ' (kept)' };
-          scan.commit = await s.git.fetch(repo, secret, directory, { signal }); return { note: scan.commit.slice(0, 7) };
+          scan.commit = await s.git.fetch(repo, await s.credential(repo), directory, { signal }); return { note: scan.commit.slice(0, 7) };
         });
         let inv;
         await step('inventory', async () => {
@@ -76,13 +77,14 @@ export class Scanner {
         await step('dependencies', () => this.dependencies(ctx));
         await step('secrets', () => this.secrets(ctx));
         await step('patterns', () => this.patterns(ctx));
-        const provider = repo.ai_enabled ? s.provider() : null;
+        // A scan started with ai: false skips every AI step, whatever the repository setting is.
+        const provider = repo.ai_enabled && scan.ai !== false ? s.provider() : null;
         if (provider) { ctx.llm = s.llm(provider); ctx.provider = provider; ctx.batch = scan.mode === 'batch' && canBatch(provider.kind); }
         await step('reachability', () => this.reachability(ctx));
         if (!repo.ai_enabled || !provider) {
-          const reason = !repo.ai_enabled ? 'AI scanning is off for this repository' : 'No AI provider';
+          const reason = scan.ai === false ? 'AI was turned off for this scan' : !repo.ai_enabled ? 'AI scanning is off for this repository' : 'No AI provider';
           for (const name of ['mapping', 'hunting', 'verifying']) skip(name, reason);
-          if (repo.ai_enabled && !provider) ctx.noAi = true;
+          if (repo.ai_enabled && !provider && scan.ai !== false) ctx.noAi = true;
         } else {
           await step('mapping', () => this.mapping(ctx));
           await step('hunting', () => this.hunting(ctx));
@@ -117,7 +119,8 @@ export class Scanner {
     else {
       const parsed = parseComponents(ctx.inv.texts);
       components = parsed.components; ctx.parseProblems = parsed.problems;
-      data.components = components.map(component => ({ ...component, repo_id: repo.id }));
+      // A pull request check reads the components of one change. It must not replace the repository's own list.
+      if (!ctx.readOnly) data.components = components.map(component => ({ ...component, repo_id: repo.id }));
     }
     if (!components.length) { ctx.covered.add('advisory'); return { note: stored ? 'No stored components' : 'No lockfiles found' }; }
     const hits = await s.advisories.match(components);
@@ -135,7 +138,7 @@ export class Scanner {
       }
     }
     ctx.covered.add('advisory');
-    if (!stored) {
+    if (!stored && !ctx.readOnly) {
       const advisoriesFor = component => (hits.get(componentKey(component)) || []).map(id => ({ id, fixed_version: s.advisories.fixedFor(cache[id] || { fixed: [] }, component) }));
       try { data.updates = { at: s.now(), rows: await s.versions.updates(data.components, advisoriesFor) }; } catch (error) { s.logger.error('Update list failed: ' + error.message); }
     }
@@ -166,6 +169,7 @@ export class Scanner {
         fingerprint: sha(repo.id, 'pattern', rule.id, hit.file, hit.text.replace(/\s+/g, ' ')) });
     }
     ctx.covered.add('pattern');
+    if (ctx.readOnly) return { note: result.note };
     ctx.units = chooseUnits(inv, ctx.hits, { changed: ctx.changed, limit: 60 });
     const estimate = estimateTokens(inv, chooseUnits(inv, ctx.hits, { limit: 60 }));
     ctx.repo.estimate_basis = { ...estimate, at: this.s.now() };
@@ -351,23 +355,31 @@ export class Scanner {
     return { note: `${pending.length} candidates checked` };
   }
 
+  // The verified AI candidates of a scan as finding entries. A refuted one is counted and dropped.
+  aiFindings(ctx) {
+    const { scan, repo } = ctx, out = [];
+    for (const candidates of Object.values(scan.progress.hunted)) for (const candidate of candidates) {
+      const id = sha(candidate.file, candidate.start_line, candidate.title), verdict = scan.progress.verified[id];
+      if (!verdict) continue;
+      if (verdict.verdict === 'refuted') { ctx.refuted++; continue; }
+      const source = ctx.inv?.text(candidate.file) || '';
+      const excerpt = excerptOf(maskSecrets(source, ctx.secretValues || []), candidate.start_line, 4);
+      out.push({ kind: 'ai', rule: 'ai', severity: candidate.severity, title: candidate.title, cwe: candidate.cwe || null, file: candidate.file, start_line: candidate.start_line, end_line: candidate.end_line || candidate.start_line, excerpt,
+        trace: candidate.trace, source: candidate.source, sink: candidate.sink, exploit: candidate.exploit || null, fix: candidate.fix || null, verdict: verdict.verdict, verifier_note: verdict.note, provider_id: ctx.provider.id,
+        fingerprint: sha(repo.id, 'ai', candidate.cwe || candidate.title.toLowerCase().replace(/[^a-z]+/g, ' ').trim(), candidate.file, (excerpt.find(row => row.hit)?.text || '').replace(/\s+/g, ' ').trim()) });
+    }
+    return out;
+  }
+
   // Step 9. Build findings from the AI results, then reconcile everything with the stored findings.
   async record(ctx, forcedState = null, { reconcile = true } = {}) {
     const s = this.s, { scan, repo, data } = ctx;
     if (scan.progress && ctx.provider) {
-      for (const candidates of Object.values(scan.progress.hunted)) for (const candidate of candidates) {
-        const id = sha(candidate.file, candidate.start_line, candidate.title), verdict = scan.progress.verified[id];
-        if (!verdict) continue;
-        if (verdict.verdict === 'refuted') { ctx.refuted++; continue; }
-        const source = ctx.inv?.text(candidate.file) || '';
-        const excerpt = excerptOf(maskSecrets(source, ctx.secretValues || []), candidate.start_line, 4);
-        ctx.found.push({ kind: 'ai', rule: 'ai', severity: candidate.severity, title: candidate.title, cwe: candidate.cwe || null, file: candidate.file, start_line: candidate.start_line, end_line: candidate.end_line || candidate.start_line, excerpt,
-          trace: candidate.trace, source: candidate.source, sink: candidate.sink, exploit: candidate.exploit || null, fix: candidate.fix || null, verdict: verdict.verdict, verifier_note: verdict.note, provider_id: ctx.provider.id,
-          fingerprint: sha(repo.id, 'ai', candidate.cwe || candidate.title.toLowerCase().replace(/[^a-z]+/g, ' ').trim(), candidate.file, (excerpt.find(row => row.hit)?.text || '').replace(/\s+/g, ' ').trim()) });
-      }
+      ctx.found.push(...this.aiFindings(ctx));
       ctx.covered.add('ai');
     }
-    if (ctx.inv && !forcedState) { data.inventory.hashes = Object.fromEntries(ctx.inv.files.map(file => [file.path, file.hash])); data.inventory.structure = ctx.inv.structure; }
+    // File hashes mark what the AI has seen. A scan that skipped the AI on a repository with AI on must not mark files as seen.
+    if (ctx.inv && !forcedState && (!repo.ai_enabled || ctx.covered.has('ai'))) { data.inventory.hashes = Object.fromEntries(ctx.inv.files.map(file => [file.path, file.hash])); data.inventory.structure = ctx.inv.structure; }
     let state = forcedState || 'done';
     if (reconcile && forcedState !== 'failed') {
       // An incomplete AI pass must not mark old AI findings as fixed.

@@ -16,6 +16,8 @@ import {MailIntake} from '../integrations/mail.js';
 import { AlertReceiver } from '../integrations/alerts.js';
 import { providers, previewImport, suggestServiceURL } from '../imports/providers.js';
 import { routeSecurity } from '../security/routes.js';
+import { signatureMatches } from '../security/github.js';
+import { PlanLimits } from './limits.js';
 
 function equal(a, b) {
   return timingSafeEqual(createHash('sha256').update(String(a)).digest(), createHash('sha256').update(String(b)).digest());
@@ -39,13 +41,18 @@ async function body(req, max, parse = true, contentType = /^application\/json(?:
   const raw = Buffer.concat(chunks);
   return { raw, parsed: parse ? parseJson(raw) : null };
 }
-export function createApiServer({ config, records, runtime, store, oncall, components, subscribers, publicMetrics, coordination, maintenance, slack, upstreams, team, workers, asks, skills, security }) {
+export function createApiServer({ config, records, runtime, store, oncall, components, subscribers, publicMetrics, coordination, maintenance, slack, upstreams, team, workers, asks, skills, security, limits }) {
   requireValue(Array.isArray(config.tokens || []),'API tokens must be an array.');
   const tokens = (config.tokens || []).map((t,i)=>({...t,id:t.id || `token-${i+1}`,scopes:t.role?roles[t.role]:t.scopes}));
   requireValue((tokens.length || config.team?.enabled || config.team?.proxy?.enabled) && tokens.every(t => typeof t.token === 'string' && t.token.length >= 32 &&
     Array.isArray(t.scopes) && t.scopes.every(s => ['read', 'write', 'control','respond','admin','agent','security','ci'].includes(s))), 'API tokens require at least 32 characters and explicit read/write/control scopes.');
   team ||= new TeamAccess({store,config:config.team});
   asks ||= new Asks({store});
+  // Plan limits sent by cState Cloud. With none stored, the workspace has no limits.
+  limits ||= new PlanLimits({directory:store.directory});
+  if(security&&!security.plan)security.plan=limits;
+  const monitorRoom=(count)=>{const cap=limits.cap('monitors');requireValue(cap===null||runtime.monitors.length+count<=cap,`Your plan includes ${cap} monitors. Archive one, or change the plan in cState Cloud.`,409,'limit_monitors');};
+  const cloudSecret=()=>typeof config.cloudWebhookSecret==='string'&&config.cloudWebhookSecret.length>=32?config.cloudWebhookSecret:'';
   skills ||= new Skills({...config.skills,directory:config.skills?.directory || path.join(store.directory,'skills')});
   const hooks = config.hooks || [];
   requireValue(Array.isArray(hooks) && new Set(hooks.map(h => h.id)).size === hooks.length, 'Hooks need unique ids.');
@@ -81,6 +88,9 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
       if (req.method === 'OPTIONS' && publicSubscription && (sameOrigin || allowedPublicOrigin)) {
         res.writeHead(204, { 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Max-Age': '600' }); return res.end();
       }
+      // A stopped workspace (set by cState Cloud) answers reads only. Sign-in, sign-out, the limits update and the GitHub relay still work.
+      if (limits.state() === 'stopped' && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !['/api/limits', '/v1/auth/login', '/v1/auth/logout', '/v1/security/github/events'].includes(pathname))
+        requireValue(false, 'This workspace is stopped. Renew the plan in cState Cloud to use it again.', 403, 'limit_stopped');
       if (req.method === 'GET' && pathname === '/v1/public/capabilities') return send(res, 200, { subscriptions: subscribers?.capabilities() || { enabled: false } });
       if (publicSubscription) {
         requireValue(subscribers, 'Subscriptions are not enabled.', 404); requireValue(req.method === 'POST', 'Method not allowed.', 405);
@@ -164,6 +174,16 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
       const principal = authorization?tokens.find(t => equal(authorization, `Bearer ${t.token}`)):await team.principal(req) || team.proxy(req);
       actor=principal;
       requireValue(principal, 'Bearer authentication required.', 401);
+      // Plan limits. Cloud sends them signed. Every signed-in token can read them.
+      if (pathname === '/api/limits') {
+        requireValue(req.method === 'PUT', 'Method not allowed.', 405);
+        authorize(principal, 'admin');
+        requireValue(cloudSecret(), 'Plan limits need MONITORBOT_CLOUD_WEBHOOK_SECRET with 32 or more characters.', 404);
+        const { raw } = await body(req, 8192, false);
+        requireValue(signatureMatches(cloudSecret(), raw, req.headers['x-cstate-signature']), 'Invalid limits signature.', 401);
+        return send(res, 200, { limits: limits.put(parseJson(raw)) });
+      }
+      if (req.method === 'GET' && pathname === '/v1/limits') return send(res, 200, { limits: limits.get(), usage: { monitors: runtime.monitors.length, security_repos: security ? security.repoCount() : 0 } });
       // Security routes check their own scopes: reading needs "security", changes also need "admin".
       const scope = /^\/v1\/security(?:\/|$)/.test(pathname)?null:pathname==='/v1/auth/logout'?'read':/^\/v1\/skills(?:\/[^/]+)?$/.test(pathname)?(req.method==='GET'?null:'control'):/^\/v1\/(?:asks|pages)(?:\/|$)/.test(pathname)?(pathname.endsWith('/answer')?'respond':'agent'):pathname==='/v1/status'&&req.method==='GET'&&!allowed(principal,'read')?'agent':/^\/v1\/(?:responses|oncall\/(?:pages|covers))(?:\/|$)/.test(pathname)&&req.method!=='GET'?'respond':/^\/v1\/(?:subscribers|migrations|upstreams)(?:\/|$)/.test(pathname) || /^\/v1\/monitors\/(?:export|[a-z0-9-]+)$/.test(pathname) || pathname.endsWith('/heartbeat') ? 'control' : req.method === 'GET' ? 'read' : /^\/v1\/(monitors|imports|oncall|metrics)/.test(pathname) ? 'control' : 'write';
       if(scope)authorize(principal,scope);
@@ -172,6 +192,14 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
         if(!security&&req.method==='GET'&&pathname==='/v1/security'&&allowed(principal,'admin'))return send(res,200,{enabled:false,repos:0,message:'Security scanning is off. Set MONITORBOT_SECURITY_ENABLED=true and restart MonitorBot.'});
         requireValue(security,'Security scanning is off. Set MONITORBOT_SECURITY_ENABLED=true.',404);
         const segments=pathname.split('/').slice(3).filter(Boolean).map(part=>decodeURIComponent(part)),query=new URL(req.url,'http://localhost').searchParams;
+        // Events that cState Cloud relays from the GitHub App. They need an admin token and Cloud's signature over the raw body.
+        if(segments[0]==='github'&&segments[1]==='events'&&segments.length===2){
+          requireValue(req.method==='POST','Method not allowed.',405);authorize(principal,'admin');
+          requireValue(cloudSecret(),'The GitHub relay needs MONITORBOT_CLOUD_WEBHOOK_SECRET with 32 or more characters.',404);
+          const {raw}=await body(req,config.maxBodyBytes || 131072,false);
+          requireValue(signatureMatches(cloudSecret(),raw,req.headers['x-cstate-signature']),'Invalid signature.',401);
+          return send(res,202,await security.githubEvent(parseJson(raw),req.headers['x-github-delivery']));
+        }
         let parsed={};
         if(['POST','PATCH','PUT'].includes(req.method)&&(req.headers['content-length']!=='0'||req.headers['content-type']))
           ({parsed}=await body(req,segments[2]==='sarif'?config.maxImportBytes || 10*1024*1024:config.maxBodyBytes || 131072));
@@ -318,6 +346,7 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
       const monitorLifecycle = pathname.match(/^\/v1\/monitors\/([a-z0-9-]+)\/(clone|archive|restore)$/);
       if (monitorLifecycle && req.method === 'POST') {
         const { parsed } = await body(req, config.maxBodyBytes || 131072);
+        if (['clone', 'restore'].includes(monitorLifecycle[2])) monitorRoom(1);
         return send(res, 200, await runtime[monitorLifecycle[2]](monitorLifecycle[1], parsed));
       }
       const heartbeatDetails=pathname.match(/^\/v1\/monitors\/([a-z0-9-]+)\/heartbeat$/);
@@ -335,6 +364,8 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
       }
       if (req.method === 'POST' && pathname === '/v1/monitors') {
         const {parsed}=await body(req,config.maxImportBytes || 10*1024*1024);
+        const incoming=Array.isArray(parsed.monitors)?parsed.monitors:[parsed];
+        monitorRoom(incoming.filter(m=>!(m&&runtime.monitors.some(x=>x.id===m.id)||m&&store.data.monitorArchives?.[m.id])).length);
         return send(res,201,await runtime.addMonitors(parsed.monitors || [parsed]));
       }
       const metric = pathname.match(/^\/v1\/monitors\/([a-z0-9-]+)\/(uptime|metrics)$/);
@@ -378,7 +409,7 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
         fingerprint: fingerprint(req.method, pathname, raw),principal });
       return send(res, id || result.replayed ? 200 : 201, result, { ETag: `"${result.record.revision}"` });
     } catch (error) {
-      if (!res.headersSent) send(res, error.status || 500, { error: error.status ? error.message : 'Operation failed. Check the private service logs and retry with the same idempotency key.' });
+      if (!res.headersSent) send(res, error.status || 500, { error: error.status ? error.message : 'Operation failed. Check the private service logs and retry with the same idempotency key.', ...(error.status && error.code ? { code: error.code } : {}) });
       else res.destroy();
     }
   });

@@ -394,6 +394,9 @@
           },
           "201": {
             "description": "Add reviewed monitor definitions (control scope)"
+          },
+          "409": {
+            "description": "Over the plan limit monitors (code limit_monitors)."
           }
         },
         "requestBody": {
@@ -3498,6 +3501,9 @@
           },
           "403": {
             "description": "Insufficient role/scope."
+          },
+          "409": {
+            "description": "Repository added already, or over the plan limit security_repos (code limit_security_repos)."
           }
         },
         "x-required-scope": "admin and security",
@@ -3507,7 +3513,7 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "description": "name, url, auth_kind (token, ssh, local), secret (write-only), default_branch, schedule, ai_enabled, budget_month_cents, notes, confirm_rights (must be true)"
+                "description": "name, url, auth_kind (token, ssh, local), secret (write-only), default_branch, schedule, ai_enabled, budget_month_cents, notes, confirm_rights (must be true) GitHub App: host github with github {installation_id, full_name}; no url, auth_kind or secret. pr_check {enabled, fail_on high|critical|none, ai}; fix_prs (boolean). Both need host github."
               }
             }
           }
@@ -3566,7 +3572,7 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "description": "Any of name, url, auth_kind, secret, default_branch, schedule, ai_enabled, budget_month_cents, notes"
+                "description": "Any of name, url, auth_kind, secret, default_branch, schedule, ai_enabled, budget_month_cents, notes pr_check {enabled, fail_on, ai} and fix_prs (boolean) for a repository added through the GitHub App. Its url, auth_kind, secret, host and github cannot change."
               }
             }
           }
@@ -3615,17 +3621,33 @@
             "description": "Authentication required or expired."
           },
           "403": {
-            "description": "Insufficient role/scope."
+            "description": "Insufficient role/scope, or the plan is read only or stopped (code limit_read_only, limit_stopped)."
           }
         },
-        "x-required-scope": "admin and security",
+        "x-required-scope": "admin and security; a token with security and ci may start advisory or incremental scans with ai false",
         "requestBody": {
           "required": true,
           "content": {
             "application/json": {
               "schema": {
                 "type": "object",
-                "description": "kind: full, incremental or advisory; batch (boolean): send the AI steps through the provider's batch API at half price, results within 24 hours. Needs a provider that offers batch (Claude, OpenAI, Gemini)."
+                "description": "kind: full, incremental or advisory; batch (boolean): send the AI steps through the provider's batch API at half price, results within 24 hours. Needs a provider that offers batch (Claude, OpenAI, Gemini). ai (boolean): false runs this scan without the AI steps on a repository that has AI on; true is the repository setting. A batch scan cannot use ai false.",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "full",
+                      "incremental",
+                      "advisory"
+                    ]
+                  },
+                  "batch": {
+                    "type": "boolean"
+                  },
+                  "ai": {
+                    "type": "boolean"
+                  }
+                }
               }
             }
           }
@@ -3802,7 +3824,7 @@
     },
     "/v1/security/scans": {
       "get": {
-        "summary": "List scans (?repo=, ?state=running|ended, ?limit=)",
+        "summary": "List scans (?repo=, ?state=running|ended, ?kind=full|incremental|advisory|pr, ?limit=)",
         "responses": {
           "200": {
             "description": "OK"
@@ -4240,6 +4262,141 @@
           }
         },
         "x-required-scope": "admin and security"
+      }
+    },
+    "/v1/security/findings/{id}/fix-pr": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Open a fix pull request for the finding: a branch cstate/fix-<finding id> and a pull request, through the GitHub API. A person must review it. Needs fix_prs on the repository.",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "409": {
+            "description": "fix_prs is off, the finding is a secret or an advisory, the branch exists, or the App cannot write."
+          },
+          "422": {
+            "description": "The patch does not apply, touches more than 5 files, or changes a file cState does not write (workflows, renames, deletes)."
+          }
+        },
+        "x-required-scope": "admin and security"
+      }
+    },
+    "/v1/security/github/events": {
+      "post": {
+        "summary": "Events relayed by cState Cloud from the GitHub App (push, pull_request, installation, installation_repositories). Needs an admin token and X-CState-Signature: sha256=<HMAC-SHA256 of the raw body, key MONITORBOT_CLOUD_WEBHOOK_SECRET>.",
+        "responses": {
+          "202": {
+            "description": "Accepted"
+          },
+          "401": {
+            "description": "Authentication required, or the signature does not match."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "400": {
+            "description": "Invalid event."
+          }
+        },
+        "x-required-scope": "admin and security, plus the Cloud signature",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "delivery, event, action, installation_id, repository {id, full_name, clone_url, default_branch, private}, ref, before, after, pull_request {number, title, draft, head {sha, ref, repo_full_name}, base {ref, sha}}, repositories_added, repositories_removed. Answers {\"status\": \"queued\"|\"ignored\"|\"duplicate\"}."
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/security/github/repositories": {
+      "get": {
+        "summary": "Repositories the GitHub App can see, from cState Cloud (?refresh=false returns the stored list), with the MonitorBot repository that uses each",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security"
+      }
+    },
+    "/api/limits": {
+      "put": {
+        "summary": "Store the plan limits sent by cState Cloud. Needs an admin token and X-CState-Signature: sha256=<HMAC-SHA256 of the raw body, key MONITORBOT_CLOUD_WEBHOOK_SECRET>. A body with an older issued_at answers 409 (code limits_stale).",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "400": {
+            "description": "Invalid limits."
+          },
+          "409": {
+            "description": "issued_at is older than the stored limits (code limits_stale)."
+          }
+        },
+        "x-required-scope": "admin, plus the Cloud signature",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "seats, pages, monitors, history_days, security_repos (whole numbers or null), state (active|read_only|stopped), until (ISO date or null), issued_at (ISO time, newer than the stored one)."
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/limits": {
+      "get": {
+        "summary": "Plan limits stored by cState Cloud (null when none) and current usage",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          }
+        },
+        "x-required-scope": "any signed-in principal"
       }
     }
   },
