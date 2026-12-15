@@ -3,6 +3,10 @@ import { requireValue } from '../api/errors.js';
 
 const hash = value => createHash('sha256').update(String(value)).digest('hex');
 const DAY = 86400000;
+const maxMessages = 10000, maxAttempts = 5, keepFailed = 7 * DAY, warnEvery = 60000;
+const isFailed = message => message.attempts >= maxAttempts;
+// Messages stored before `failedAt` existed failed at their last retry time.
+const failedAt = message => message.failedAt ?? message.nextAttempt ?? 0;
 const accepted = Object.freeze({ accepted: true, message: 'Check your inbox to continue.' });
 const emailPattern = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 const groups = ['incident', 'maintenance'];
@@ -35,8 +39,9 @@ export function parseCSV(csv,requiredHeaders=[]) {
 }
 export function parseSubscriberCSV(csv){return parseCSV(csv,['email']);}
 export class Subscribers {
-  constructor({ store, config = {}, deliver, now = Date.now, dryRun = true }) {
-    Object.assign(this, { store, config, deliver, now, dryRun }); this.running = false;
+  constructor({ store, config = {}, deliver, now = Date.now, dryRun = true, logger = console }) {
+    Object.assign(this, { store, config, deliver, now, dryRun, logger }); this.running = false;
+    this.dropped = { failed: 0, queued: 0 }; this.lastWarning = -Infinity;
     store.data.subscribers ||= {}; store.data.subscriberTokens ||= {}; store.data.subscriberMessages ||= [];
     this.targets = config.targets || [];
     if (config.enabled) {
@@ -66,8 +71,29 @@ export class Subscribers {
     return token;
   }
   link(token) { const url = new URL(this.config.siteURL); url.hash = `cstate-subscription=${token}`; return url.href; }
+  // Failed messages (all retries used) are kept for 7 days, then removed.
+  expireFailed() {
+    const messages = this.store.data.subscriberMessages, kept = messages.filter(m => !(isFailed(m) && this.now() - failedAt(m) > keepFailed));
+    if (kept.length !== messages.length) this.store.data.subscriberMessages = kept;
+  }
+  // Makes room for `count` more messages. Failed messages go first, oldest first. Then queued ones, oldest
+  // first, unless `evictQueued` is false. Returns false, and changes nothing, when that is not enough.
+  makeRoom(count, { evictQueued = true } = {}) {
+    const messages = this.store.data.subscriberMessages, over = messages.length + count - maxMessages;
+    if (over <= 0) return true;
+    const failed = messages.filter(isFailed).sort((a, b) => failedAt(a) - failedAt(b)), queued = evictQueued ? messages.filter(m => !isFailed(m)) : [];
+    if (failed.length + queued.length < over) return false;
+    const drop = new Set([...failed, ...queued].slice(0, over));
+    this.store.data.subscriberMessages = messages.filter(m => !drop.has(m));
+    this.dropped.failed += Math.min(over, failed.length); this.dropped.queued += over - Math.min(over, failed.length);
+    if (this.now() - this.lastWarning >= warnEvery) {
+      this.lastWarning = this.now();
+      this.logger.warn(`The subscriber delivery queue is full (${maxMessages} messages). Dropped ${this.dropped.failed} failed and ${this.dropped.queued} queued messages to make room. Check email and push delivery.`);
+      this.dropped = { failed: 0, queued: 0 };
+    }
+    return true;
+  }
   queue(entry, { type, title, body, event, token }) {
-    requireValue(this.store.data.subscriberMessages.length < 10000, 'Subscriber delivery queue is full.', 503);
     this.store.data.subscriberMessages = [...this.store.data.subscriberMessages, { id: randomUUID(), subscriberId: entry.id,
       type, title, body, event, ...(token ? { manageURL: this.link(token) } : {}), createdAt: this.now(), attempts: 0, nextAttempt: 0, status: 'queued' }];
   }
@@ -88,6 +114,9 @@ export class Subscribers {
       // A public request cannot replace a confirmed person's preferences or undo suppression.
       if (entry.status === 'suppressed') return accepted;
       const purpose = entry.status === 'active' ? 'manage' : 'confirm', token = this.token(entry, purpose);
+      // A signup may drop failed messages but never queued notices; with only queued ones left it is refused.
+      this.expireFailed();
+      requireValue(this.makeRoom(1, { evictQueued: false }), 'Subscriber delivery queue is full.', 503);
       this.queue(entry, { type: `subscription.${purpose}`, title: purpose === 'confirm' ? 'Confirm your status updates' : 'Manage your status updates',
         body: purpose === 'confirm' ? 'Confirm your subscription using the link below.' : 'Review your preferences or unsubscribe using the link below.', token });
       return accepted;
@@ -143,15 +172,12 @@ export class Subscribers {
     if (!(group === 'record' ? entry.preferences.recordTypes.includes(data.recordType) : entry.preferences.events.includes(group))) return false;
     return !entry.preferences.components.length || !data.affected?.length || data.affected.some(c => entry.preferences.components.includes(c));
   }
-  assertCapacity(type, data) {
-    if (!this.config.enabled || this.dryRun) return;
-    const count = Object.values(this.store.data.subscribers).filter(s => this.matches(s, type, data)).length;
-    requireValue(this.store.data.subscriberMessages.length + count <= 10000, 'Subscriber delivery queue is full.', 503);
-  }
+  // Never throws for a full queue: a publication must go out even when notices cannot all be queued.
   enqueueEvent(type, data) {
     if (!this.config.enabled || this.dryRun) return;
-    this.assertCapacity(type, data);
-    for (const entry of Object.values(this.store.data.subscribers).filter(s => this.matches(s, type, data))) {
+    const entries = Object.values(this.store.data.subscribers).filter(s => this.matches(s, type, data)).slice(0, maxMessages);
+    this.expireFailed(); this.makeRoom(entries.length);
+    for (const entry of entries) {
       const token = entry.channel === 'email' ? this.token(entry, 'manage') : undefined;
       this.queue(entry, { type, title: data.title, body: `${data.title}\n${data.state === 'completed' ? (data.recordType==='incident'&&data.kind!=='maintenance'?'Resolved':'Completed') : data.state}\n${data.summary || ''}`.trim(), event: data, token });
     }
@@ -212,7 +238,8 @@ export class Subscribers {
   async flush() {
     if (this.running || this.stopping || !this.config.enabled) return; this.running = true;
     try {
-      for (const candidate of this.store.data.subscriberMessages.filter(m => m.nextAttempt <= this.now() && m.attempts < 5).slice(0, 5)) {
+      if (this.store.data.subscriberMessages.some(m => isFailed(m) && this.now() - failedAt(m) > keepFailed)) await this.change(() => this.expireFailed());
+      for (const candidate of this.store.data.subscriberMessages.filter(m => m.nextAttempt <= this.now() && m.attempts < maxAttempts).slice(0, 5)) {
         if (this.stopping) break;
         if (!this.store.data.subscriberMessages.some(m => m.id === candidate.id)) continue;
         const entry = this.store.data.subscribers[candidate.subscriberId];
@@ -226,7 +253,7 @@ export class Subscribers {
           if (!error) this.store.data.subscriberMessages = this.store.data.subscriberMessages.filter(m => m.id !== current.id);
           else if ([404, 410].includes(error.statusCode) && entry.channel === 'web-push') {
             this.store.data.subscribers[entry.id].status = 'suppressed'; this.store.data.subscriberMessages = this.store.data.subscriberMessages.filter(m => m.subscriberId !== entry.id);
-          } else { current.attempts++; current.nextAttempt = this.now() + Math.min(3600000, 1000 * 2 ** current.attempts); current.status = current.attempts >= 5 ? 'failed' : 'queued'; }
+          } else { current.attempts++; current.nextAttempt = this.now() + Math.min(3600000, 1000 * 2 ** current.attempts); if (isFailed(current)) { current.status = 'failed'; current.failedAt = this.now(); } else current.status = 'queued'; }
         });
       }
     } finally { this.running = false; }

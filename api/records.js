@@ -96,7 +96,6 @@ export class RecordService {
       const filePath = contentPath(record);
       const result = { record, filePath, dryRun: this.dryRun };
       if (!this.dryRun) {
-        if(emitEvents)this.events?.assertCapacity('record.published', record);
         // Persist the exact intended write before publishing; failed requests can be retried safely.
         requireValue(requestKey, 'Idempotency-Key is required for writes.');
         if (this.store.data.pending) {

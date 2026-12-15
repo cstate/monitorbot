@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased safety fixes — 2026-12-15
+
+- A full subscriber queue (10,000 messages) no longer blocks publishing. Before, a queue full of failed messages made `POST /v1/records` and the automatic incident records return 503 `Subscriber delivery queue is full.` until someone edited `api-state.json`. Now MonitorBot drops the oldest failed messages first, then the oldest queued ones, and logs one warning a minute. The record is published and the notices that fit are queued.
+- A subscriber message that fails its 5 attempts keeps `status: "failed"` and gets a `failedAt` time. It is removed 7 days later. Failed messages stored before this change count from their last attempt.
+- A signup confirmation can drop failed messages but never queued notices. If only queued messages are left, the signup returns 503 and nothing is stored.
+
 ## Unreleased safety fixes — 2026-12-14
 
 - Only `TESTMODE=false` (or `testMode: false` in the JSON file) turns live mode on. `0`, `no`, `off` and typos now keep dry run and log a warning. **If you went live with one of those values, set `TESTMODE=false`.**

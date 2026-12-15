@@ -34,13 +34,8 @@ export class EventDispatcher {
       }
     }
   }
-  assertCapacity(type, data = {}) {
-    // Outbound hooks are absent on purpose: a dead receiver must never fail a check or block publishing.
-    this.subscribers?.assertCapacity(type, data);
-  }
   async enqueue(type, data) {
     if (this.dryRun) return;
-    this.assertCapacity(type, data);
     this.subscribers?.enqueueEvent(type, data);
     for (const target of this.targets.filter(target => wants(target, type))) {
       if (target.kind === 'slack' && !slackMessage(type, data)) continue;
