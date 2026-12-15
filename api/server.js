@@ -396,7 +396,7 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
         requireValue(!previous || previous.fingerprint === digest, 'Delivery was reused with different content.', 409);
         if (previous) delivery = previous;
         else {
-          store.assertDeliveryCapacity();
+          store.makeDeliveryRoom();
           saveDelivery({ fingerprint: digest, result: { accepted: true, runs: [] },
             progress: { ids, started: [], finished: false }, expires: Date.now() + 86400000 });
         }

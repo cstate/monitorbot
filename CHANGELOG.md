@@ -4,6 +4,7 @@
 
 - A full subscriber queue (10,000 messages) no longer blocks publishing. Before, a queue full of failed messages made `POST /v1/records` and the automatic incident records return 503 `Subscriber delivery queue is full.` until someone edited `api-state.json`. Now MonitorBot drops the oldest failed messages first, then the oldest queued ones, and logs one warning a minute. The record is published and the notices that fit are queued.
 - A subscriber message that fails its 5 attempts keeps `status: "failed"` and gets a `failedAt` time. It is removed 7 days later. Failed messages stored before this change count from their last attempt.
+- A full idempotency journal (10,000 entries) no longer blocks publishing. Before, `POST /v1/records`, the other record writes and signed webhook runs returned 503 `Idempotency capacity reached; retry after older entries expire.` until entries expired after 24 hours. Now MonitorBot drops the oldest entries first (unfinished webhook runs last) and logs one warning a minute. A retry that reuses a dropped key counts as a new request.
 - A signup confirmation can drop failed messages but never queued notices. If only queued messages are left, the signup returns 503 and nothing is stored.
 
 ## Unreleased safety fixes — 2026-12-14

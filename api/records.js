@@ -84,7 +84,7 @@ export class RecordService {
         requireValue(prior.fingerprint === fingerprint, 'Idempotency key was already used for a different request.', 409);
         return { ...prior.result, replayed: true };
       }
-      this.store.assertDeliveryCapacity();
+      this.store.makeDeliveryRoom();
       requireValue(!this.store.data.pending || this.store.data.pending.key === requestKey,
         'A previous deployment is unfinished. Retry its original request with the same idempotency key.', 409);
       const previous = id ? this.get(id) : undefined;

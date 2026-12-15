@@ -213,13 +213,15 @@ test('new API records cannot overwrite existing local or remote content', async 
   assert.equal(new StateStore(store.directory).data.pending, null);
 });
 
-test('idempotent replays remain available when the delivery journal is full', async () => {
+test('idempotent replays remain available and new writes drop the oldest entry when the delivery journal is full', async () => {
   const store = new StateStore(directory());
   const result = { record: { id: 'replayed', revision: 1 }, dryRun: true };
   store.data.deliveries = Object.fromEntries(Array.from({ length: 10000 }, (_, i) => ['request-' + i, { fingerprint: 'same', result, expires: Date.now() + 60000 }]));
   const service = new RecordService({ store, dryRun: true });
   assert.equal((await service.write({}, { requestKey: 'request-1', fingerprint: 'same' })).replayed, true);
-  await assert.rejects(service.write({ title: 'New' }, { requestKey: 'new', fingerprint: 'new' }), error => error.status === 503);
+  const written = await service.write({ title: 'New' }, { requestKey: 'new', fingerprint: 'new' });
+  assert.equal(written.dryRun, true); assert.equal(Object.keys(store.data.deliveries).length, 10000);
+  assert.equal(store.data.deliveries['request-0'], undefined); assert.ok(store.data.deliveries.new);
 });
 
 test('Git publisher retries committed writes without including unrelated staged changes', async () => {
