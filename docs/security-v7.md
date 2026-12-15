@@ -275,7 +275,7 @@ Provider = {"id": "prov-…", "kind": "anthropic", "name": "Claude", "base_url":
 
 MonitorBot never holds the App key. cState Cloud holds it, receives the GitHub webhooks and relays them. MonitorBot asks Cloud for a short-lived installation token for one repository and the permissions the job needs: `contents: read` to fetch code, `checks: write` to post a check, `contents: write` and `pull_requests: write` for a fix pull request. The token lives in memory until two minutes before it expires. It is never written to disk, never logged and cut out of every error text. Git gets it as an HTTP header scoped to github.com in its environment, never on a command line and never in `.git/config`.
 
-The link uses the webhook of the Cloud workspace: `MONITORBOT_CLOUD_WEBHOOK_URL` (for cState Cloud: `https://cloud.cstate.app/api/hooks/monitorbot/{id}`) and `MONITORBOT_CLOUD_WEBHOOK_SECRET`. The same secret signs every call in both directions.
+The link uses the webhook of the Cloud workspace: `MONITORBOT_CLOUD_WEBHOOK_URL` (for cState Cloud: `https://cloud.cstate.app/api/v1/hooks/monitorbot/{id}`) and `MONITORBOT_CLOUD_WEBHOOK_SECRET`. The same secret signs every call in both directions.
 
 ### Events from Cloud
 
@@ -307,7 +307,7 @@ The link uses the webhook of the Cloud workspace: `MONITORBOT_CLOUD_WEBHOOK_URL`
 | `POST {workspace api}/github/token` body `{"installation_id", "repository": "owner/name", "permissions": {…}}` | `X-CState-Signature` over the raw body | `{"token": "ghs_…", "expires_at": "…"}`; `403` not linked, `404` unknown |
 | `GET {workspace api}/github/repositories` | over the empty string | `{"installations": [{"id", "account", "repositories": [{"full_name", "default_branch", "private"}]}]}` |
 
-`{workspace api}` is `https://cloud.cstate.app/api/workspaces/{id}`, built from the webhook URL: `/api/hooks/monitorbot/{id}` becomes `/api/workspaces/{id}`, and a URL that ends in `/webhook` loses that ending.
+`{workspace api}` is `https://cloud.cstate.app/api/workspaces/{id}`, built from the webhook URL: `/api/v1/hooks/monitorbot/{id}` becomes `/api/workspaces/{id}`, and a URL that ends in `/webhook` loses that ending.
 
 ### Pull request checks
 

@@ -33,9 +33,9 @@ export class GitHubError extends Error {
 
 export class GitHub {
   constructor({ cloudUrl = '', secret = '', apiUrl = 'https://api.github.com', fetchImpl = fetch, now = Date.now, timeout = 20000 } = {}) {
-    // The Cloud workspace API sits next to the webhook: `.../api/hooks/monitorbot/{id}` maps to `.../api/workspaces/{id}`.
+    // The Cloud workspace API sits next to the webhook: `.../api/v1/hooks/monitorbot/{id}` maps to `.../api/workspaces/{id}`.
     // A URL that ends in `/webhook` loses that ending. Any other address is used as given.
-    this.base = cleanUrl(cloudUrl).replace(/\/api\/hooks\/monitorbot\/([^/]+)$/, '/api/workspaces/$1').replace(/\/webhook$/, '');
+    this.base = cleanUrl(cloudUrl).replace(/\/api(?:\/v1)?\/hooks\/monitorbot\/([^/]+)$/, '/api/workspaces/$1').replace(/\/webhook$/, '');
     this.secret = typeof secret === 'string' && secret.length >= 32 ? secret : '';
     this.apiUrl = cleanUrl(apiUrl) || 'https://api.github.com';
     Object.assign(this, { fetchImpl, now, timeout });
