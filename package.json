@@ -25,7 +25,7 @@
     "chalk": "^5.4.1",
     "cron": "^3.3.1",
     "dotenv": "^16.4.7",
-    "fast-xml-parser": "5.11.2",
+    "fast-xml-parser": "5.12.1",
     "ftp": "^0.3.10",
     "luxon": "3.7.2",
     "mailparser": "3.14.1",
