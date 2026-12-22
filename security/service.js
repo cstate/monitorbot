@@ -524,7 +524,7 @@ export class SecurityService {
     const needle = (q || '').toLowerCase();
     let rows = this.allFindings(asset || repo);
     const matches = row => (!state || row.state === state) && (!severity || row.severity === severity) && (!kind || row.kind === kind) && (!verdict || row.verdict === verdict) && (!reachability || row.reachability?.state === reachability)
-      && (!needle || [row.title, row.file, row.cwe, row.component?.name, row.advisory_id].filter(Boolean).join(' ').toLowerCase().includes(needle));
+      && (!needle || [row.title, row.file, row.cwe, row.component?.name, row.package?.name, row.asset?.name, row.advisory_id].filter(Boolean).join(' ').toLowerCase().includes(needle));
     rows = rows.filter(matches);
     const counts = this.openCounts(rows.map(row => ({ ...row, state: row.state })));
     rows.sort((a, b) => severityRank[a.severity] - severityRank[b.severity] || Number(this.isKev(b)) - Number(this.isKev(a)) || b.first_seen.localeCompare(a.first_seen));

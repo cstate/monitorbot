@@ -439,7 +439,9 @@ export function Sheet({onClose,className=''}={}){
    if(closing)return closing;
    delete dialog.dataset.open;
    closing=new Promise(resolve=>setTimeout(()=>{
-    dialog.close();document.documentElement.classList.remove('ui-locked');closing=null;onClose?.();resolve();
+    // Opened again while it was closing: it stays open. Another open sheet keeps the page locked.
+    if(dialog.dataset.open==='true'){resolve();return;}
+    dialog.close();if(!document.querySelector('dialog.ui-sheet[open]'))document.documentElement.classList.remove('ui-locked');closing=null;onClose?.();resolve();
    },dialog.classList.contains('is-instant')?1:dur(160)+30));
    return closing;
   },

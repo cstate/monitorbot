@@ -63,7 +63,7 @@ export class Responses {
     const out = { asking: 0, running: 0, watching: 0, blocked: 0, failed: 0, done_30d: 0, median_reaction_ms: null }, reactions = [], since = this.s.now() - 30 * DAY;
     for (const entry of this.all.all()) {
       const recent = Date.parse(entry.created_at) > since;
-      if (entry.state === 'done') { if (recent) out.done_30d++; } else if (entry.state === 'failed') { if (!entry.seen) out.failed++; } else if (entry.state in out) out[entry.state]++;
+      if (entry.state === 'done') { if (recent) out.done_30d++; } else if (['failed', 'blocked'].includes(entry.state)) { if (!entry.seen) out[entry.state]++; } else if (entry.state in out) out[entry.state]++;
       if (recent && entry.reaction_ms !== null) reactions.push(entry.reaction_ms);
     }
     reactions.sort((a, b) => a - b); if (reactions.length) out.median_reaction_ms = reactions[Math.floor(reactions.length / 2)];

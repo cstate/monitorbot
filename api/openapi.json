@@ -4398,6 +4398,1827 @@
         },
         "x-required-scope": "any signed-in principal"
       }
+    },
+    "/v1/security/responses": {
+      "get": {
+        "summary": "List responses, newest first",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "security",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "state",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "needs_you",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "repo",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ]
+      },
+      "post": {
+        "summary": "Start a response by hand",
+        "responses": {
+          "201": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "400": {
+            "description": "Invalid input."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "title, detail, repo_id, server_id, host, finding_ids, steps: [{action, phase, approval, agent, deliver, command, params, connection, shield, minutes, path}]"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/security/responses/{id}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Read one response with its steps and events",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "security"
+      }
+    },
+    "/v1/security/responses/{id}/approve": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Let the waiting steps run",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "400": {
+            "description": "Invalid input."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "note"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/security/responses/{id}/deny": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Do not run the waiting steps",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "400": {
+            "description": "Invalid input."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "note"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/security/responses/{id}/stop": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Stop the work",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security"
+      }
+    },
+    "/v1/security/responses/{id}/retry": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Start the failed steps again",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security"
+      }
+    },
+    "/v1/security/responses/{id}/undo": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Take the change back: revert, undo command or lower the shield",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security"
+      }
+    },
+    "/v1/security/responses/{id}/seen": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Mark it as seen",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security"
+      }
+    },
+    "/v1/security/rules": {
+      "get": {
+        "summary": "List the rules in their order",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "security"
+      },
+      "post": {
+        "summary": "Add a rule",
+        "responses": {
+          "201": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "400": {
+            "description": "Invalid input."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "name, enabled, when {signal, exploited, min_severity, repo, server, supplier, topic}, steps: [{action, phase, approval, agent, deliver, command, params, connection, shield, minutes, path}]"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/security/rules/order": {
+      "post": {
+        "summary": "Set the order of the rules; the first one that fits is used",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "400": {
+            "description": "Invalid input."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "ids"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/security/rules/{id}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "patch": {
+        "summary": "Change a rule",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "400": {
+            "description": "Invalid input."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "name, enabled, when, steps"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Remove a rule",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security"
+      }
+    },
+    "/v1/security/runners": {
+      "get": {
+        "summary": "List runners with what their files allow",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "security"
+      },
+      "post": {
+        "summary": "Add a runner; the token shows once",
+        "responses": {
+          "201": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "400": {
+            "description": "Invalid input."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "name"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/security/runners/{id}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Read one runner",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "security"
+      },
+      "patch": {
+        "summary": "Rename or pause a runner",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "400": {
+            "description": "Invalid input."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "name, paused"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Remove a runner; its token stops at once",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security"
+      }
+    },
+    "/v1/security/connections": {
+      "get": {
+        "summary": "List connections and the kinds that exist; tokens never leave",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security"
+      },
+      "post": {
+        "summary": "Add a connection: cloudflare, copilot, cursor, github_workflow or webhook",
+        "responses": {
+          "201": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "400": {
+            "description": "Invalid input."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "kind, name, secret, and the fields of the kind"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/security/connections/{id}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "patch": {
+        "summary": "Change a connection",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "400": {
+            "description": "Invalid input."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "name, secret, and the fields of the kind"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Remove a connection; refused while one of its shields is up",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security"
+      }
+    },
+    "/v1/security/connections/{id}/test": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Test a connection",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security"
+      }
+    },
+    "/v1/security/updates": {
+      "get": {
+        "summary": "List package updates: ready, waiting and held, each with its reason",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "security",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "repo",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/security/servers": {
+      "get": {
+        "summary": "List servers",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "security"
+      },
+      "post": {
+        "summary": "Add a server that reports with its own token; the token shows once",
+        "responses": {
+          "201": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "400": {
+            "description": "Invalid input."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "name"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/security/servers/collector": {
+      "get": {
+        "summary": "Read the read-only script that looks at a server",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "security"
+      }
+    },
+    "/v1/security/servers/{id}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Read the software, the open ports and the changes of a server",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "security"
+      },
+      "patch": {
+        "summary": "Change a server",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "400": {
+            "description": "Invalid input."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "name"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Remove a server and its findings",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security"
+      }
+    },
+    "/v1/security/servers/{id}/packages": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "List the packages of a server",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "security"
+      }
+    },
+    "/v1/security/domains": {
+      "get": {
+        "summary": "List domains",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "security"
+      },
+      "post": {
+        "summary": "Add a domain; the caller confirms the right to check it",
+        "responses": {
+          "201": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "400": {
+            "description": "Invalid input."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "name, confirm_rights"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/security/domains/{id}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "patch": {
+        "summary": "Change a domain",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "400": {
+            "description": "Invalid input."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "the fields to change"
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Remove a domain and its hosts",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security"
+      }
+    },
+    "/v1/security/domains/{id}/scan": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Look at a domain now",
+        "responses": {
+          "202": {
+            "description": "Accepted"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security"
+      }
+    },
+    "/v1/security/domains/{id}/verify": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Check the TXT record of a domain",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security"
+      }
+    },
+    "/v1/security/hosts": {
+      "get": {
+        "summary": "List hosts",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "security",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "domain",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "state",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/security/hosts/{id}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Read one host",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "security"
+      },
+      "patch": {
+        "summary": "Change a host",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "400": {
+            "description": "Invalid input."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "the fields to change"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/security/hosts/{id}/monitor": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Make a monitor for a host",
+        "responses": {
+          "201": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security"
+      }
+    },
+    "/v1/security/suppliers": {
+      "get": {
+        "summary": "List suppliers",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "security"
+      },
+      "post": {
+        "summary": "Add a supplier",
+        "responses": {
+          "201": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "400": {
+            "description": "Invalid input."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "name, words"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/security/suppliers/{id}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "delete": {
+        "summary": "Remove a supplier",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security"
+      }
+    },
+    "/v1/security/news": {
+      "get": {
+        "summary": "List security news about the software and the suppliers in use",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "security",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/security/tests": {
+      "get": {
+        "summary": "List security tests",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "security"
+      },
+      "post": {
+        "summary": "Start a security test on a runner",
+        "responses": {
+          "201": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "400": {
+            "description": "Invalid input."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "level (code or live), repo_id or host, confirm_rights, agent, checks, minutes, budget_cents, notes"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/security/tests/{id}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Read one security test",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "security"
+      },
+      "delete": {
+        "summary": "Stop a security test",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security"
+      }
+    },
+    "/v1/security/checks": {
+      "get": {
+        "summary": "List the checks that a security test can do",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "security"
+      }
+    },
+    "/v1/security/log": {
+      "get": {
+        "summary": "List who changed what, and what cState did",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "admin and security",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/v1/security/runner/hello": {
+      "post": {
+        "summary": "A runner says what its file allows",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "400": {
+            "description": "Invalid input."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "runner token only",
+        "security": [
+          {
+            "runnerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "platform, agents, repos, commands, servers, live_tests"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/security/runner/jobs": {
+      "get": {
+        "summary": "Wait up to 55 seconds for work",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "runner token only",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "wait",
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "security": [
+          {
+            "runnerAuth": []
+          }
+        ]
+      }
+    },
+    "/v1/security/runner/jobs/{id}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Report progress or the result of a job; the answer says if the job must stop",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "400": {
+            "description": "Invalid input."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "runner token only",
+        "security": [
+          {
+            "runnerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "state, note, summary, result"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/security/runner/undone": {
+      "post": {
+        "summary": "A timed command ended by itself",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "400": {
+            "description": "Invalid input."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "runner token only",
+        "security": [
+          {
+            "runnerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "of, ok, note"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/security/runner/servers/{name}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "The report of a server that the runner looked at",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "runner token only",
+        "security": [
+          {
+            "runnerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "text/plain": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/security/servers/report": {
+      "post": {
+        "summary": "The report of a server that reports by itself",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "server token only",
+        "security": [
+          {
+            "serverAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "text/plain": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/security/runner/servers/{name}/error": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "The runner could not look at a server",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "400": {
+            "description": "Invalid input."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "runner token only",
+        "security": [
+          {
+            "runnerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "message"
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -4427,6 +6248,16 @@
         "in": "header",
         "name": "X-CState-Proxy-Key",
         "description": "Only explicit trusted network peers plus X-Auth-Request-User mapped identities. Never accept user-supplied forwarding headers."
+      },
+      "runnerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Token of one runner (csr_…). It reads its own jobs and sends their results; no operator routes."
+      },
+      "serverAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Token of one server (css_…). It sends its own report; no operator routes."
       }
     },
     "schemas": {

@@ -442,7 +442,7 @@ Host = {"name": "admin.example.com", "domain_id": "example-com", "state": "live|
 
 ### Tests (pentests)
 
-`GET /tests` → `{"tests": [Test]}`; `POST /tests` (admin) `{"level": "code", "repo_id": "api", "agent": "any", "runner": "any", "checks": ["idor", …], "minutes": 45, "budget_cents": 500}` or `{"level": "live", "host": "staging.example.com", …}`; `GET /tests/{id}`; `DELETE /tests/{id}` stops it. `GET /checks` → `{"checks": [{"id", "name", "asks"}]}`. `Test = {"id", "level", "repo_id", "host", "state": "queued|running|done|failed|stopped", "runner", "agent", "checks", "note", "summary", "findings": 3, "created_at", "ended_at", "cost_cents"}`. A live test needs a verified host, `confirm_rights: true` and a runner whose file has `"live_tests"` with that host. Results are findings of kind `pentest`. They start as `plausible` unless the runner reports evidence that it replayed.
+`GET /tests` → `{"tests": [Test]}`; `POST /tests` (admin) `{"level": "code", "repo_id": "api", "agent": "any", "runner": "any", "checks": ["idor", …], "minutes": 45, "budget_cents": 500}` or `{"level": "live", "host": "staging.example.com", …}`; `GET /tests/{id}`; `DELETE /tests/{id}` stops it. `GET /checks` → `{"checks": [{"id", "name", "asks"}]}`. `Test = {"id", "level", "repo_id", "host", "state": "queued|running|done|failed|stopped", "runner", "agent", "checks", "note", "summary", "findings": 3, "finding_ids": ["fnd-…"], "created_at", "ended_at", "cost_cents"}`. A live test needs a verified host, `confirm_rights: true` and a runner whose file has `"live_tests"` with that host. Results are findings of kind `pentest`. They start as `plausible` unless the runner reports evidence that it replayed.
 
 ### Audit log
 
@@ -534,6 +534,8 @@ Error bodies with a `code` look like `{"error": "…", "code": "limit_read_only"
 
 | Event | Inbox | Push | On-call page |
 | --- | --- | --- | --- |
+| Response that asks, is blocked or failed | yes | now | by rule |
+| Response that is done or undone | yes | now | no |
 | Advisory in KEV, or critical with a fix | yes | now | optional |
 | Confirmed critical or high finding | yes | now | optional |
 | Secret in the default branch | yes | now | no |
@@ -543,6 +545,7 @@ Error bodies with a `code` look like `{"error": "…", "code": "limit_read_only"
 The cState Cloud webhook gets `security.finding`, `security.scan` and `security.digest` events. Push text carries no detail: "1 critical finding in api". The signed body is `{"event", "id", "title", "detail", "hasDetail", "target": "all", "user_emails": […]}` and, for the security events, these optional fields:
 
 - `security.finding`: `severity` (`critical` or `high`), `repo` (the repository name) and `findingId` (only when one finding caused the alert).
+- `security.response`: `responseId`, `state`, `severity` and `repo` (when the response has one).
 - `security.scan` (a failed scan or one stopped at a budget): `repo`.
 - `security.digest`: no extra field.
 
@@ -556,7 +559,7 @@ Outbound event targets (`events` list of a target) can ask for `security.finding
 - Limits: repository size, file size (400 KB), file count and wall time. A scan over a limit ends as `partial` with the limit in `end_reason`.
 - Gitleaks and Opengrep are optional. A missing binary skips its step with a note.
 - Secrets are masked in every excerpt, prompt and answer.
-- AI never starts an action. Model output must pass the JSON schema. Refuted findings are counted, not shown.
+- Model output must pass the JSON schema. An AI finding starts work only through a rule, and only after the second check confirmed it. Refuted findings are counted, not shown.
 - "No AI" is valid. The fetch, inventory, dependency, secret and pattern steps and the text-search part of the reachability step run without a key.
 - The step order is `fetching`, `inventory`, `dependencies`, `secrets`, `patterns`, `reachability`, `mapping`, `hunting`, `verifying`. In a batch scan the reachability question is sent with the map.
 - A batch scan records the dependency, secret and pattern results as soon as the first job is sent. Only the AI findings wait. A batch scan keeps the code it started with until it ends.
@@ -566,15 +569,15 @@ Outbound event targets (`events` list of a target) can ask for `security.finding
 
 ## CLI
 
-`cstate security repos|scan|findings|upload <file.sarif>` calls these routes.
+`cstate security repos|scan|findings|upload|responses|updates|servers|surface|news|suppliers|tests` calls these routes. `cstate runner` is the runner.
 
 ## Security view
 
 The web console shows a Security item after On-call. It hides when `GET /v1/security` fails (403, 404 or no JSON). With `enabled:false` only admins see it, with the setup line.
 
 - Repository sheet: with cState Cloud linked, a new repository chooses "GitHub App" (a list of the repositories the App can see, none already added) or "Git address". A repository linked to GitHub shows its link, "Check pull requests" with the level that fails the check (high and critical, critical only, never) and an AI review switch, and "Open fix pull requests" (off, with one line that it writes to the repository). The repository row shows the GitHub link and these settings. Recent scans list pull request checks with the pull request number and the result. A finding that allows it shows "Open a fix pull request", then a link to the pull request.
-- Files: `dashboard/security-view.mjs` (view), `dashboard/ui.mjs` (components), styles at the end of `dashboard/style.css`.
-- Tabs: Findings, Dependencies, Repositories, Setup. The overview strip above them counts open findings by severity and acts as filters.
+- Files: `dashboard/security-view.mjs` (frame, Findings, Repositories), one file for each other tab (`security-responses`, `-updates`, `-servers`, `-surface`, `-tests`, `-setup`), `dashboard/ui.mjs` (components), styles at the end of `dashboard/style.css`.
+- Tabs: Findings, Responses, Updates, Servers, Surface, Tests, Repositories, Setup. Responses shows what needs you first. The overview strip above them counts open findings by severity and acts as filters.
 - Polling: `GET /security` every 5 seconds while `running` is not empty, every 30 seconds otherwise, and not while the tab is hidden.
 - Findings use `state`, `verdict`, `severity`, `kind`, `repo` and `q`. Open means `state=open&verdict=confirmed`. Unconfirmed means `verdict=plausible`.
 - Dismiss sends `reason` as `<chip>: <note>`. Snooze sends `snoozed_until` as `YYYY-MM-DD`. Both show an undo toast that sends `state:open`.

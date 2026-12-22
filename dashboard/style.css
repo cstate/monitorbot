@@ -290,7 +290,7 @@ button.sec-sev[data-zero=true] .sec-sev-num{color:var(--secondary)}
 .sec-list{list-style:none;margin:0;padding:0}.sec-list>.ui-row{margin-inline:-12px}
 .sec-mono{font:13px/1.5 ui-monospace,monospace;overflow-wrap:anywhere}
 .sec-finding{display:grid;grid-template-columns:104px minmax(0,1fr) auto;gap:4px 16px;align-items:start;width:100%;min-height:64px;border-bottom:1px solid var(--line);transition:background-color var(--t-hover) ease}
-button.sec-finding,.sec-finding.sec-update{padding:14px 12px;min-height:64px;border-bottom:1px solid var(--line)}
+button.sec-finding{padding:14px 12px;min-height:64px;border-bottom:1px solid var(--line)}
 button.sec-finding{cursor:pointer}
 @media(hover:hover) and (pointer:fine){button.sec-finding:hover{background:var(--hover)}}
 .sec-finding:focus-visible{outline-offset:-3px}
@@ -298,8 +298,6 @@ button.sec-finding{cursor:pointer}
 .sec-f-main{display:grid;gap:2px;min-width:0}.sec-f-title{font-size:15px;font-weight:600;overflow-wrap:anywhere;text-wrap:pretty}
 .sec-f-meta{font-size:13px;color:var(--secondary);overflow-wrap:anywhere}.sec-f-marks{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin-top:4px}.sec-f-marks:empty{display:none}.sec-f-until{font-size:12px;color:var(--secondary)}
 .sec-f-age{padding-top:2px;font-size:13px;color:var(--secondary);font-variant-numeric:tabular-nums;white-space:nowrap;text-align:right}
-.sec-nofix{font-weight:400;color:var(--secondary)}
-.sec-update{cursor:default;grid-template-columns:24px minmax(0,1fr)}.sec-update-icon{color:var(--secondary);padding-top:2px}
 .sec-aihint{display:flex;align-items:center;gap:12px;margin:0 -12px 16px;padding:6px 6px 6px 14px;background:var(--hover);border-radius:7px}.sec-aihint p{flex:1;margin:0;font-size:14px;font-weight:600}.sec-aihint-icon{color:var(--secondary);display:inline-flex}
 .sec-first{max-width:640px}
 .sec-subhead{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin:0 0 8px}.sec-sub{margin:0;font-size:14px;color:var(--secondary);max-width:60ch;text-wrap:pretty}
@@ -364,8 +362,7 @@ button.sec-finding{cursor:pointer}
  .sec-tabs-wrap{display:block}.sec-tabs-wrap .ui-tabs{display:flex;width:100%}button.ui-tab{padding:0 12px;flex:1 0 auto}
  .sec-toolbar{display:grid;grid-template-columns:1fr 1fr}.sec-search{grid-column:1/-1;max-width:none}.sec-toolbar select,.sec-toolbar input{min-height:44px}.sec-toolbar .ui-tabs,.sec-toolbar .ui-btn{grid-column:1/-1}.sec-toolbar .ui-tabs{display:flex}.sec-toolbar .ui-tabs .ui-tab{flex:1}
  .sec-finding{grid-template-columns:auto minmax(0,1fr);grid-template-areas:"badge age" "main main";gap:8px 12px}.sec-finding>.ui-badge{grid-area:badge}.sec-f-main{grid-area:main}.sec-f-age{grid-area:age}
- .sec-update{grid-template-areas:none;grid-template-columns:24px minmax(0,1fr)}.sec-update .sec-f-main{grid-area:auto}
- .sec-list>.ui-row{margin-inline:-8px}button.sec-finding,.sec-finding.sec-update{padding-inline:8px}
+ .sec-list>.ui-row{margin-inline:-8px}button.sec-finding{padding-inline:8px}
  .sec-repo,.sec-provider{padding-inline:8px}.sec-repo-main,.sec-provider-main{grid-template-columns:1fr}.sec-repo-actions{justify-content:flex-start}
  .ui-form-row{grid-template-columns:1fr}.sec-facts>div{grid-template-columns:108px minmax(0,1fr);gap:10px}.ui-skel-row{grid-template-columns:72px minmax(0,1fr)}.ui-skel-age{display:none}
  .ui-empty{padding:20px 0}.sec-grid{grid-template-columns:1fr}.sec-aihint{flex-wrap:wrap}
@@ -460,4 +457,117 @@ button.ui-menu-item:focus-visible{outline-offset:-3px;background:var(--hover)}
  .sec-history li{grid-template-columns:minmax(0,1fr) auto}.sec-history li>.sec-history-meta{grid-column:1/-1;grid-row:2}
  .ui-disclosure.sec-repo-history{margin-inline:-8px}.ui-disclosure.sec-repo-history>.ui-disc-body{padding-inline:8px}
  .sec-repo-actions{width:100%}.sec-repo-actions .ui-split{flex:1 1 auto}.sec-repo-actions .ui-split-main{flex:1}
+}
+
+/* ===== Security: responses, updates, servers, surface, tests and setup =====
+   The brand rules of cState apply here: ink buttons, flat fields without outlines, and one orange.
+   The orange fills one band with black text, underlines links and marks focus. It is never text. */
+:is([data-panel=security],.ui-sheet){--orange:#f36b32;--on-orange:#171918;--field:var(--hover);--field-hover:color-mix(in srgb,var(--ink) 11%,var(--paper));--accent:var(--ink);--action:var(--ink)}
+:is([data-panel=security],.ui-sheet,.ui-menu) :focus-visible{outline-color:#f36b32}
+:is([data-panel=security],.ui-sheet) .ui-btn:not(.secondary,.text-button,.ui-confirm-yes){background:var(--ink);color:var(--paper)}
+:is([data-panel=security],.ui-sheet) :is(.ui-btn,.button).secondary{background:var(--field);border-color:transparent}
+:is([data-panel=security],.ui-sheet) .ui-btn.text-button{color:var(--ink)}
+:is([data-panel=security],.ui-sheet) .ui-btn.ui-icon-btn{color:var(--secondary)}
+@media(hover:hover) and (pointer:fine){
+ :is([data-panel=security],.ui-sheet) .ui-btn:not(.secondary,.text-button,.ui-confirm-yes):hover{background:color-mix(in srgb,var(--ink) 82%,var(--paper))}
+ :is([data-panel=security],.ui-sheet) :is(.ui-btn,.button).secondary:hover{background:var(--field-hover)}
+}
+:is([data-panel=security],.ui-sheet) :is(input:not([type=checkbox],[type=radio]),select,textarea){background-color:var(--field);border-color:transparent}
+:is([data-panel=security],.ui-sheet) a:not(.button){color:var(--ink);text-decoration:underline;text-decoration-color:#f36b32;text-decoration-thickness:2px;text-underline-offset:4px;overflow-wrap:anywhere}
+:is([data-panel=security],.ui-sheet) :is(input[type=checkbox],input[type=radio]){flex:none;width:20px;height:20px;margin:0;accent-color:var(--ink)}
+:is([data-panel=security],.ui-sheet) .ui-tabs-indicator{border-color:transparent;background:var(--paper)}
+:is([data-panel=security],.ui-sheet) button.ui-chip:not([aria-checked=true],[aria-pressed=true]){background:var(--field);border-color:transparent}
+:is([data-panel=security],.ui-sheet) .ui-step-marker{border-color:transparent;background:var(--field)}
+.ui-sheet .ui-sheet-panel{border-color:transparent}
+.ui-menu{border-color:transparent;background:var(--hover)}
+@media(prefers-color-scheme:dark){:is([data-panel=security],.ui-sheet){--field:#2d332f}.ui-sheet .ui-sheet-panel{background:#1c1f1d}}
+
+:is([data-panel=security],.ui-sheet) button.ui-switch:not([aria-checked=true]),:is([data-panel=security],.ui-sheet) button.ui-switch:not([aria-checked=true]):hover{border-color:transparent;background:color-mix(in srgb,var(--ink) 52%,var(--paper))}
+:is([data-panel=security],.ui-sheet) .ui-switch:not([aria-checked=true]) .ui-switch-thumb{background:var(--paper)}
+:is([data-panel=security],.ui-sheet) .ui-disc-meta{margin-left:auto;margin-right:12px}
+:is([data-panel=security],.ui-sheet) .ui-disclosure>summary:has(>.ui-disc-meta)::after{margin-left:0}
+:is([data-panel=security],.ui-sheet) .ui-form-row>.ui-field{align-content:start}
+/* A part that loads or ends sooner must not move the page. */
+[data-panel=security] .sec-panel{min-height:calc(100svh - 96px)}
+[data-panel=security] .sec-toolbar:has(+.sec-list-host){margin-bottom:20px}
+[data-panel=security] .sec-f-marks{font-size:13px}.sec-sheet-section h3 .sec-group-count{margin-left:6px}.sec-sheet-section>.sec-none{margin-bottom:24px}
+.sec-setup .sec-list>:last-child .sec-item,.sec-setup .sec-rules>:last-child{border-bottom:0}
+
+/* The answer at the top: does anything need me? */
+.sec-answer:not([hidden]){display:grid}
+.sec-needs{display:flex;align-items:center;gap:12px;padding:12px 12px 12px 16px;border-radius:10px;background:#f36b32;color:#171918}.sec-needs[hidden]{display:none}
+.sec-needs p{flex:1;margin:0;font-size:15px;text-wrap:pretty}.sec-needs>.icon{width:22px;height:22px;flex:none}
+[data-panel=security] .sec-needs .ui-btn,[data-panel=security] .sec-needs .ui-btn:hover{background:#171918;color:#fffdf9}[data-panel=security] .sec-needs .ui-btn:focus-visible{outline-color:#171918}
+.sec-calm{display:flex;align-items:center;gap:8px;margin:0;font-size:15px;font-weight:600}.sec-calm[hidden]{display:none}.sec-calm .icon{color:var(--healthy)}
+
+/* Rows with text on the left and buttons on the right */
+.sec-item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 24px;align-items:start;padding:14px 12px;border-bottom:1px solid var(--line)}
+.sec-item-title{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}.sec-item-act{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;max-width:560px}.sec-item-act .ui-confirm{padding:0;max-width:340px}
+.sec-item-more{grid-column:1/-1}.sec-item-more .ui-disclosure{border-bottom:0}.sec-item-more h4{margin:12px 0 0;font-size:13px}
+.sec-now{color:var(--ink)}
+button.sec-response{grid-template-columns:158px minmax(0,1fr) auto}
+.sec-group-text{margin:10px 0 2px;font-size:13px;color:var(--secondary)}
+.sec-also{margin:24px 0 0}.sec-also p{margin:0 0 10px;font-size:14px;color:var(--secondary)}
+.sec-f-marks .ui-badge{height:auto;min-height:24px;max-width:100%;padding-block:4px;line-height:1.3;white-space:normal;overflow-wrap:anywhere}
+.sec-stack{display:grid;gap:4px}.sec-stack-lg{display:grid;gap:18px}.sec-stack-lg>*{min-width:0}
+.sec-lines{white-space:pre-line}.sec-none{margin:8px 0}
+
+/* One response */
+.sec-ask:not([hidden]){margin:0 0 24px;padding:16px;border-radius:10px;background:var(--field)}
+.sec-ask h3{margin:0 0 8px;font-size:15px}.sec-ask-list{list-style:none;margin:0;padding:0;display:grid;gap:12px}.sec-ask-list li{display:grid;gap:2px;font-size:14px;overflow-wrap:anywhere}.sec-ask .ui-field{margin-top:14px}
+.ui-sheet .sec-ask textarea{width:100%;background:var(--paper)}
+.sec-steps{list-style:none;margin:0;padding:0}
+.sec-step{position:relative;display:grid;grid-template-columns:28px minmax(0,1fr);gap:12px;padding-bottom:20px}.sec-step:last-child{padding-bottom:0}
+.sec-step[data-state=done]>.ui-step-marker{background:var(--healthy);color:var(--paper)}.sec-step[data-state=failed]>.ui-step-marker{background:var(--danger);color:var(--paper)}.sec-step:is([data-state=asking],[data-state=blocked])>.ui-step-marker{background:var(--warning);color:var(--paper)}.sec-step:is([data-state=running],[data-state=queued])>.ui-step-marker{background:var(--ink);color:var(--paper)}
+.sec-step-top{display:flex;flex-wrap:wrap;align-items:flex-start;justify-content:space-between;gap:4px 12px}.sec-step-top .ui-step-title{flex:1 1 220px}
+.sec-step .ui-step-body{display:grid;gap:6px;min-width:0}.sec-step .ui-step-body>*{margin-block:0}.sec-step .ui-disclosure{border-bottom:0}
+.sec-log{max-height:360px;margin:0;overflow:auto;font-size:12px}
+.sec-checks{list-style:none;margin:0;padding:0;display:grid;gap:2px}.sec-check-line{display:flex;align-items:center;gap:8px;min-height:28px;font-size:14px}.sec-checks li[data-ok=true] .sec-check-line .icon{color:var(--healthy)}.sec-checks li[data-ok=false] .sec-check-line .icon{color:var(--danger)}
+.sec-timeline{list-style:none;margin:0;padding:0;font-size:14px}.sec-timeline li{display:grid;grid-template-columns:130px minmax(0,1fr);gap:12px;padding:6px 0;overflow-wrap:anywhere}.sec-timeline time{color:var(--secondary);font-size:13px;line-height:21px}
+.sec-response-sheet .ui-sheet-foot .ui-status:empty,.sec-server-sheet .ui-sheet-foot .ui-status:empty,.sec-host-sheet .ui-sheet-foot .ui-status:empty,.sec-test-sheet .ui-sheet-foot .ui-status:empty{display:none}
+.ui-sheet-actions .ui-confirm{padding:4px 0}.ui-sheet-actions>.ui-confirm-host:has(.ui-confirm){flex:1 1 100%}
+
+/* Small lists of facts, and software */
+.sec-lines-list,.sec-soft{list-style:none;margin:0;padding:0}
+.sec-lines-list li{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:2px 16px;padding:8px 0;border-bottom:1px solid var(--line);font-size:14px}.sec-lines-list li:last-child{border-bottom:0}
+.sec-line-main{min-width:0;overflow-wrap:anywhere}.sec-line-meta{color:var(--secondary);font-size:13px;overflow-wrap:anywhere}
+.sec-line-check{min-height:28px;font-weight:400}
+.sec-soft li{display:grid;gap:2px;padding:10px 0;border-bottom:1px solid var(--line);font-size:14px}.sec-soft .sec-f-marks{gap:6px 14px}
+
+/* Text to copy, and the token that shows once */
+.sec-copy{display:grid;gap:6px;min-width:0}.sec-copy-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:start}.sec-copy-row :is(input,textarea){width:100%;min-height:44px}.sec-copy-row .ui-btn{min-height:44px}
+.sec-once{display:grid;gap:12px;padding:16px;border-radius:10px;background:#f36b32;color:#171918}.sec-once p{margin:0;font-size:14px}
+.ui-sheet .sec-once input{background:#fffdf9;color:#171918}.ui-sheet .sec-once .ui-btn.secondary,.ui-sheet .sec-once .ui-btn.secondary:hover{background:#171918;color:#fffdf9}.ui-sheet .sec-once :focus-visible{outline-color:#171918}
+.sec-guide{margin:0;padding:0 0 0 20px;display:grid;gap:18px}.sec-guide>li{padding-left:4px}.sec-guide>li::marker{font-weight:600}.sec-guide p{margin:0 0 8px;font-size:14px}
+
+/* Setup: who decides, and rules in their order */
+.sec-choices,.sec-checks-set{margin:0;padding:0;border:0;min-width:0}.sec-choices{display:grid;gap:4px;max-width:640px;margin-inline:-12px}
+.sec-choice{display:grid;grid-template-columns:20px minmax(0,1fr);gap:12px;padding:12px;border-radius:10px;font-weight:400;cursor:pointer}.sec-choice>span{display:grid;gap:2px;font-size:14px}.sec-choice:has(input:checked){background:var(--field)}.sec-choice-when{margin-top:4px}
+.sec-rule{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:4px 16px;padding:16px 0;border-bottom:1px solid var(--line)}.sec-rule[data-off=true] .sec-f-main{opacity:.62}
+.sec-rule-n{display:grid;place-items:center;width:28px;height:28px;border-radius:50%;background:var(--field);font-size:13px;font-weight:600}
+.sec-rule-steps{margin:4px 0;padding-left:20px;font-size:14px}.sec-rule-act{display:grid;justify-items:end;align-content:start}.sec-rule-act .ui-switch-row{min-height:44px}.sec-order{display:flex}
+
+/* Step editor */
+.sec-steps-edit{display:grid;gap:12px}.sec-step-cards{list-style:none;margin:0;padding:0;display:grid;gap:12px}
+.sec-step-card{display:grid;gap:14px;padding:12px 16px 16px;border-radius:10px;background:var(--field)}.sec-step-card-head{display:flex;align-items:center;gap:10px;min-height:44px;font-size:14px}.sec-step-card-head .sec-order{margin:0 -10px 0 auto}
+.sec-step-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px}.sec-step-fields>.ui-field{align-content:start}
+.ui-sheet .sec-step-card :is(input:not([type=checkbox]),select,textarea){background-color:var(--paper)}.sec-step-card .ui-btn.secondary{background:var(--paper)}
+
+/* Check lists */
+.sec-checks-set>legend{padding:0;font-size:13px;font-weight:600}.sec-checks-head{display:flex;align-items:center;gap:4px 12px}.sec-checks-head>:first-child{margin-right:auto}
+.sec-check-list{display:grid;gap:2px}.sec-check-list .check{align-items:flex-start;padding:8px 0;gap:12px;font-weight:400}.sec-check-list .check>span{display:grid;gap:2px}.sec-check-name{font-size:14px;font-weight:600}
+.sec-check-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:0 16px;margin-top:4px}
+.sec-rights{display:grid;gap:0}.sec-rights .ui-hint{padding-left:32px}.sec-warn>span .ui-btn{min-height:0;padding:0;text-decoration:underline;text-decoration-color:#f36b32;text-decoration-thickness:2px;text-underline-offset:4px}
+.sec-auto .sec-sub{margin:12px 0 4px}
+
+@media(max-width:700px){
+ .sec-needs{flex-wrap:wrap;padding:14px}.sec-needs .ui-btn{flex:1 1 100%;min-height:44px}
+ :is(.sec-item,.sec-rule) :is(.sec-f-main,.sec-f-age){grid-area:auto}
+ .sec-item{grid-template-columns:minmax(0,1fr);padding-inline:8px}.sec-item-act{justify-content:flex-start;max-width:none}.sec-item-act .ui-btn{min-height:44px}.sec-news .sec-f-age{text-align:left}
+ button.sec-response{grid-template-columns:auto minmax(0,1fr)}
+ .ui-sheet-actions>*{flex:1 1 calc(50% - 4px)}.ui-sheet-actions>.ui-confirm-host>.ui-btn{width:100%}
+ .sec-timeline li{grid-template-columns:minmax(0,1fr);gap:0}.sec-copy-row{grid-template-columns:minmax(0,1fr)}.sec-copy-row .ui-btn{justify-self:start}
+ .sec-rule{grid-template-columns:28px minmax(0,1fr)}.sec-rule-act{grid-column:2;display:flex;align-items:center;justify-content:space-between}
+ .sec-choices{margin-inline:-8px}.sec-choice{padding-inline:8px}.sec-toolbar .ui-tabs[data-mode=radio]{overflow-x:auto}.sec-toolbar .ui-tabs[data-mode=radio] .ui-tab{flex:1 0 auto}
+ :is([data-panel=security],.ui-sheet) :is(input:not([type=checkbox],[type=radio]),select,textarea){font-size:16px}
 }

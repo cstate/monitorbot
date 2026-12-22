@@ -26,7 +26,7 @@ export class Assets {
     }
     for (const finding of this.all(ref)) if (!seen.has(finding.fingerprint) && rules.includes(finding.rule) && ['open', 'snoozed'].includes(finding.state)) { finding.state = 'fixed'; finding.events.push({ at, kind: 'fixed', by: 'scan', note: null }); fixed.push(finding); }
     this.prune();
-    return { opened, fixed };
+    return { opened, fixed, now: [...seen].map(fingerprint => this.data[fingerprint]).filter(Boolean) };
   }
   find(id) { return Object.values(this.data).find(finding => finding.id === id) || null; }
   counts(ref) { return this.s.openCounts(this.all(ref)).open; }
