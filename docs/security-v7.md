@@ -271,6 +271,183 @@ Provider = {"id": "prov-…", "kind": "anthropic", "name": "Claude", "base_url":
 
 `GET /usage?month=2026-12` (admin) → `{"month": "2026-12", "total_cents": 143, "cap_cents": 10000, "by_repo": [{id, name, cents}], "by_step": [{step, cents, tokens_in, tokens_out}], "by_model": [{model, cents, tokens_in, tokens_out}], "estimate_note": "Estimates from token counts. The provider invoice is the truth."}`.
 
+## Responses: agents and actions that do the work
+
+Plan: `cstate-pages/plans/028-security-autopilot.md`. MonitorBot turns a **signal** (something happened) into a **response** (steps that deal with it). A **rule** links the two. A **runner** or a **connection** does the steps. The order is contain, fix, prove, ship, watch, undo.
+
+MonitorBot never runs a command, a build or an agent itself. A runner does, on a Mac or a server that the owner controls, and only what the runner's own file allows.
+
+| Word | Meaning |
+| --- | --- |
+| signal | `package`, `server`, `surface`, `finding`, `secret`, `supplier`, `update` |
+| phase | `contain`, `fix`, `ship`, `tell`, `undo` |
+| action | `agent`, `update`, `command`, `open`, `cloud_agent`, `shield`, `webhook`, `page` |
+| approval | `auto`, `ask` |
+| response.state | `asking`, `running`, `watching`, `done`, `blocked`, `failed`, `stopped`, `undoing`, `undone` |
+| step.state | `waiting`, `asking`, `queued`, `running`, `done`, `blocked`, `failed`, `skipped`, `undone` |
+| deliver | `patch` (show the diff), `pr` (open a pull request), `push` (commit to the tracked branch) |
+| autonomy.mode | `learning`, `auto`, `ask`, `off` |
+
+**Autonomy.** `settings.autonomy = {"mode": "learning", "acts_from": "2026-12-29T…"}`. In `learning` every step asks first and the answer is recorded. Seven days after the first runner or connection is added, MonitorBot changes to `auto` and says so in a push. In `auto`, steps with approval `auto` run at once and steps with `ask` still ask. In `ask` every step asks. In `off` MonitorBot makes no responses. `PATCH /settings {"autonomy": {"mode": "auto"}}` changes it at any time.
+
+**Approval.** A step that asks makes a normal ask (`/v1/asks`, `agent: "cState Security"`), so a phone, a watch, the Mac app, Slack and the CLI can answer it. `POST /responses/{id}/approve` and `/deny` do the same. An ask waits 24 hours, then the step is `skipped`.
+
+### Overview additions
+
+`GET /v1/security` also has:
+
+```json
+{
+  "needs_you": 2,
+  "autonomy": {"mode": "learning", "acts_from": "…"},
+  "responses": {"asking": 1, "running": 1, "watching": 0, "blocked": 1, "failed": 0, "done_30d": 14, "median_reaction_ms": 48000},
+  "runners": {"total": 2, "online": 1}, "connections": 1,
+  "servers": {"total": 2, "silent": 0, "open": 3},
+  "surface": {"domains": 1, "hosts": 14, "open": 2},
+  "suppliers": {"total": 9, "news": 1},
+  "updates": {"ready": 3, "waiting": 11, "held": 1}
+}
+```
+
+`needs_you` counts responses in `asking`, `blocked` or `failed` that nobody has marked as seen. The advisory watch runs every `settings.watch_minutes` (default 5).
+
+### Findings on servers, hosts and tests
+
+`kind` gains `server`, `surface`, `supplier` and `pentest`. A finding that is not in a repository has `"asset": {"type": "server|host|supplier", "id": "web-1", "name": "web-1"}`, `repo_id` equal to `"server:web-1"` (or `host:…`, `supplier:…`) and `repo_name` equal to the asset name. `asset` is `null` for a repository finding. Every `/findings` route works on them. `GET /findings?asset=server:web-1` filters by asset. They have `detail` (plain text, what was seen) in FindingDetail, and `fix` says what to do. Every finding has `exploited` (true when attackers use the bug now, or the package is malicious). `PATCH /findings/{id}` dismisses an asset finding, for example an SSH key that you added. A server finding also has `"package": {"name", "version", "fixed_version", "source"}` and `"advisories": [{"id", "kev"}]`: one finding covers one package, not one advisory.
+
+### Responses
+
+`GET /responses?state=&needs_you=true&limit=50` → `{"responses": [Response]}`, newest first. `state` takes a comma list. `GET /responses/{id}` → `{"response": Response}` with `log` and `result.diff` on each step.
+
+```json
+Response = {
+  "id": "rsp-…", "title": "Update lodash to 4.17.21 in api", "state": "running", "needs_you": false,
+  "signal": {"kind": "package", "severity": "critical", "exploited": true, "title": "…", "detail": "…",
+             "repo_id": "api" | null, "server_id": null, "host": null, "supplier": null, "finding_ids": ["fnd-…"]},
+  "rule": {"id": "rule-…", "name": "Exploited package"} | null, "by": "rule" | "<principal>",
+  "steps": [Step], "created_at": "…", "started_at": "…" | null, "ended_at": null,
+  "reaction_ms": 48000 | null,
+  "watch": {"until": "…", "for": "proof" | "merge", "note": "Waiting for the next scan"} | null,
+  "can_undo": true,
+  "events": [{"at": "…", "by": "…", "text": "Approved"}]
+}
+Step = {
+  "id": "s1", "phase": "fix", "action": "update", "title": "Update 1 package and run the checks", "approval": "auto",
+  "state": "running", "note": "Running npm test", "runner": {"id": "run-…", "name": "Studio Mac"} | null,
+  "connection": {"id": "con-…", "name": "Cloudflare"} | null, "ask_id": null, "started_at": "…", "ended_at": null, "undo_at": "…" | null,
+  "result": {"agent": "opencode", "model": "…", "summary": "…", "commit": "…", "branch": "…", "pr_url": null, "files": ["package-lock.json"],
+             "checks": [{"name": "test", "ok": true, "ms": 8100, "tail": "…"}], "cost_cents": 4} | null
+}
+```
+
+`POST /responses` (admin) starts one by hand: `{"finding_id": "fnd-…", "steps": [StepInput]}`, or `{"repo_id"|"server_id"|"host": "…", "title": "…", "steps": […]}`. Starting by hand is the approval: the steps do not ask. `POST /responses/{id}/approve|deny|stop|retry|undo|seen` (admin; `approve` and `deny` take `{"note"}`; `seen` takes a failed or blocked one off the "needs you" list) → `{"response"}`.
+
+```json
+StepInput = {"phase": "fix", "action": "agent", "approval": "auto",
+  "agent": "any" | "opencode" | "claude" | "codex" | "codex-cloud" | "<name in the runner file>",   // agent, update, open
+  "runner": "any" | "run-…", "deliver": "patch" | "pr" | "push",                                   // agent, update
+  "command": "restart-php", "params": {"site": "shop"}, "minutes": 60,                             // command: undo after that many minutes, when the command has an undo
+  "connection": "con-…", "shield": "under_attack" | "ip_gate" | "block_path", "path": "/admin",    // shield, cloud_agent, webhook
+  "instructions": "extra words for the agent (up to 2000 characters)"}
+```
+
+A step that no runner can do is `blocked` and says why ("No runner has this repository. Add it to the runner file on your Mac."). It starts by itself when a fitting runner connects.
+
+**Proof.** The runner runs the checks named in its file and reports each result. An agent's own claim is never proof. After `push`, MonitorBot scans the new commit. The response stays `watching` until the finding is fixed and no watched monitor went down, at most 60 minutes. After `pr` it watches for 7 days and ends when the finding is fixed. If a monitor that the repository names in `autopilot.monitors` goes down in that time, the undo runs. Without named monitors MonitorBot asks first.
+
+### Rules
+
+`GET /rules` → `{"rules": [Rule], "templates": [Rule]}`. `POST /rules`, `PATCH /rules/{id}`, `DELETE /rules/{id}` (admin).
+
+```json
+Rule = {"id": "rule-…", "name": "Exploited package", "enabled": true, "builtin": "exploited-package" | null,
+  "when": {"signal": "package", "exploited": true | null, "min_severity": "high" | null, "repo": null, "server": null, "supplier": null, "topic": "software" | "intrusion" | "exposure"},
+  "steps": [StepInput], "fired": 3, "last_fired_at": "…" | null}
+```
+
+MonitorBot starts with these rules: exploited package (update, push), critical package (update, push), exploited server software (named command `update-packages`), web shell or new SSH key on a server (page, then open an agent on your Mac), exposed host (open an agent), supplier breach (page), confirmed finding (agent, pull request), leaked secret (page). `topic` is optional and only for `server` signals. The first rule that fits a signal wins, from top to bottom; `POST /rules/order {"ids": […]}` sets the order.
+
+### Runners
+
+`GET /runners` → `{"runners": [Runner]}`. `POST /runners {"name": "Studio Mac"}` (admin) → `{"runner": Runner, "token": "csr_…"}`; the token shows once. `PATCH /runners/{id} {"name", "paused"}`. `DELETE /runners/{id}`.
+
+```json
+Runner = {"id": "run-…", "name": "Studio Mac", "online": true, "last_seen_at": "…" | null, "paused": false, "platform": "darwin", "host": "studio.local", "version": "2.1.0",
+  "agents": [{"id": "opencode", "name": "opencode", "version": "1.18.31", "model": "lmstudio/qwen3.5-27b" | null, "local": true}],
+  "repos": [{"name": "api", "address": "github.com/acme/api", "deliver": ["patch", "pr", "push"], "checks": ["test"]}],
+  "commands": [{"name": "update-packages", "title": "Install security updates", "phase": "fix", "params": ["server"], "undo": false, "server": "web-1" | null}],
+  "servers": ["web-1"], "sandbox": "sandbox-exec" | "bwrap" | null, "job": {"id": "job-…", "title": "…"} | null, "created_at": "…"}
+```
+
+The runner routes take the runner token only: `POST /runner/hello` (the lists above) → `{"runner": {"id", "name"}, "paused": false}`; `GET /runner/jobs?wait=25` → `{"job": Job | null}` (long poll, so a job starts in about a second); `POST /runner/jobs/{id}` `{"state": "running|done|failed", "note", "log", "summary", "result"}` → `{"cancel": false}`; `GET /runner/collector` → `{"script"}`; `POST /runner/servers/{name}` (text/plain collector report) and `/runner/servers/{name}/error` `{"message"}`. A runner that stays silent for 90 seconds loses its job. An agent job goes back to the queue once. A command never runs twice.
+
+```json
+Job = {"id": "job-…", "kind": "agent|update|command|open|pentest|undo", "title": "…", "minutes": 30,
+  "repo": {"id": "api", "name": "api", "address": "github.com/acme/api", "branch": "main"} | null,
+  "agent": "any", "deliver": "push", "task": "…", "message": "commit message",
+  "packages": [{"ecosystem": "npm", "name": "lodash", "from": "4.17.15", "to": "4.17.21", "file": "package-lock.json"}],
+  "command": "…", "params": {}, "undo_minutes": 60 | null, "revert": "<commit>" | null, "of": "job-…" | null,
+  "test": {"level": "code|live", "targets": ["https://…"], "budget_cents": 500} | null}
+```
+
+### Connections
+
+`GET /connections` (admin) → `{"connections": [Connection], "kinds": [{"kind", "name", "does", "fields": [{"name", "label", "secret", "required"}]}]}`. `POST /connections`, `PATCH`, `DELETE`, `POST /connections/{id}/test` → `{"ok", "note"}` (admin). `Connection = {"id", "kind", "name", "secret_hint", "config": {…}, "created_at", "last_used_at"}`.
+
+| kind | Does | Needs |
+| --- | --- | --- |
+| `cloudflare` | Shields: Under Attack mode, a gate that lets only your addresses in, a blocked path | API token with Zone WAF edit and Zone Settings edit, `zone_id`, `allow_ips` for the gate |
+| `copilot` | GitHub Copilot cloud agent, opens a pull request | Fine-grained token with Agent tasks write; Copilot Business or Enterprise |
+| `cursor` | Cursor cloud agent, opens a pull request | Cursor API key |
+| `github_workflow` | Starts a workflow you wrote, for example with Claude Code | Fine-grained token with Actions write, `workflow`, `ref` |
+| `webhook` | Signed POST to your own address | `url`, `secret` (32+ characters) |
+
+A shield always ends: `minutes` is 5 to 1440 (default 60). MonitorBot restores the earlier setting then, or when a person presses Undo.
+
+### Updates
+
+`GET /updates?repo=` → `{"updates": [Update]}`. `Update = {"repo_id", "repo_name", "package", "ecosystem", "file", "direct", "from", "to", "kind": "patch|minor|major", "reason": "exploited|malicious|advisory|normal", "removes": ["GHSA-…"], "state": "ready|waiting|held|running", "ready_at": "…" | null, "note": "Waits 7 days: released 2 days ago", "signs": ["New install script"]}`. `POST /repos/{id}/updates {"packages": ["lodash"]}` (admin; without `packages`, everything that is `ready`) → `{"response"}`.
+
+`repo.autopilot = {"enabled": false, "level": "patch|minor|major", "wait_days": 7, "deliver": "push|pr|patch", "monitors": []}` in `RepoSummary` and `PATCH /repos/{id}`. An exploited or malicious package does not wait. A release with a new install script, a new publisher or a lost provenance record is `held` until a person looks, whatever the reason. `POST /repos/{id}/updates` with its name clears it. `to`, `kind` and `ready_at` can be `null`: a known bug without a fixed version is `held`.
+
+### Servers
+
+`GET /servers` → `{"servers": [Server]}`. `POST /servers {"name": "web-1"}` (admin) → `{"server", "token": "css_…"}`; the token shows once. A runner can also read servers over SSH and report them; these appear by themselves. `GET /servers/{id}` adds `listeners` (`{proto, address, port, process, public}`), `ssh`, `users`, `keys` (fingerprints), `containers`, `login`, `allow` (firewall), `expected` and `events` (`{at, text}`). `GET /servers/{id}/packages` lists every package with its source. `PATCH /servers/{id} {"name", "paused", "expected": {"listeners": ["0.0.0.0:5432"]}}`. `DELETE /servers/{id}`. `GET /servers/collector` → `{"script"}`. `POST /servers/report` takes the server token and the text report.
+
+```json
+Server = {"id": "web-1", "name": "web-1", "source": "ssh" | "push", "paused": false, "checking": false, "state": "ok" | "silent" | "new", "last_report_at": "…",
+  "os": "Ubuntu 26.04.1 LTS", "kernel": "…", "uptime_s": 48000, "reboot_required": false, "address": "203.0.113.4" | null,
+  "software": [{"name": "nginx", "version": "1.30.9", "source": "nginx.org", "where": "system" | "<container>", "auto_update": false, "exploited": false, "fixed_version": null, "latest": "1.30.9" | null, "ends_at": "2028-12-31" | null}],
+  "counts": {…open by severity}, "packages": 812, "firewall": "ufw active" | null, "auto_updates": "system packages only" | "off" | "on" | null, "pending": 0 | null, "error": null}
+```
+
+The collector is a read-only shell script. It reads package versions, running services, listening ports, SSH settings, SSH key fingerprints, cron and timer names, new files under web roots with PHP in upload folders, and recent sign-in counts. MonitorBot counts only bugs that have a fix; a distribution lists many without one. It sends no file contents, no key material, no environment variables and no log lines.
+
+### Attack surface
+
+`GET /domains` → `{"domains": [{"id", "name", "verified": true, "verify": {"record": "_cstate.example.com", "value": "cstate-…"} | null, "active": true, "last_scan_at", "scanning": false, "hosts": 14, "open": 2}]}`. `POST /domains {"name", "confirm_rights": true}`, `PATCH /domains/{id} {"active"}`, `DELETE`, `POST /domains/{id}/scan`, `POST /domains/{id}/verify` (admin). A MonitorBot with a cState Cloud plan needs the TXT record before it sends a request to a host. A self-hosted one takes `confirm_rights`.
+
+`GET /hosts?domain=&state=&q=` → `{"hosts": [Host]}`. `GET /hosts/{name}`. `PATCH /hosts/{name} {"public": true, "ignored": false, "note": ""}`. `POST /hosts/{name}/monitor` makes a monitor for the host → `{"host", "monitor_id"}`. `scanning` is `false` or `{"step", "done", "total"}`. Every host gets a full check once a day. New names are looked for every hour and checked at once.
+
+```json
+Host = {"name": "admin.example.com", "domain_id": "example-com", "state": "live|quiet|dangling", "new": false, "addresses": ["…"], "cname": null, "behind": "Cloudflare" | null,
+  "ports": [443], "http": {"status": 200, "title": "Sign in", "server": "nginx"} | null, "tls": {"expires_at": "…", "issuer": "…", "ok": true} | null,
+  "product": "Grafana" | null, "sign_in": true, "public": null | true, "ignored": false, "found_by": ["certificates", "names", "monitor", "mail", "page"],
+  "server_id": "web-1" | null, "monitor_id": null, "counts": {…}, "first_seen": "…", "last_seen": "…"}
+```
+
+### Suppliers and news
+
+`GET /suppliers` → `{"suppliers": [{"id", "name", "why": "MX record of example.com" | "Added by you", "words": ["…"], "confirmed": true, "news": 1}]}`. `POST /suppliers {"name", "words"}`, `DELETE /suppliers/{id}` (admin). `GET /news?limit=50` → `{"news": [{"id", "title", "url", "source", "at", "matches": [{"type": "supplier|software|package", "name"}], "exploited": true, "breach": false}]}`. Feeds are read every 5 minutes. An item counts only when its headline names something you use. A supplier breach from one source is a `plausible` finding; two sources, or CISA, make it `confirmed` and start the rule.
+
+### Tests (pentests)
+
+`GET /tests` → `{"tests": [Test]}`; `POST /tests` (admin) `{"level": "code", "repo_id": "api", "agent": "any", "runner": "any", "checks": ["idor", …], "minutes": 45, "budget_cents": 500}` or `{"level": "live", "host": "staging.example.com", …}`; `GET /tests/{id}`; `DELETE /tests/{id}` stops it. `GET /checks` → `{"checks": [{"id", "name", "asks"}]}`. `Test = {"id", "level", "repo_id", "host", "state": "queued|running|done|failed|stopped", "runner", "agent", "checks", "note", "summary", "findings": 3, "created_at", "ended_at", "cost_cents"}`. A live test needs a verified host, `confirm_rights: true` and a runner whose file has `"live_tests"` with that host. Results are findings of kind `pentest`. They start as `plausible` unless the runner reports evidence that it replayed.
+
+### Audit log
+
+`GET /log?limit=100&cursor=` → `{"log": [{"at", "by", "action", "subject", "note"}], "next_cursor"}`. Every change to a repository, rule, runner, connection, server, domain or setting, every approval and every step is here. The log keeps the newest 5000 lines, and there is no route to clear it.
+
 ## GitHub App
 
 MonitorBot never holds the App key. cState Cloud holds it, receives the GitHub webhooks and relays them. MonitorBot asks Cloud for a short-lived installation token for one repository and the permissions the job needs: `contents: read` to fetch code, `checks: write` to post a check, `contents: write` and `pull_requests: write` for a fix pull request. The token lives in memory until two minutes before it expires. It is never written to disk, never logged and cut out of every error text. Git gets it as an HTTP header scoped to github.com in its environment, never on a command line and never in `.git/config`.

@@ -1,6 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Advisories } from './advisories.js';
+import { Assets } from './assets.js';
+import { Autopilot, autopilotDefaults } from './autopilot.js';
+import { Connections } from './connections.js';
+import { Tests } from './pentest.js';
+import { Responses } from './responses.js';
+import { Runners } from './runners.js';
+import { Servers } from './servers.js';
+import { Surface } from './surface.js';
+import { lookTask } from './tasks.js';
+import { News } from './threats.js';
 import { parseFix, fixSchema } from './ai.js';
 import { hint, loadKey, open, seal } from './crypto.js';
 import { Git, remoteUrl, validateRemote } from './git.js';
@@ -15,7 +25,7 @@ import { exportCycloneDx, exportSarif, importSarif } from './sarif.js';
 import { BudgetError, Scanner, stepLabels, stepOrder, StoppedError } from './scanner.js';
 import { Secrets } from './secrets.js';
 import { SecurityStore } from './store.js';
-import { age, cents, need, newId, nowISO, SecurityError, severities, severityRank, sha } from './util.js';
+import { age, cents, compareVersions, need, newId, nowISO, SecurityError, severities, severityRank, sha } from './util.js';
 import { Versions } from './versions.js';
 
 const terminal = new Set(['done', 'partial', 'failed']);
@@ -27,8 +37,8 @@ const prCheckDefaults = { enabled: false, fail_on: 'high', ai: false };
 
 export class SecurityService {
   // cloud: { url, secret } is the cState Cloud webhook address and secret. plan is the plan limits store (api/limits.js), or nothing.
-  constructor({ directory, env = process.env, events, oncall, notify, fetchImpl = fetch, now = Date.now, logger = console, git, secrets, patterns, limits = {}, concurrency = 2, cloud = {}, githubApi, plan = null }) {
-    Object.assign(this, { events, oncall, notify, fetchImpl, now, logger, limits: { ...defaultLimits, ...limits }, concurrency, plan, stopping: false });
+  constructor({ directory, env = process.env, events, oncall, notify, fetchImpl = fetch, now = Date.now, logger = console, git, secrets, patterns, limits = {}, concurrency = 2, cloud = {}, githubApi, plan = null, asks = null, runtime = null, surface }) {
+    Object.assign(this, { events, oncall, notify, fetchImpl, now, logger, limits: { ...defaultLimits, ...limits }, concurrency, plan, asks, runtime, stopping: false });
     this.store = new SecurityStore(directory);
     this.key = loadKey(this.store.directory, env);
     this.git = git || new Git();
@@ -45,6 +55,9 @@ export class SecurityService {
     this.index = new Map();
     for (const id of Object.keys(this.store.main.repos)) for (const finding of Object.values(this.store.repo(id).findings)) this.index.set(finding.id, id);
     this.lastTick = 0;
+    this.assets = new Assets(this); this.runners = new Runners(this); this.connections = new Connections(this); this.responses = new Responses(this);
+    this.servers = new Servers(this); this.surface = new Surface(this, surface); this.news = new News(this); this.autopilot = new Autopilot(this); this.tests = new Tests(this);
+    if (asks) asks.onChange = ask => { if (ask.createdBy === 'cstate-security') this.responses.answered(ask); };
     this.resume();
   }
 
@@ -95,7 +108,7 @@ export class SecurityService {
   }
   findingBase(finding, repo) {
     const advisory = finding.advisory_id ? this.store.main.advisories[finding.advisory_id] : null;
-    return { id: finding.id, repo_id: finding.repo_id, repo_name: repo?.name ?? finding.repo_id, kind: finding.kind, severity: finding.severity, title: finding.title, cwe: finding.cwe ?? null,
+    return { id: finding.id, repo_id: finding.repo_id, repo_name: repo?.name ?? finding.asset?.name ?? finding.repo_id, asset: finding.asset ?? null, package: finding.package ?? null, exploited: this.exploited(finding), kind: finding.kind, severity: finding.severity, title: finding.title, cwe: finding.cwe ?? null,
       file: finding.file ?? null, start_line: finding.start_line ?? null, end_line: finding.end_line ?? null, state: finding.state, verdict: finding.verdict, snoozed_until: finding.snoozed_until ?? null,
       component: finding.component ?? null, reachability: finding.reachability ?? null, fix_pr: finding.fix_pr ?? null,
       advisory: advisory ? { id: advisory.id, aliases: advisory.aliases, kev: !!advisory.kev, epss: advisory.epss ?? null, cvss: advisory.cvss ?? null } : null,
@@ -104,10 +117,10 @@ export class SecurityService {
   findingDetail(finding, repo) {
     const commit = repo?.last_commit;
     return { ...this.findingBase(finding, repo), excerpt: finding.excerpt || [], trace: finding.trace || [], source: finding.source ?? null, sink: finding.sink ?? null, exploit: finding.exploit ?? null,
-      fix: finding.fix ?? null, verifier_note: finding.verifier_note ?? null, state_reason: finding.state_reason ?? null, state_by: finding.state_by ?? null,
+      detail: finding.detail ?? null, advisories: finding.advisories || [], rule: finding.rule ?? null, fix: finding.fix ?? null, verifier_note: finding.verifier_note ?? null, state_reason: finding.state_reason ?? null, state_by: finding.state_by ?? null,
       events: finding.events.map(event => ({ ...event })), git_url: this.gitUrl(repo, commit, finding),
       // True when POST /findings/{id}/fix-pr can run: the repository has fix pull requests on and the finding is a code change.
-      fix_pr_available: repo?.fix_prs === true && repo.host === 'github' && !!finding.file && !['secret', 'advisory'].includes(finding.kind) && finding.state !== 'fixed' && !finding.fix_pr };
+      fix_pr_available: repo?.fix_prs === true && repo.host === 'github' && !!finding.file && !['secret', 'advisory'].includes(finding.kind) && !finding.asset && finding.state !== 'fixed' && !finding.fix_pr };
   }
   gitUrl(repo, commit, finding) {
     if (!repo || !finding.file || repo.auth_kind === 'local' || !commit) return null;
@@ -127,13 +140,14 @@ export class SecurityService {
     return { open, unconfirmed, dismissed, snoozed, fixed };
   }
   allFindings(repoId) {
+    if (repoId?.includes(':')) return this.assets.all(repoId);
     const ids = repoId ? [repoId] : Object.keys(this.store.main.repos);
-    return ids.flatMap(id => Object.values(this.store.repo(id).findings));
+    return [...ids.flatMap(id => Object.values(this.store.repo(id).findings)), ...(repoId ? [] : this.assets.all())];
   }
   repoSummary(repo) {
     const data = this.store.repo(repo.id), scans = data.scans, month = this.month();
     return { id: repo.id, name: repo.name, url: repo.url, auth_kind: repo.auth_kind, host: repo.host || 'git', github: repo.github ? { ...repo.github } : null, secret_hint: repo.secret_hint || null, default_branch: repo.default_branch, schedule: repo.schedule,
-      ai_enabled: repo.ai_enabled, pr_check: { ...prCheckDefaults, ...repo.pr_check }, fix_prs: repo.fix_prs === true, budget_month_cents: repo.budget_month_cents ?? null, notes: repo.notes || '', map: repo.map || null, last_commit: repo.last_commit || null,
+      ai_enabled: repo.ai_enabled, pr_check: { ...prCheckDefaults, ...repo.pr_check }, fix_prs: repo.fix_prs === true, autopilot: this.autopilot.settings(repo), budget_month_cents: repo.budget_month_cents ?? null, notes: repo.notes || '', map: repo.map || null, last_commit: repo.last_commit || null,
       last_scan_id: repo.last_scan_id || null, last_scan: this.scanSummary(scans.find(scan => scan.id === repo.last_scan_id) || scans.filter(scan => scan.kind !== 'pr').at(-1)),
       counts: this.openCounts(Object.values(data.findings)).open, components: data.components.length, spend_month_cents: this.spend(month, repo.id),
       checkout: { present: fs.existsSync(path.join(this.store.checkout(repo.id), '.git')), bytes: repo.checkout_bytes || 0 }, created_at: repo.created_at };
@@ -156,7 +170,15 @@ export class SecurityService {
       spend: { month: this.month(), cents: this.spend(this.month()), cap_cents: settings.budgets.workspace_month_cents },
       ai: { configured: !!this.provider(), providers: Object.keys(this.store.main.providers).length },
       tools: { git: await this.git.available(), gitleaks: this.secrets.installed, opengrep: this.patterns.installed }, last_watch_at: this.store.main.watch.last_at,
-      github: { configured: this.github.configured, installations: Object.keys(this.store.main.github.installations).length } };
+      github: { configured: this.github.configured, installations: Object.keys(this.store.main.github.installations).length }, ...this.watchOverview() };
+  }
+
+  watchOverview() {
+    const { settings, domains, suppliers } = this.store.main, responses = this.responses.counts(), servers = this.servers.list().servers, hosts = this.store.hosts.all().filter(host => !host.ignored), runners = this.runners.list().runners;
+    const open = type => this.assets.all().filter(finding => finding.asset.type === type && finding.state === 'open' && severityRank[finding.severity] <= 2).length;
+    return { needs_you: this.responses.all.all().filter(entry => ['asking', 'blocked', 'failed'].includes(entry.state) && !entry.seen).length, autonomy: { ...settings.autonomy }, responses,
+      runners: { total: runners.length, online: runners.filter(runner => runner.online).length }, connections: this.connections.count(), servers: { total: servers.length, silent: servers.filter(server => server.state === 'silent').length, open: open('server') },
+      surface: { domains: Object.keys(domains).length, hosts: hosts.length, open: open('host') }, suppliers: { total: Object.keys(suppliers).length, news: this.news.list().suppliers.filter(entry => entry.news).length }, updates: this.autopilot.counts() };
   }
 
   // ---------- repositories ----------
@@ -197,6 +219,7 @@ export class SecurityService {
     if (linked) Object.assign(repo, { host: 'github', github: { installation_id: input.github.installation_id, full_name: input.github.full_name } });
     repo.pr_check = this.parsePrCheck(input.pr_check, prCheckDefaults);
     repo.fix_prs = input.fix_prs === undefined ? false : input.fix_prs;
+    repo.autopilot = this.autopilot.parse(input.autopilot, autopilotDefaults);
     this.checkGithubOptions(repo);
     need(['token', 'ssh', 'local', 'app'].includes(repo.auth_kind) && (repo.auth_kind === 'app') === linked, 'auth_kind must be token, ssh or local.');
     need(['daily', 'weekly', 'manual'].includes(repo.schedule), 'schedule must be daily, weekly or manual.');
@@ -241,13 +264,16 @@ export class SecurityService {
     }
     if ('pr_check' in input) next.pr_check = this.parsePrCheck(input.pr_check, { ...prCheckDefaults, ...repo.pr_check });
     if ('fix_prs' in input) next.fix_prs = input.fix_prs;
+    if ('autopilot' in input) next.autopilot = this.autopilot.parse(input.autopilot, repo.autopilot);
     // Turning AI scanning off also turns the AI pull request review off.
     if (input.ai_enabled === false && next.pr_check?.ai && input.pr_check?.ai !== true) next.pr_check = { ...next.pr_check, ai: false };
     this.checkGithubOptions(next);
     if ('url' in input || 'auth_kind' in input) validateRemote(next);
     if (input.secret !== undefined) { need(typeof input.secret === 'string' && input.secret.length <= 8000, 'The secret is too long.'); next.secret = input.secret ? this.seal(input.secret) : undefined; next.secret_hint = input.secret ? hint(input.secret.trim().split('\n').filter(line => !line.startsWith('-----')).join('')) : null; }
     Object.assign(repo, next);
+    this.log('repository changed', repo.name, principal, Object.keys(input).filter(key => key !== 'secret').join(', '));
     this.persist(id);
+    if ('autopilot' in input) this.autopilot.refresh(id).catch(error => this.logger.error('Update check failed: ' + error.message));
     return this.repoSummary(repo);
   }
 
@@ -275,10 +301,79 @@ export class SecurityService {
     if (checkoutOnly) { for (const folder of [this.store.checkout(id), this.store.prObjects(id), this.store.prFiles(id, 'head'), this.store.prFiles(id, 'base')]) fs.rmSync(folder, { recursive: true, force: true }); repo.checkout_bytes = 0; this.persist(id); return this.repoSummary(repo); }
     await run?.promise?.catch(() => {});
     for (const finding of Object.values(this.store.repo(id).findings)) this.index.delete(finding.id);
-    delete this.store.main.repos[id]; this.store.dropRepo(id); this.store.save();
+    delete this.store.main.repos[id]; this.store.dropRepo(id); this.log('repository removed', repo.name, principal); this.store.save();
     return { deleted: true };
   }
-  logEvent() { /* repository-level audit lines are reserved; finding events carry the history */ }
+  logEvent(repo, text, principal) { this.log(text, repo.name, principal); }
+
+  // ---------- audit log ----------
+  // Who did what, and what cState did itself. The newest 5000 lines stay, and there is no way to clear it.
+  log(action, subject, principal, note) {
+    const log = this.store.main.log; log.push({ at: nowISO(this.now), by: this.who(principal), action, subject: String(subject ?? '').slice(0, 200), note: note ? String(note).slice(0, 300) : null });
+    if (log.length > 5000) log.splice(0, log.length - 5000);
+  }
+  listLog({ limit = 100, cursor = 0 } = {}) {
+    const rows = [...this.store.main.log].reverse(), offset = Math.max(0, Number(cursor) || 0), max = Math.min(500, Math.max(1, Number(limit) || 100));
+    return { log: rows.slice(offset, offset + max), next_cursor: offset + max < rows.length ? String(offset + max) : null };
+  }
+
+  // ---------- what the responses need to know ----------
+  // The learning week starts with the first runner or connection, because nothing can act before that.
+  beginLearning() { const autonomy = this.store.main.settings.autonomy; if (autonomy.mode === 'learning' && !autonomy.acts_from) autonomy.acts_from = new Date(this.now() + 7 * DAY).toISOString(); }
+  monitorsDown() { return (this.runtime?.list() || []).filter(monitor => monitor.last?.ok === false && !monitor.paused).map(monitor => ({ id: monitor.id, name: monitor.name || monitor.id })); }
+  findingsOf(ids) { return (ids || []).map(id => { try { return this.findFinding(id).finding; } catch { return null; } }).filter(Boolean); }
+  exploited(finding) { const advisory = finding.advisory_id ? this.store.main.advisories[finding.advisory_id] : null; return !!(finding.exploited || advisory?.kev || advisory?.malicious); }
+  // One entry for each package, with the lowest version that fixes every open advisory on it.
+  packagesOf(findings) {
+    const out = new Map();
+    for (const { component, file } of findings) if (component?.fixed_version) { const key = `${component.ecosystem} ${component.name} ${file}`, known = out.get(key); if (!known || compareVersions(component.fixed_version, known.to) > 0) out.set(key, { ecosystem: component.ecosystem, name: component.name, from: component.version, to: component.fixed_version, file, direct: !!component.direct }); }
+    return [...out.values()];
+  }
+  packagesGone(signal) {
+    if (!signal.packages?.length || !signal.repo_id || !this.store.main.repos[signal.repo_id]) return false;
+    const components = this.store.repo(signal.repo_id).components;
+    return signal.packages.every(item => !components.some(entry => entry.name === item.name && entry.ecosystem === item.ecosystem && entry.manifest_path === item.file && compareVersions(entry.version, item.to) < 0));
+  }
+  signalOf(finding, repo) {
+    const base = { severity: finding.severity, exploited: this.exploited(finding), title: finding.title, detail: finding.detail || finding.exploit || null, repo_id: repo?.id || null, server_id: null, host: null, supplier: null, finding_ids: [finding.id] };
+    if (finding.asset) {
+      const { type, id, name } = finding.asset, topic = /^new-/.test(finding.rule) ? 'intrusion' : finding.rule === 'software' ? 'software' : 'exposure';
+      if (type === 'server') return { ...base, kind: 'server', topic, server_id: id, key: `server:${id}:${finding.id}`, action: finding.package && topic === 'software' ? `Update ${finding.package.name} on ${name}` : `${finding.title} on ${name}` };
+      if (type === 'supplier') return { ...base, kind: 'supplier', supplier: id, key: `supplier:${id}:${finding.id}` };
+      return { ...base, kind: finding.kind === 'pentest' ? 'finding' : 'surface', host: id, key: `surface:${finding.id}` };
+    }
+    if (finding.kind === 'secret') return { ...base, kind: 'secret', key: `secret:${finding.id}`, action: `Change the leaked secret in ${repo.name}` };
+    if (finding.kind !== 'advisory' || !finding.component) return { ...base, kind: 'finding', key: `finding:${finding.id}`, action: `Fix in ${repo.name}: ${finding.title}` };
+    const { name, ecosystem } = finding.component, same = Object.values(this.store.repo(repo.id).findings).filter(entry => entry.kind === 'advisory' && entry.state === 'open' && entry.component?.name === name && entry.component.ecosystem === ecosystem && entry.file === finding.file), group = same.length ? same : [finding], packages = this.packagesOf(group);
+    return { ...base, kind: 'package', exploited: group.some(entry => this.exploited(entry)), severity: group.map(entry => entry.severity).sort((a, b) => severityRank[a] - severityRank[b])[0], finding_ids: group.map(entry => entry.id), packages: packages.length ? packages : undefined,
+      key: `package:${repo.id}:${ecosystem}:${name}:${finding.file}:${packages[0]?.to || 'none'}`, action: packages[0] ? `Update ${name} to ${packages[0].to} in ${repo.name}` : `Replace ${name} in ${repo.name}` };
+  }
+  // Give new findings to the rules. Returns the ids that a response took, so nobody gets a second alert for them.
+  async react(repo, fresh, { first = false } = {}) {
+    const taken = new Set(), seen = new Set(); let started = 0;
+    for (const finding of fresh) {
+      if (taken.has(finding.id) || started >= 10) continue;
+      const signal = this.signalOf(finding, repo); if (seen.has(signal.key)) continue; seen.add(signal.key);
+      if (signal.kind === 'package' && !signal.exploited && finding.reachability?.state === 'not_used') continue;
+      // The first scan of an old repository finds a backlog. Only what attackers use now starts by itself.
+      if (first && !signal.exploited) continue;
+      if (signal.packages) {
+        const signs = (await Promise.all(signal.packages.map(item => this.autopilot.signs(item.ecosystem, item.name, item.from, item.to)))).flat();
+        if (signs.length) { this.log('update held', signal.action, { id: 'cState' }, signs.join(', ')); continue; }
+      }
+      const response = this.responses.signal(signal); if (!response) continue;
+      started++; if (response.state !== 'blocked') for (const id of signal.finding_ids) taken.add(id);
+    }
+    return taken;
+  }
+  // The ordinary alert for a server, a host or a supplier.
+  async alertAsset(name, findings, worst, exploited) {
+    const alerts = this.store.main.settings.alerts; if (!alerts.critical_push) return;
+    const title = `${name}: ${worst.title}${findings.length > 1 ? ` and ${findings.length - 1} more` : ''}`.slice(0, 200);
+    try { await this.events?.enqueue('security.finding', { severity: worst.severity, repo: name, count: findings.length, title }); } catch (error) { this.logger.error('Alert failed: ' + error.message); }
+    try { this.notify?.('security.finding', { id: `${worst.id}:${worst.last_seen}`, title, severity: worst.severity, repo: name, ...(findings.length === 1 ? { findingId: worst.id } : {}) }); } catch { /* push is best effort */ }
+    if ((alerts.page_oncall || exploited) && this.oncall) await this.oncall.pageOnCall({ title }).catch(() => {});
+  }
 
   // ---------- scans ----------
   // ai: false runs this scan without the AI steps, on a repository that has AI on. Left out, the repository setting decides.
@@ -415,6 +510,7 @@ export class SecurityService {
     for (const finding of Object.values(data.findings)) {
       if (seen.has(finding.fingerprint) || finding.kind === 'import' || !['open', 'snoozed'].includes(finding.state)) continue;
       if (!covered.has(finding.kind === 'ai' ? 'ai' : finding.kind)) continue;
+      if (['import', 'pentest'].includes(finding.kind)) continue;
       if (finding.kind === 'ai' && ctx.aiScope && !ctx.aiScope.has(finding.file)) continue;
       finding.state = 'fixed'; finding.last_scan_id = scan.id; finding.events.push({ at, kind: 'fixed', by: 'scan', note: null }); fixed.push(finding);
     }
@@ -423,10 +519,10 @@ export class SecurityService {
     return { opened, fixed, reopened };
   }
 
-  list({ repo, state = 'open', severity, kind, verdict, reachability, q, limit = 50, cursor = 0 } = {}) {
+  list({ repo, asset, state = 'open', severity, kind, verdict, reachability, q, limit = 50, cursor = 0 } = {}) {
     const offset = Math.max(0, Number(cursor) || 0), max = Math.min(200, Math.max(1, Number(limit) || 50));
     const needle = (q || '').toLowerCase();
-    let rows = this.allFindings(repo);
+    let rows = this.allFindings(asset || repo);
     const matches = row => (!state || row.state === state) && (!severity || row.severity === severity) && (!kind || row.kind === kind) && (!verdict || row.verdict === verdict) && (!reachability || row.reachability?.state === reachability)
       && (!needle || [row.title, row.file, row.cwe, row.component?.name, row.advisory_id].filter(Boolean).join(' ').toLowerCase().includes(needle));
     rows = rows.filter(matches);
@@ -437,6 +533,7 @@ export class SecurityService {
   }
   isKev(finding) { return !!(finding.advisory_id && this.store.main.advisories[finding.advisory_id]?.kev); }
   findFinding(id) {
+    const asset = this.assets.find(id); if (asset) return { finding: asset, repo: null };
     const repoId = this.index.get(id);
     need(repoId && this.store.main.repos[repoId], 'Finding not found.', 404);
     const finding = Object.values(this.store.repo(repoId).findings).find(entry => entry.id === id);
@@ -452,7 +549,7 @@ export class SecurityService {
       need(typeof input.reason === 'string' && input.reason.trim() && input.reason.length <= 300, 'Say why you dismiss this finding (up to 300 characters).');
       finding.state = 'dismissed'; finding.state_reason = input.reason.trim(); finding.state_by = by; finding.snoozed_until = null;
       finding.events.push({ at, kind: 'dismissed', by, note: finding.state_reason });
-      repo.notes = `${repo.notes ? repo.notes + '\n' : ''}Dismissed "${finding.title.slice(0, 80)}" (${finding.file || 'no file'}): ${finding.state_reason}`.slice(-4000);
+      if (repo) repo.notes = `${repo.notes ? repo.notes + '\n' : ''}Dismissed "${finding.title.slice(0, 80)}" (${finding.file || 'no file'}): ${finding.state_reason}`.slice(-4000);
     } else if (input.state === 'snoozed') {
       const until = Date.parse(input.snoozed_until);
       need(Number.isFinite(until) && until > this.now(), 'snoozed_until must be a future date.');
@@ -462,7 +559,8 @@ export class SecurityService {
       need(finding.state !== 'fixed', 'A fixed finding reopens on its own when a scan finds it again.', 409);
       finding.state = 'open'; finding.snoozed_until = null; finding.state_reason = null; finding.state_by = null; finding.events.push({ at, kind: 'reopened', by, note: null });
     }
-    this.persist(repo.id);
+    this.log('finding ' + (input.state === 'open' ? 'reopened' : input.state), finding.title, principal, finding.state_reason);
+    this.persist(repo?.id);
     return this.findingDetail(finding, repo);
   }
 
@@ -474,7 +572,8 @@ export class SecurityService {
   async agentPrompt(id, principal) {
     const { finding, repo } = this.findFinding(id), at = nowISO(this.now);
     finding.events.push({ at, kind: 'sent_to_agent', by: this.who(principal), note: null });
-    this.persist(repo.id);
+    this.persist(repo?.id);
+    if (finding.asset) return { prompt: lookTask({ signal: this.signalOf(finding, null), findings: [finding] }) };
     const lines = (finding.excerpt || []).map(row => `${row.line}${row.hit ? ' >' : '  '} ${row.text}`).join('\n');
     const trace = (finding.trace || []).map((step, index) => `${index + 1}. ${step.file}:${step.line} ${step.note}`).join('\n');
     const prompt = [`Fix this security finding in the ${repo.name} repository.`, '', `Title: ${finding.title}`, `Severity: ${finding.severity}${finding.cwe ? ` (${finding.cwe})` : ''}`,
@@ -486,6 +585,7 @@ export class SecurityService {
 
   async fix(id, principal) {
     const { finding, repo } = this.findFinding(id), provider = this.provider();
+    need(repo, 'This finding is not in a repository. Start a response instead.', 409);
     need(provider, 'Add an AI provider first.', 409);
     const directory = this.store.checkout(repo.id);
     const target = finding.file ? path.resolve(directory, finding.file) : '';
@@ -587,9 +687,13 @@ export class SecurityService {
   async providerModels(id) { return { models: await this.llm(this.provider_(id)).models() }; }
 
   // ---------- settings and usage ----------
-  settings() { const { budgets, alerts, watch_minutes, full_scan } = this.store.main.settings; return { budgets: { ...budgets }, alerts: { ...alerts }, watch_minutes, full_scan }; }
-  updateSettings(input) {
+  settings() { const { budgets, alerts, watch_minutes, full_scan, autonomy } = this.store.main.settings; return { budgets: { ...budgets }, alerts: { ...alerts }, watch_minutes, full_scan, autonomy: { ...autonomy } }; }
+  updateSettings(input, principal) {
     const settings = this.store.main.settings;
+    if (input.autonomy) {
+      need(['learning', 'auto', 'ask', 'off'].includes(input.autonomy.mode), 'autonomy.mode must be learning, auto, ask or off.');
+      if (input.autonomy.mode !== settings.autonomy.mode) { settings.autonomy = { mode: input.autonomy.mode, acts_from: null }; if (this.runners.count() || this.connections.count()) this.beginLearning(); this.log('autonomy changed', input.autonomy.mode, principal); }
+    }
     if (input.budgets) for (const field of ['scan_cents', 'repo_month_cents', 'workspace_month_cents']) if (field in input.budgets) {
       need(Number.isFinite(input.budgets[field]) && input.budgets[field] >= 0 && input.budgets[field] <= 10000000, `${field} must be zero or more.`); settings.budgets[field] = input.budgets[field];
     }
@@ -597,6 +701,7 @@ export class SecurityService {
     if (input.alerts?.digest !== undefined) { need(['off', 'daily', 'weekly'].includes(input.alerts.digest), 'digest must be off, daily or weekly.'); settings.alerts.digest = input.alerts.digest; }
     if ('watch_minutes' in input) { need(Number.isInteger(input.watch_minutes) && input.watch_minutes >= 5 && input.watch_minutes <= 1440, 'watch_minutes is 5 to 1440.'); settings.watch_minutes = input.watch_minutes; }
     if ('full_scan' in input) { need(['daily', 'weekly', 'manual'].includes(input.full_scan), 'full_scan must be daily, weekly or manual.'); settings.full_scan = input.full_scan; }
+    const other = Object.keys(input).filter(key => key !== 'autonomy'); if (other.length) this.log('settings changed', other.join(', '), principal);
     this.store.save();
     return this.settings();
   }
@@ -616,7 +721,10 @@ export class SecurityService {
   // ---------- alerts ----------
   async alert(repo, outcome, scan) {
     if (scan.kind === 'pr') return [];
-    const alerts = this.store.main.settings.alerts, notes = [], fresh = [...outcome.opened, ...outcome.reopened].filter(finding => finding.verdict === 'confirmed');
+    const alerts = this.store.main.settings.alerts, notes = [], all = [...outcome.opened, ...outcome.reopened].filter(finding => finding.verdict === 'confirmed');
+    const first = this.store.repo(repo.id).scans.filter(entry => entry.kind !== 'pr' && entry !== scan && terminal.has(entry.state)).length === 0;
+    const taken = await this.react(repo, all, { first }).catch(error => { this.logger.error('Response start failed: ' + error.message); return new Set(); }), fresh = all.filter(finding => !taken.has(finding.id));
+    this.autopilot.refresh(repo.id).catch(error => this.logger.error('Update check failed: ' + error.message));
     // findingId is set only when one finding caused the alert, so an app can open it.
     const send = async (severity, count, title, findingId) => {
       await this.events?.enqueue('security.finding', { severity, repo: repo.name, count, title });
@@ -645,8 +753,9 @@ export class SecurityService {
   // The service calls this every second. It does its own pacing.
   async tick() {
     if (this.stopping) return;
-    const now = this.now(); if (now - this.lastTick < 30000) return;
+    const now = this.now(); await this.responses.tick(now); if (now - this.lastTick < 30000) return;
     this.lastTick = now;
+    for (const finding of this.assets.all()) if (finding.state === 'snoozed' && finding.snoozed_until && Date.parse(finding.snoozed_until) <= now) { finding.state = 'open'; finding.snoozed_until = null; finding.events.push({ at: nowISO(this.now), kind: 'reopened', by: 'scan', note: 'Snooze ended' }); }
     const { watch, settings } = this.store.main;
     // Snooze expiry
     for (const repo of Object.values(this.store.main.repos)) for (const finding of Object.values(this.store.repo(repo.id).findings))
@@ -657,8 +766,10 @@ export class SecurityService {
     // Advisory watch: every stored component, every watch_minutes, no push needed
     if (!watch.last_at || now - Date.parse(watch.last_at) >= settings.watch_minutes * 60000) {
       watch.last_at = new Date(now).toISOString(); this.store.save();
+      this.servers.watch().catch(error => this.logger.error('Server watch failed: ' + error.message));
       for (const repo of Object.values(this.store.main.repos)) if (this.store.repo(repo.id).components.length && !this.running.has(repo.id)) await this.watchAdvisories(repo).catch(error => this.logger.error(`Advisory watch for ${repo.name} failed: ${error.message}`));
     }
+    this.news.read().catch(error => this.logger.error('News check failed: ' + error.message)); this.surface.tick(now); this.autopilot.tick(now);
     // Change detection and scheduled full scans
     for (const repo of Object.values(this.store.main.repos)) {
       if (repo.schedule === 'manual' || this.running.has(repo.id) || this.store.repo(repo.id).scans.some(scan => scan.kind !== 'pr' && (scan.state === 'queued' || scan.state === 'waiting'))) continue;
@@ -726,7 +837,7 @@ export class SecurityService {
   }
 
   async stop() {
-    this.stopping = true;
+    this.stopping = true; this.runners.stop();
     for (const run of this.running.values()) run.controller.abort();
     await this.idle();
     this.store.save();

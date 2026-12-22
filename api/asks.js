@@ -24,6 +24,8 @@ export class Asks{
   }
   // Cloud events are best-effort and never fail the ask change that caused them.
   emit(event,ask){try{this.notify?.(event,ask);}catch{}}
+  // The service that created an ask can act on the answer. A failure there never fails the answer.
+  changed(ask){try{if(ask)this.onChange?.(ask);}catch(error){console.error('Ask follow-up failed: '+error.message);}}
   wake(id){for(const done of this.waiters.get(id) || [])done();}
   // Responders and above see every ask. An agent sees only the asks it created.
   visible(principal){
@@ -35,7 +37,7 @@ export class Asks{
     const due=()=>this.data.filter(a=>a.state==='pending'&&a.expiresAt<=this.now());
     if(!due().length)return;
     const ids=await this.change(()=>due().map(ask=>{ask.state='expired';return ask.id;}));
-    for(const id of ids)this.wake(id);
+    for(const id of ids){this.wake(id);this.changed(this.data.find(a=>a.id===id));}
   }
   async tick(){return this.expire();}
   async create(input,principal){
@@ -85,7 +87,7 @@ export class Asks{
       Object.assign(ask,{state:input.decision==='approve'?'approved':'denied',answeredAt:this.now(),answeredBy:principal?.name || principal?.id || 'local-service',note:input.note || null});
       this.audit(principal,'ask.answered',ask.id,{decision:input.decision});return ask;
     });
-    this.wake(id);this.emit('ask.answered',ask);return publicAsk(ask);
+    this.wake(id);this.emit('ask.answered',ask);this.changed(ask);return publicAsk(ask);
   }
   // Shutdown releases every held request.
   stop(){this.stopping=true;for(const id of [...this.waiters.keys()])this.wake(id);}

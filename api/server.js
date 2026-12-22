@@ -15,7 +15,7 @@ import {MigrationService} from '../migrations/service.js';
 import {MailIntake} from '../integrations/mail.js';
 import { AlertReceiver } from '../integrations/alerts.js';
 import { providers, previewImport, suggestServiceURL } from '../imports/providers.js';
-import { routeSecurity } from '../security/routes.js';
+import { routeMachine, routeSecurity } from '../security/routes.js';
 import { signatureMatches } from '../security/github.js';
 import { PlanLimits } from './limits.js';
 
@@ -72,7 +72,9 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
       let actor;res.once('finish',()=>{if(actor&&['POST','PATCH','DELETE','PUT'].includes(req.method))team.audit({principal:actor.id,action:req.method+' '+pathname,status:res.statusCode}).catch(()=>console.error('Private audit checkpoint failed.'));});
       const ip = req.socket.remoteAddress;
       const workerClient=pathname.startsWith('/v1/workers/')&&workers?.authenticate(req.headers.authorization);
-      const clientKey=workerClient?'worker:'+workerClient.id+':'+ip:ip;
+      // A runner or a server that sends reports has its own token and its own rate limit.
+      const machine=security&&/^\/v1\/security\/(?:runner(?:\/|$)|servers\/report$)/.test(pathname),machineClient=machine&&(security.runners.authenticate(req.headers.authorization)||security.servers.authenticate(req.headers.authorization));
+      const clientKey=machineClient?'machine:'+machineClient.id:workerClient?'worker:'+workerClient.id+':'+ip:ip;
       const now = Date.now();
       for (const [key, value] of clients) if (value.until <= now) clients.delete(key);
       requireValue(clients.has(clientKey) || clients.size < 10000, 'Too many clients.', 429);
@@ -170,6 +172,15 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
         const {parsed}=await body(req,8192);const result=await team.login(parsed,{client:ip});actor=result.user;return send(res,200,{user:result.user},{'Set-Cookie':result.cookie});
       }
       if(['/v1/workers/pull','/v1/workers/results'].includes(pathname)){requireValue(workers,'Workers are disabled.',404);const worker=workers.authenticate(req.headers.authorization);requireValue(worker,'Worker authentication required.',401);if(pathname.endsWith('/pull')&&req.method==='GET')return send(res,200,await workers.pull(worker));if(pathname.endsWith('/results')&&req.method==='POST'){const {parsed}=await body(req,32768);return send(res,200,await workers.receive(worker,parsed));}throw new ApiError(405,'Method not allowed.');}
+      if(machine){
+        requireValue(machineClient,'This route needs the token of a runner or a server.',401);
+        const url=new URL(req.url,'http://localhost'),held=new AbortController(),left=()=>held.abort();res.once('close',left);req.socket.setTimeout(75000);
+        const read=async(kind,max)=>{const {raw,parsed}=await body(req,max,kind==='json',kind==='json'?undefined:/^text\/plain(?:;|$)/i);return kind==='json'?parsed:raw.toString('utf8');};
+        try{
+          const result=await routeMachine(security,{method:req.method,segments:pathname.split('/').slice(3).filter(Boolean).map(part=>decodeURIComponent(part)),query:url.searchParams,read,authorization:req.headers.authorization,signal:held.signal});
+          if(!held.signal.aborted)send(res,result.status,result.body);return;
+        }finally{res.off('close',left);if(!req.socket.destroyed)req.socket.setTimeout(server.timeout);}
+      }
       const authorization = req.headers.authorization || '';
       const principal = authorization?tokens.find(t => equal(authorization, `Bearer ${t.token}`)):await team.principal(req) || team.proxy(req);
       actor=principal;

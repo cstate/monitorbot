@@ -80,6 +80,8 @@ export function createCloudWebhook({url,secret,fetchImpl=fetch,dryRun=false,retr
 const securityFields=subject=>({
   ...(['critical','high','medium','low','info'].includes(subject.severity)?{severity:subject.severity}:{}),
   ...(typeof subject.findingId==='string'&&/^[\w-]{1,80}$/.test(subject.findingId)?{findingId:subject.findingId}:{}),
+  ...(typeof subject.responseId==='string'&&/^[\w-]{1,80}$/.test(subject.responseId)?{responseId:subject.responseId}:{}),
+  ...(subject.responseId&&typeof subject.state==='string'&&/^[a-z]{1,20}$/.test(subject.state)?{state:subject.state}:{}),
   ...(typeof subject.repo==='string'&&subject.repo&&subject.repo.length<=100?{repo:subject.repo}:{}),
 });
 // Maps ask/page changes to the hosted-backend payload. Member emails are the only addresses this service knows.

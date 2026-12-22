@@ -71,7 +71,7 @@ const publicMetrics = new PublicMetrics({store,runtime,deployer:new Deployer(),d
 const upstreams=new Upstreams({store,deployer:new Deployer(),dryRun:config.testMode,sources:apiConfig.upstreamSources,pollSeconds:apiConfig.upstreamPollSeconds,autoPublish:apiConfig.upstreamAutoPublish});
 // Plan limits from cState Cloud. A MonitorBot that never received any has none.
 const plan = new PlanLimits({ directory: store.directory });
-const security = apiConfig.security.enabled ? new SecurityService({ directory: path.join(store.directory, 'security'), events, oncall, notify: cloudNotify, plan, cloud: { url: apiConfig.cloudWebhookUrl, secret: apiConfig.cloudWebhookSecret } }) : null;
+const security = apiConfig.security.enabled ? new SecurityService({ directory: path.join(store.directory, 'security'), events, oncall, notify: cloudNotify, plan, asks, runtime, cloud: { url: apiConfig.cloudWebhookUrl, secret: apiConfig.cloudWebhookSecret } }) : null;
 let server, scheduler, outbox;
 let stopping = false;
 async function stop() {
