@@ -244,7 +244,7 @@ Advisories are in risk order: KEV, then EPSS above 0.10, then severity, then dir
 
 ### AI providers
 
-`GET /providers` → `{"providers": [Provider], "kinds": [{kind, name, base_url, retention_note, default_triage_model, default_review_model}]}`.
+`GET /providers` (admin) → `{"providers": [Provider], "kinds": [{kind, name, base_url, retention_note, default_triage_model, default_review_model}]}`.
 `POST /providers` (admin) `{"kind": "anthropic", "key": "sk-…", "triage_model": "…", "review_model": "…", "zdr": false}` (`zdr` only applies to OpenRouter). `batch` (boolean) turns on batch mode for scheduled full scans; it is only valid when `batch_supported` is true (Claude, OpenAI, Gemini). It defaults to true where supported. `PATCH /providers/{id}`, `DELETE /providers/{id}`. `POST /providers/{id}/test` → `{"ok": true, "model": "…", "latency_ms": 640, "retention_note": "…"}` or `{"ok": false, "error": "…"}`. `GET /providers/{id}/models` → `{"models": ["…"]}`.
 
 ```json
@@ -264,7 +264,7 @@ Provider = {"id": "prov-…", "kind": "anthropic", "name": "Claude", "base_url":
 {
   "budgets": {"scan_cents": 200, "repo_month_cents": 2000, "workspace_month_cents": 10000},
   "alerts": {"critical_push": true, "secret_push": true, "page_oncall": false, "scan_failed_inbox": true, "digest": "weekly"},
-  "watch_minutes": 30,
+  "watch_minutes": 5,
   "full_scan": "weekly"
 }
 ```
@@ -317,7 +317,9 @@ MonitorBot never runs a command, a build or an agent itself. A runner does, on a
 
 ### Responses
 
-`GET /responses?state=&needs_you=true&limit=50` → `{"responses": [Response]}`, newest first. `state` takes a comma list. `GET /responses/{id}` → `{"response": Response}` with `log` and `result.diff` on each step.
+`GET /responses?state=&needs_you=true&limit=50` → `{"responses": [Response]}`, newest first. `state` takes a comma list. `GET /responses/{id}` → `{"response": Response}` with `log` and `result.diff` on each step. `repo=` filters by repository. The list has only the last 5 events of each response; one response has them all.
+
+Fields that the example leaves out: a response also has `key`, `seen`, `signal.packages` and `signal.topic`. A step also has its own input (`deliver`, `command`, `minutes`, …), `link`, `can_undo`, `lowered` and `result.has_diff`.
 
 ```json
 Response = {
@@ -340,7 +342,7 @@ Step = {
 }
 ```
 
-`POST /responses` (admin) starts one by hand: `{"finding_id": "fnd-…", "steps": [StepInput]}`, or `{"repo_id"|"server_id"|"host": "…", "title": "…", "steps": […]}`. Starting by hand is the approval: the steps do not ask. `POST /responses/{id}/approve|deny|stop|retry|undo|seen` (admin; `approve` and `deny` take `{"note"}`; `seen` takes a failed or blocked one off the "needs you" list) → `{"response"}`.
+`POST /responses` (admin) starts one by hand: `{"finding_id": "fnd-…", "steps": [StepInput]}`, or `{"repo_id"|"server_id"|"host": "…", "title": "…", "steps": […]}`. Starting by hand is the approval: the steps do not ask. `POST /responses/{id}/approve|deny|stop|retry|undo|seen` (admin; `retry` also works on a stopped response and counts as approval; `approve` and `deny` take `{"note"}`; `seen` takes a failed or blocked one off the "needs you" list) → `{"response"}`.
 
 ```json
 StepInput = {"phase": "fix", "action": "agent", "approval": "auto",
@@ -365,7 +367,7 @@ Rule = {"id": "rule-…", "name": "Exploited package", "enabled": true, "builtin
   "steps": [StepInput], "fired": 3, "last_fired_at": "…" | null}
 ```
 
-MonitorBot starts with these rules: exploited package (update, push), critical package (update, push), exploited server software (named command `update-packages`), web shell or new SSH key on a server (page, then open an agent on your Mac), exposed host (open an agent), supplier breach (page), confirmed finding (agent, pull request), leaked secret (page). `topic` is optional and only for `server` signals. The first rule that fits a signal wins, from top to bottom; `POST /rules/order {"ids": […]}` sets the order.
+MonitorBot starts with 10 rules, in this order: exploited package (update), critical package (update), ordinary updates (update), signs of a break-in on a server (page, then ask to open an agent on your Mac), exploited server software and critical server software (named command `update-packages`), exposed host (ask to open an agent), supplier breach (page), leaked secret (page), confirmed finding (agent, pull request). `exploited: false` in `when` is stored as `null`. `topic` is optional and only for `server` signals. The first rule that fits a signal wins, from top to bottom; `POST /rules/order {"ids": […]}` sets the order.
 
 ### Runners
 
@@ -379,7 +381,7 @@ Runner = {"id": "run-…", "name": "Studio Mac", "online": true, "last_seen_at":
   "servers": ["web-1"], "sandbox": "sandbox-exec" | "bwrap" | null, "job": {"id": "job-…", "title": "…"} | null, "created_at": "…"}
 ```
 
-The runner routes take the runner token only: `POST /runner/hello` (the lists above) → `{"runner": {"id", "name"}, "paused": false}`; `GET /runner/jobs?wait=25` → `{"job": Job | null}` (long poll, so a job starts in about a second); `POST /runner/jobs/{id}` `{"state": "running|done|failed", "note", "log", "summary", "result"}` → `{"cancel": false}`; `POST /runner/undone` `{"of": "job-…", "ok": true, "note"}` (a timed command ended by itself); `POST /runner/servers/{name}` (text/plain collector report) and `/runner/servers/{name}/error` `{"message"}`. `result.deliver` says how the change really went out: a runner may choose a more careful way than it was asked for. A runner does one long job (`agent`, `update`, `pentest`) and one short job (`command`, `undo`, `open`) at the same time. MonitorBot never sends a script to a runner: the collector is part of the runner. A runner that stays silent for 90 seconds loses its job. An agent job goes back to the queue once. A command never runs twice.
+The runner routes take the runner token only: `POST /runner/hello` (the lists above) → `{"runner": {"id", "name"}, "paused": false}`; `GET /runner/jobs?wait=25` → `{"job": Job | null}` (long poll, so a job starts in about a second); `POST /runner/jobs/{id}` `{"state": "running|done|failed", "note", "log", "summary", "result"}` → `{"cancel": false}`; `POST /runner/undone` `{"of": "job-…", "ok": true, "note"}` (a timed command ended by itself); `POST /runner/servers/{name}` (text/plain collector report) and `/runner/servers/{name}/error` `{"message"}`. `result.deliver` says how the change really went out: a runner may choose a more careful way than it was asked for. `job` in `Runner` names one job, also when a long and a short one run together. A runner does one long job (`agent`, `update`, `pentest`) and one short job (`command`, `undo`, `open`) at the same time. MonitorBot never sends a script to a runner: the collector is part of the runner. A runner that stays silent for 90 seconds loses its job. An agent job goes back to the queue once. A command never runs twice.
 
 ```json
 Job = {"id": "job-…", "kind": "agent|update|command|open|pentest|undo", "title": "…", "minutes": 30,
@@ -406,13 +408,13 @@ A shield always ends: `minutes` is 5 to 1440 (default 60). MonitorBot restores t
 
 ### Updates
 
-`GET /updates?repo=` → `{"updates": [Update]}`. `Update = {"repo_id", "repo_name", "package", "ecosystem", "file", "direct", "from", "to", "kind": "patch|minor|major", "reason": "exploited|malicious|advisory|normal", "removes": ["GHSA-…"], "state": "ready|waiting|held|running", "ready_at": "…" | null, "note": "Waits 7 days: released 2 days ago", "signs": ["New install script"]}`. `POST /repos/{id}/updates {"packages": ["lodash"]}` (admin; without `packages`, everything that is `ready`) → `{"response"}`.
+`GET /updates?repo=` (or `GET /repos/{id}/updates` for one repository) → `{"updates": [Update]}`. `Update = {"repo_id", "repo_name", "package", "ecosystem", "file", "direct", "from", "to", "kind": "patch|minor|major", "reason": "exploited|malicious|advisory|normal", "removes": ["GHSA-…"], "state": "ready|waiting|held|running", "ready_at": "…" | null, "note": "Waits 7 days: released 2 days ago", "signs": ["New install script"]}`. `POST /repos/{id}/updates {"packages": ["lodash"]}` (admin; without `packages`, everything that is `ready`) → `{"response"}`.
 
 `repo.autopilot = {"enabled": false, "level": "patch|minor|major", "wait_days": 7, "deliver": "push|pr|patch", "monitors": []}` in `RepoSummary` and `PATCH /repos/{id}`. An exploited or malicious package does not wait. A release with a new install script, a new publisher or a lost provenance record is `held` until a person looks, whatever the reason. `POST /repos/{id}/updates` with its name clears it. `to`, `kind` and `ready_at` can be `null`: a known bug without a fixed version is `held`.
 
 ### Servers
 
-`GET /servers` → `{"servers": [Server]}`. `POST /servers {"name": "web-1"}` (admin) → `{"server", "token": "css_…"}`; the token shows once. A runner can also read servers over SSH and report them; these appear by themselves. `GET /servers/{id}` adds `listeners` (`{proto, address, port, process, public}`), `ssh`, `users`, `keys` (fingerprints), `containers`, `login`, `allow` (firewall), `expected` and `events` (`{at, text}`). `GET /servers/{id}/packages` lists every package with its source. `PATCH /servers/{id} {"name", "paused", "expected": {"listeners": ["0.0.0.0:5432"]}}`. `DELETE /servers/{id}`. `GET /servers/collector` → `{"script"}`. `POST /servers/report` takes the server token and the text report.
+`GET /servers` → `{"servers": [Server]}`. `POST /servers {"name": "web-1"}` (admin) → `{"server", "token": "css_…"}`; the token shows once. When it is lost, remove the server and add it again. A runner can also read servers over SSH and report them; these appear by themselves. `GET /servers/{id}` adds `listeners` (`{proto, address, port, process, public}`), `ssh`, `users`, `keys` (fingerprints), `containers`, `login`, `allow` (firewall), `expected` and `events` (`{at, text}`). `GET /servers/{id}/packages` lists every package with its source. `PATCH /servers/{id} {"name", "paused", "expected": {"listeners": ["0.0.0.0:5432"]}}`. `DELETE /servers/{id}`. `GET /servers/collector` → `{"script"}`. `POST /servers/report` takes the server token and the text report.
 
 ```json
 Server = {"id": "web-1", "name": "web-1", "source": "ssh" | "push", "paused": false, "checking": false, "state": "ok" | "silent" | "new", "last_report_at": "…",
@@ -442,11 +444,11 @@ Host = {"name": "admin.example.com", "domain_id": "example-com", "state": "live|
 
 ### Tests (pentests)
 
-`GET /tests` → `{"tests": [Test]}`; `POST /tests` (admin) `{"level": "code", "repo_id": "api", "agent": "any", "runner": "any", "checks": ["idor", …], "minutes": 45, "budget_cents": 500}` or `{"level": "live", "host": "staging.example.com", …}`; `GET /tests/{id}`; `DELETE /tests/{id}` stops it. `GET /checks` → `{"checks": [{"id", "name", "asks"}]}`. `Test = {"id", "level", "repo_id", "host", "state": "queued|running|done|failed|stopped", "runner", "agent", "checks", "note", "summary", "findings": 3, "finding_ids": ["fnd-…"], "created_at", "ended_at", "cost_cents"}`. A live test needs a verified host, `confirm_rights: true` and a runner whose file has `"live_tests"` with that host. Results are findings of kind `pentest`. They start as `plausible` unless the runner reports evidence that it replayed.
+`GET /tests` → `{"tests": [Test]}`; `POST /tests` (admin) `{"level": "code", "repo_id": "api", "agent": "any", "runner": "any", "checks": ["idor", …], "minutes": 45, "budget_cents": 500}` or `{"level": "live", "host": "staging.example.com", …}`; `GET /tests/{id}`; `DELETE /tests/{id}` stops it. `GET /checks` → `{"checks": [{"id", "name", "asks"}]}`. `Test = {"id", "level", "repo_id", "host", "state": "queued|running|done|failed|stopped", "runner", "agent", "checks", "note", "summary", "findings": 3, "finding_ids": ["fnd-…"], "created_at", "ended_at", "cost_cents"}`, and also `title`, `minutes`, `budget_cents`, `by`, `started_at`; one test has its `log`. A live test needs a verified host, `confirm_rights: true` and a runner whose file has `"live_tests"` with that host. Results are findings of kind `pentest`. They start as `plausible` unless the runner reports evidence that it replayed.
 
 ### Audit log
 
-`GET /log?limit=100&cursor=` → `{"log": [{"at", "by", "action", "subject", "note"}], "next_cursor"}`. Every change to a repository, rule, runner, connection, server, domain or setting, every approval and every step is here. The log keeps the newest 5000 lines, and there is no route to clear it.
+`GET /log?limit=100&cursor=` (admin) → `{"log": [{"at", "by", "action", "subject", "note"}], "next_cursor"}`. Every change to a repository, rule, runner, connection, server, domain or setting, every approval and every step is here. The log keeps the newest 5000 lines, and there is no route to clear it.
 
 ## GitHub App
 
