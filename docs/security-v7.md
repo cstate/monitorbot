@@ -290,7 +290,7 @@ MonitorBot never runs a command, a build or an agent itself. A runner does, on a
 
 **Autonomy.** `settings.autonomy = {"mode": "learning", "acts_from": "2026-12-29T…"}`. In `learning` every step asks first and the answer is recorded. Seven days after the first runner or connection is added, MonitorBot changes to `auto` and says so in a push. In `auto`, steps with approval `auto` run at once and steps with `ask` still ask. In `ask` every step asks. In `off` MonitorBot makes no responses. `PATCH /settings {"autonomy": {"mode": "auto"}}` changes it at any time.
 
-**Approval.** A step that asks makes a normal ask (`/v1/asks`, `agent: "cState Security"`), so a phone, a watch, the Mac app, Slack and the CLI can answer it. `POST /responses/{id}/approve` and `/deny` do the same. An ask waits 24 hours, then the step is `skipped`.
+**Approval.** A step that asks makes a normal ask (`/v1/asks`, `agent: "cState Security"`), so a phone, a watch, the Mac app, Slack and the CLI can answer it. `POST /responses/{id}/approve` and `/deny` do the same. The push for a step that asks is the push of that ask. `security.response` is only for the other states. An ask waits 24 hours, then the step is `skipped`.
 
 ### Overview additions
 
@@ -378,7 +378,7 @@ Runner = {"id": "run-…", "name": "Studio Mac", "online": true, "last_seen_at":
   "agents": [{"id": "opencode", "name": "opencode", "version": "1.18.31", "model": "lmstudio/qwen3.5-27b" | null, "local": true}],
   "repos": [{"name": "api", "address": "github.com/acme/api", "deliver": ["patch", "pr", "push"], "checks": ["test"]}],
   "commands": [{"name": "update-packages", "title": "Install security updates", "phase": "fix", "params": ["server"], "undo": false, "server": "web-1" | null}],
-  "servers": ["web-1"], "sandbox": "sandbox-exec" | "bwrap" | null, "job": {"id": "job-…", "title": "…"} | null, "created_at": "…"}
+  "servers": ["web-1"], "live_tests": ["staging.example.com"], "sandbox": "sandbox-exec" | "bwrap" | null, "job": {"id": "job-…", "title": "…"} | null, "created_at": "…"}
 ```
 
 The runner routes take the runner token only: `POST /runner/hello` (the lists above) → `{"runner": {"id", "name"}, "paused": false}`; `GET /runner/jobs?wait=25` → `{"job": Job | null}` (long poll, so a job starts in about a second); `POST /runner/jobs/{id}` `{"state": "running|done|failed", "note", "log", "summary", "result"}` → `{"cancel": false}`; `POST /runner/undone` `{"of": "job-…", "ok": true, "note"}` (a timed command ended by itself); `POST /runner/servers/{name}` (text/plain collector report) and `/runner/servers/{name}/error` `{"message"}`. `result.deliver` says how the change really went out: a runner may choose a more careful way than it was asked for. `job` in `Runner` names one job, also when a long and a short one run together. A runner does one long job (`agent`, `update`, `pentest`) and one short job (`command`, `undo`, `open`) at the same time. MonitorBot never sends a script to a runner: the collector is part of the runner. A runner that stays silent for 90 seconds loses its job. An agent job goes back to the queue once. A command never runs twice.
@@ -427,7 +427,7 @@ The collector is a read-only shell script. It reads package versions, running se
 
 ### Attack surface
 
-`GET /domains` → `{"domains": [{"id", "name", "verified": true, "verify": {"record": "_cstate.example.com", "value": "cstate-…"} | null, "active": true, "last_scan_at", "scanning": false, "hosts": 14, "open": 2}]}`. `POST /domains {"name", "confirm_rights": true}`, `PATCH /domains/{id} {"active"}`, `DELETE`, `POST /domains/{id}/scan`, `POST /domains/{id}/verify` (admin). A MonitorBot with a cState Cloud plan needs the TXT record before it sends a request to a host. A self-hosted one takes `confirm_rights`.
+`GET /domains` → `{"domains": [{"id", "name", "verified": true, "verify": {"record": "_cstate.example.com", "value": "cstate-…"} | null, "active": true, "last_scan_at", "scanning": false, "error": null, "hosts": 14, "open": 2}]}`. `error` says why the last look failed. `POST /domains {"name", "confirm_rights": true}`, `PATCH /domains/{id} {"active"}`, `DELETE`, `POST /domains/{id}/scan`, `POST /domains/{id}/verify` (admin). A MonitorBot with a cState Cloud plan needs the TXT record before it sends a request to a host. A self-hosted one takes `confirm_rights`.
 
 `GET /hosts?domain=&state=&q=` → `{"hosts": [Host]}`. `GET /hosts/{name}`. `PATCH /hosts/{name} {"public": true, "ignored": false, "note": ""}`. `POST /hosts/{name}/monitor` makes a monitor for the host → `{"host", "monitor_id"}`. `scanning` is `false` or `{"step", "done", "total"}`. Every host gets a full check once a day. New names are looked for every hour and checked at once.
 
@@ -435,12 +435,14 @@ The collector is a read-only shell script. It reads package versions, running se
 Host = {"name": "admin.example.com", "domain_id": "example-com", "state": "live|quiet|dangling", "new": false, "addresses": ["…"], "cname": null, "behind": "Cloudflare" | null,
   "ports": [443], "http": {"status": 200, "title": "Sign in", "server": "nginx"} | null, "tls": {"expires_at": "…", "issuer": "…", "ok": true} | null,
   "product": "Grafana" | null, "sign_in": true, "public": null | true, "ignored": false, "found_by": ["certificates", "names", "monitor", "mail", "page"],
-  "server_id": "web-1" | null, "monitor_id": null, "counts": {…}, "first_seen": "…", "last_seen": "…"}
+  "server_id": "web-1" | null, "monitor_id": null, "counts": {…}, "note": "" , "checked_at": "…" | null, "first_seen": "…", "last_seen": "…"}
 ```
+
+`http` also has `location`, the address of a redirect.
 
 ### Suppliers and news
 
-`GET /suppliers` → `{"suppliers": [{"id", "name", "why": "MX record of example.com" | "Added by you", "words": ["…"], "confirmed": true, "news": 1}]}`. `POST /suppliers {"name", "words"}`, `DELETE /suppliers/{id}` (admin). `GET /news?limit=50` → `{"news": [{"id", "title", "url", "source", "at", "matches": [{"type": "supplier|software|package", "name"}], "exploited": true, "breach": false}]}`. Feeds are read every 5 minutes. An item counts only when its headline names something you use. A supplier breach from one source is a `plausible` finding; two sources, or CISA, make it `confirmed` and start the rule.
+`GET /suppliers` → `{"suppliers": [{"id", "name", "why": "MX record of example.com" | "Added by you", "words": ["…"], "confirmed": true, "added_at": "…", "news": 1}]}`. `POST /suppliers {"name", "words"}`, `DELETE /suppliers/{id}` (admin). `GET /news?limit=50` → `{"news": [{"id", "title", "url", "source", "at", "matches": [{"type": "supplier|software|package", "name", "where", "hit"}], "exploited": true, "breach": false}]}`. Feeds are read every 5 minutes. An item counts only when its headline names something you use. A supplier breach from one source is a `plausible` finding; two sources, or CISA, make it `confirmed` and start the rule.
 
 ### Tests (pentests)
 
