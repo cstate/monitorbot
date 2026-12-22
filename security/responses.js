@@ -352,9 +352,18 @@ export class Responses {
     step.result = { agent: clean(raw.agent, 40) || null, model: clean(raw.model, 100) || null, summary: clean(input.summary || raw.summary, 2000) || null, commit, branch: clean(raw.branch, 120) || null, pr_url: pr, files: (Array.isArray(raw.files) ? raw.files : []).slice(0, 200).map(file => clean(file, 300)), checks,
       cost_cents: Number.isFinite(raw.cost_cents) ? raw.cost_cents : null, diff: raw.diff ? clean(raw.diff, 200000) : null };
     if (raw.undo_at && Number.isFinite(Date.parse(raw.undo_at))) step.undo_at = new Date(raw.undo_at).toISOString();
+    // The runner may choose a more careful way than it was asked for, never a bolder one.
+    if (['patch', 'pr'].includes(raw.deliver) && step.deliver && step.deliver !== 'patch') step.deliver = raw.deliver;
     step.can_undo = raw.can_undo === true; step.state = state; step.ended_at = this.now(); step.note = clean(input.summary, 300) || (state === 'done' ? 'Done' : 'Failed');
     this.event(response, `${step.title}: ${step.note}`); this.s.log('step ' + state, step.title, { id: this.s.store.main.runners[job.runner_id]?.name || 'runner' }, step.note);
     this.advance(response);
+  }
+
+  timedOut(job, runner, input) {
+    const { response, step } = this.of(job); if (!step || step.state === 'undone') return;
+    const ok = input.ok === true; if (ok) step.state = 'undone'; step.note = ok ? 'Ended at its time' : 'Could not end: ' + clean(input.note, 200);
+    this.event(response, `${step.note}: ${step.title}`, runner.name); this.s.log(ok ? 'step undone' : 'undo failed', step.title, { id: runner.name }, step.note);
+    if (!ok) this.tell(response, `Could not end: ${step.title}`, 'high');
   }
 
   // ---------- proof, watch and undo ----------

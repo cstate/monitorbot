@@ -183,7 +183,7 @@ export async function routeMachine(service, { method, segments, query, read, aut
   if (head === 'servers' && a === 'report') { const server = service.servers.authenticate(authorization); if (!server) denied(); need(method === 'POST', 'Method not allowed.', 405); return ok(await service.servers.receive(server, await read('text', 2 * 1024 * 1024))); }
   const runner = service.runners.authenticate(authorization); if (!runner) denied();
   if (a === 'hello') { need(method === 'POST', 'Method not allowed.', 405); return ok(service.runners.hello(runner, await read('json', 512 * 1024))); }
-  if (a === 'collector') return ok({ script: service.servers.collector() });
+  if (a === 'undone') { need(method === 'POST', 'Method not allowed.', 405); return ok(service.runners.undone(runner, await read('json', 8192))); }
   if (a === 'jobs' && !b) { need(method === 'GET', 'Method not allowed.', 405); const wait = Number(query.get('wait') || 0); need(Number.isFinite(wait) && wait >= 0 && wait <= 55, 'wait is 0 to 55 seconds.'); return ok(await service.runners.next(runner, { wait: service.planState() === 'active' ? wait : 0, signal })); }
   if (a === 'jobs') { need(method === 'POST', 'Method not allowed.', 405); return ok(service.runners.report(runner, b, await read('json', 4 * 1024 * 1024))); }
   if (a === 'servers' && b) { need(method === 'POST', 'Method not allowed.', 405); return ok(segments[3] === 'error' ? service.servers.failed(runner, b, (await read('json', 8192)).message) : await service.servers.fromRunner(runner, b, await read('text', 2 * 1024 * 1024))); }

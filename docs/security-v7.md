@@ -344,7 +344,7 @@ Step = {
 
 ```json
 StepInput = {"phase": "fix", "action": "agent", "approval": "auto",
-  "agent": "any" | "opencode" | "claude" | "codex" | "codex-cloud" | "<name in the runner file>",   // agent, update, open
+  "agent": "any" | "opencode" | "claude" | "codex" | "<name in the runner file>",   // agent, update, open
   "runner": "any" | "run-…", "deliver": "patch" | "pr" | "push",                                   // agent, update
   "command": "restart-php", "params": {"site": "shop"}, "minutes": 60,                             // command: undo after that many minutes, when the command has an undo
   "connection": "con-…", "shield": "under_attack" | "ip_gate" | "block_path", "path": "/admin",    // shield, cloud_agent, webhook
@@ -379,7 +379,7 @@ Runner = {"id": "run-…", "name": "Studio Mac", "online": true, "last_seen_at":
   "servers": ["web-1"], "sandbox": "sandbox-exec" | "bwrap" | null, "job": {"id": "job-…", "title": "…"} | null, "created_at": "…"}
 ```
 
-The runner routes take the runner token only: `POST /runner/hello` (the lists above) → `{"runner": {"id", "name"}, "paused": false}`; `GET /runner/jobs?wait=25` → `{"job": Job | null}` (long poll, so a job starts in about a second); `POST /runner/jobs/{id}` `{"state": "running|done|failed", "note", "log", "summary", "result"}` → `{"cancel": false}`; `GET /runner/collector` → `{"script"}`; `POST /runner/servers/{name}` (text/plain collector report) and `/runner/servers/{name}/error` `{"message"}`. A runner that stays silent for 90 seconds loses its job. An agent job goes back to the queue once. A command never runs twice.
+The runner routes take the runner token only: `POST /runner/hello` (the lists above) → `{"runner": {"id", "name"}, "paused": false}`; `GET /runner/jobs?wait=25` → `{"job": Job | null}` (long poll, so a job starts in about a second); `POST /runner/jobs/{id}` `{"state": "running|done|failed", "note", "log", "summary", "result"}` → `{"cancel": false}`; `POST /runner/undone` `{"of": "job-…", "ok": true, "note"}` (a timed command ended by itself); `POST /runner/servers/{name}` (text/plain collector report) and `/runner/servers/{name}/error` `{"message"}`. `result.deliver` says how the change really went out: a runner may choose a more careful way than it was asked for. A runner does one long job (`agent`, `update`, `pentest`) and one short job (`command`, `undo`, `open`) at the same time. MonitorBot never sends a script to a runner: the collector is part of the runner. A runner that stays silent for 90 seconds loses its job. An agent job goes back to the queue once. A command never runs twice.
 
 ```json
 Job = {"id": "job-…", "kind": "agent|update|command|open|pentest|undo", "title": "…", "minutes": 30,
