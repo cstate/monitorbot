@@ -30,10 +30,11 @@ export class Heartbeats {
       this.store.data.heartbeats[site.id] = { createdAt: this.now() }; this.store.save();
     }
     const entry = this.store.data.heartbeats[site.id];
-    const last = entry.lastSuccess ?? entry.createdAt ?? entry.lastSignal;
-    const next = site.schedule ? new CronTime(site.schedule, site.timezone || 'UTC').getNextDateFrom(new Date(last)).toMillis() : last + site.period * 1000;
-    const due = entry.startedAt != null ? entry.startedAt + (site.maxRuntime || site.period) * 1000 + (site.grace || 0) * 1000
-      : next + (site.grace || 0) * 1000;
+    const last = entry.lastSuccess ?? entry.createdAt ?? entry.lastSignal, grace = (site.grace || 0) * 1000, zone = site.timezone || 'UTC';
+    const next = site.schedule ? new CronTime(site.schedule, zone).getNextDateFrom(new Date(last), zone).toMillis() : last + site.period * 1000;
+    const running = entry.startedAt != null, runtime = (site.maxRuntime || site.period) * 1000;
+    // A new start does not move the second deadline, so a job that starts again and again but never finishes goes down.
+    const due = running ? Math.min(entry.startedAt + runtime + grace, next + runtime + grace) : next + grace;
     return publishProbe(site, 'heartbeat', async () => {
       if (entry.action === 'fail') throw new Error('Job reported a failure');
       if (this.now() > due) throw new Error(entry.startedAt != null ? 'Job exceeded its completion window' : 'Expected heartbeat was not received');

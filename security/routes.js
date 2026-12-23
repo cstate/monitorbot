@@ -7,8 +7,8 @@ const id = /^[a-z0-9][a-z0-9-]{0,60}$/;
 
 // Maps /v1/security/... to the service. Returns { status, body }. Reading needs "security";
 // changing anything needs "admin" as well.
-export async function routeSecurity(service, { method, segments, query, body, principal }) {
-  authorize(principal, 'security');
+export async function routeSecurity(service, { method, segments, query, body, principal, console: host }) {
+  authorize(principal, 'security'); service.guide?.seenAt(host);
   const write = () => authorize(principal, 'admin');
   // A CI token (security + ci, no admin) reads, imports SARIF and starts cheap scans. It changes nothing else.
   const ciOnly = () => capabilities(principal).includes('ci') && !capabilities(principal).includes('admin');
@@ -17,7 +17,7 @@ export async function routeSecurity(service, { method, segments, query, body, pr
   // A stopped workspace refuses everything except reads.
   if (method !== 'GET' && service.planState() !== 'active') {
     // Undo, deny and stop take something away, so they work without a plan as well.
-    const removal = method === 'DELETE' || (head === 'responses' && ['undo', 'deny', 'stop'].includes(b));
+    const removal = method === 'DELETE' || (head === 'responses' && ['undo', 'deny', 'stop'].includes(b)) || (head === 'breaks' && b === 'open');
     if (service.planState() === 'stopped' || !removal) service.assertWritable();
   }
   const ok = (value, status = 200) => ({ status, body: value });
@@ -73,7 +73,7 @@ export async function routeSecurity(service, { method, segments, query, body, pr
     if (!a) {
       only('GET');
       return ok(service.list({ repo: query.get('repo') || undefined, state: query.has('state') ? query.get('state') : 'open', severity: query.get('severity') || undefined, kind: query.get('kind') || undefined,
-        asset: query.get('asset') || undefined, verdict: query.get('verdict') || undefined, reachability: query.get('reachability') || undefined, q: query.get('q') || undefined, limit: query.get('limit') || 50, cursor: query.get('cursor') || 0 }));
+        asset: query.get('asset') || undefined, verdict: query.get('verdict') || undefined, reachability: query.get('reachability') || undefined, threat: query.get('threat') || undefined, q: query.get('q') || undefined, limit: query.get('limit') || 50, cursor: query.get('cursor') || 0 }));
     }
     if (!b) {
       only('GET', 'PATCH');
@@ -143,6 +143,7 @@ export async function routeSecurity(service, { method, segments, query, body, pr
     if (a === 'collector') { only('GET'); return ok({ script: service.servers.collector() }); }
     if (!a) { only('GET', 'POST'); if (method === 'GET') return ok(service.servers.list()); write(); return ok(service.servers.create(body, principal), 201); }
     if (b === 'packages') { only('GET'); return ok(service.servers.packages(a)); }
+    if (b === 'check') { only('POST'); write(); return ok(await service.guide.tryServer(a)); }
     only('GET', 'PATCH', 'DELETE'); if (method === 'GET') return ok({ server: service.servers.get(a) });
     write(); return ok(method === 'PATCH' ? { server: service.servers.update(a, body, principal) } : service.servers.remove(a, principal));
   }
@@ -153,10 +154,28 @@ export async function routeSecurity(service, { method, segments, query, body, pr
     only('PATCH', 'DELETE'); return ok(method === 'PATCH' ? { domain: service.surface.update(a, body, principal) } : service.surface.remove(a, principal));
   }
   if (head === 'hosts') {
+    if (b === 'gate') { only('GET'); write(); return ok(await service.guide.gate(a)); }
     if (!a) { only('GET'); return ok(service.surface.listHosts({ domain: query.get('domain'), state: query.get('state'), q: query.get('q') })); }
     if (b === 'monitor') { only('POST'); write(); return ok(await service.surface.monitor(a, principal), 201); }
+    if (b === 'check') { only('POST'); write(); return ok({ host: await service.surface.check(a) }); }
     only('GET', 'PATCH'); if (method === 'GET') return ok({ host: service.surface.hostSummary(service.surface.host(a)) });
     write(); return ok({ host: service.surface.updateHost(a, body, principal) });
+  }
+  // ---------- the Threats tab (security/guide.js). The answers describe weak places, so a CI token cannot read them. ----------
+  if (['threats', 'devices', 'decoys', 'breaks', 'backup-job'].includes(head)) {
+    need(!ciOnly(), 'A CI token cannot read the threat list.', 403); const { guide } = service;
+    if (head === 'threats') {
+      if (!a) { only('GET', 'PATCH'); if (method === 'GET') return ok(guide.list()); write(); return ok(guide.update(body, principal)); }
+      if (b === 'check') { only('POST'); write(); return ok(await guide.recheck(a, principal), 202); }
+      if (b) known();
+      only('GET', 'PATCH'); if (method === 'GET') return ok({ threat: guide.get(a) }); write(); return ok({ threat: guide.change(a, body, principal) });
+    }
+    write();
+    if (head === 'devices') { only(...(a ? ['PATCH', 'DELETE'] : ['POST'])); return a && method === 'DELETE' ? ok(guide.removeDevice(a, principal)) : ok({ device: guide.saveDevice(a, body, principal) }, a ? 200 : 201); }
+    if (head === 'decoys') { only(a ? 'DELETE' : 'POST'); return a ? ok(guide.removeDecoy(a, principal)) : ok(guide.createDecoy(body, principal), 201); }
+    if (head === 'backup-job') { only('POST'); return ok(await guide.watchBackup(body, principal), 201); }
+    only('POST'); if (a && b !== 'open') known();
+    return a ? ok({ break: guide.endBreak(a, principal) }) : ok({ break: guide.startBreak(body, principal) }, 201);
   }
   if (head === 'suppliers') {
     if (!a) { only('GET', 'POST'); if (method === 'GET') return ok(service.news.list()); write(); return ok({ supplier: service.news.create(body, principal) }, 201); }

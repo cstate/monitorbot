@@ -65,11 +65,15 @@ export class AlertReceiver{
     if(alert.ok&&previous&&!this.records.dryRun)await this.oncall?.result({id:recordId,site:{name:binding.component}},{ok:true});
     results.push({id:recordId,ignored:true});continue;
    }
-   const result=await this.records.write({id:recordId,recordType:'incident',title:String(alert.title).slice(0,300),
+   // A status site that cannot be reached must not keep the page from the person on call.
+   const page=result=>this.records.dryRun?null:this.oncall?.result({id:recordId,site:{name:binding.component}},{ok:alert.ok,...(result?{publications:[result.record]}:{})});
+   let result;
+   try{result=await this.records.write({id:recordId,recordType:'incident',title:String(alert.title).slice(0,300),
     affected:[binding.component],severity:binding.severity || 'disrupted',state:alert.ok?'completed':'active',
     ...(!previous&&alert.date?{date:alert.date}:{})},
-    {id:previous?.id,expectedRevision:previous?.revision,requestKey:`alert:${binding.id}:${digest}:${index}`,fingerprint:digest,privateSource});
-   if(!this.records.dryRun)await this.oncall?.result({id:recordId,site:{name:binding.component}},{ok:alert.ok,publications:[result.record]});
+    {id:previous?.id,expectedRevision:previous?.revision,requestKey:`alert:${binding.id}:${digest}:${index}`,fingerprint:digest,privateSource});}
+   catch(error){if(!(error.status<500))await page();throw error;}
+   await page(result);
    results.push({id:recordId,state:result.record.state,dryRun:result.dryRun,replayed:!!result.replayed});
   }
   return {accepted:true,results};

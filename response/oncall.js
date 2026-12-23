@@ -3,13 +3,14 @@ import {serviceAccess} from '../api/access.js';
 import { requireValue } from '../api/errors.js';
 import {validateSchedule,who,shifts,routeMatches} from './schedule.js';
 import {calendar} from './calendar.js';
+import {assertEnvNames} from '../monitoring/env-names.js';
 
 const minute = 60000;
 const slug = /^[a-z0-9][a-z0-9-]{0,79}$/;
 function timestamp(value, name) { const parsed=Date.parse(value);requireValue(Number.isFinite(parsed),`Invalid ${name}.`);return parsed; }
 export class OnCall {
-  constructor({store,now=Date.now,deliver,dryRun=true,notify}) {
-    Object.assign(this,{store,now,deliver,dryRun,notify});
+  constructor({store,now=Date.now,deliver,dryRun=true,notify,checkEnv=[]}) {
+    Object.assign(this,{store,now,deliver,dryRun,notify,checkEnv});
     store.data.oncall ||= {members:{},schedules:{},routes:[],pages:{},covers:{},notifications:[],sent:{},lastTick:null};
     this.running=false;
     if(!dryRun)this.closeDryRunPages();
@@ -42,6 +43,7 @@ export class OnCall {
     requireValue(slug.test(input.id || '') && input.name,'Member needs an id and name.');
     requireValue(typeof input.email==='string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email),'Member needs an email address.');
     requireValue(input.push?.channel==='ntfy' && input.push.url,'Configure an ntfy push topic for on-call members.');
+    assertEnvNames(input.push,input.push.url,{principal,list:this.checkEnv,inUse:Object.values(this.data.members).map(m=>[m.push,m.push?.url])});
     const values=input.preferences?.reminders || [];
     requireValue(Array.isArray(values) && values.every(n=>Number.isFinite(n) && n>=0&&n<=10080),'Reminders are minutes before the shift.');
     requireValue(!input.preferences?.longRunning || input.preferences.longRunning.every(n=>Number.isFinite(n)&&n>0),'Long-running thresholds are positive minutes.');

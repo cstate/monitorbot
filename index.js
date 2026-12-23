@@ -39,7 +39,8 @@ if (!['cron', 'single', 'server'].includes(config.runningMethod)) throw new Erro
 if (config.runningMethod === 'server' && !apiConfig.enabled) throw new Error('Server mode requires MONITORBOT_API_ENABLED=true.');
 if (config.runningMethod === 'single' && apiConfig.enabled) throw new Error('Use cron or server mode when enabling the API.');
 if (config.runningMethod === 'cron' && (!Number.isFinite(config.checkInterval) || config.checkInterval < 1000)) throw new Error('checkInterval must be at least 1000 milliseconds.');
-const store = new StateStore(apiConfig.stateDirectory);
+// A CI job runs once and often stores only api-state.json between runs, so the check history stays in that file there.
+const store = new StateStore(apiConfig.stateDirectory, { inlineSamples: config.runningMethod === 'single' });
 const unlock = lockState(store.directory);
 process.env.MONITORBOT_STATE_DIR = store.directory;
 // Adopt the legacy incident state once, without changing the old file.
@@ -55,7 +56,7 @@ const records = new RecordService({ store, deployer: new Deployer(), dryRun: con
 const cloudNotify=cloudNotifier({send:createCloudWebhook({url:apiConfig.cloudWebhookUrl,secret:apiConfig.cloudWebhookSecret,dryRun:config.testMode}),members:()=>store.data.oncall?.members || {}});
 // Asks and pages also go to the chat channels and webhooks that want them.
 const teamNotify=teamNotifier({cloud:cloudNotify,events,store,members:()=>store.data.oncall?.members || {}});
-const oncall = new OnCall({store,dryRun:config.testMode,deliver:createDelivery(),notify:teamNotify});
+const oncall = new OnCall({store,dryRun:config.testMode,deliver:createDelivery(),notify:teamNotify,checkEnv:apiConfig.checkEnv});
 const asks=new Asks({store,notify:teamNotify});
 const devices=new DeviceAlerts({store,events});
 const skills=new Skills(apiConfig.skills);
@@ -64,7 +65,7 @@ const maintenance=new Maintenance({store,records,events});
 const slack=new SlackApp({store,records,oncall,coordination,maintenance,config:apiConfig.slack});
 const cycleTypes = { http: 'http-status', api: 'api-response', ssl: 'ssl-certificate', dns: 'dns-resolution',
   tcp: 'port-connectivity', port: 'port-connectivity', ping: 'ping', udp: 'udp-response' };
-const runtime = new MonitorRuntime({ config, store, events, oncall,
+const runtime = new MonitorRuntime({ config, store, events, oncall, checkEnv: apiConfig.checkEnv,
   hasOpenLocalCycle: monitor => new IncidentManager({ config, stateDirectory: store.directory }).hasOpenCycle(cycleTypes[monitor.type], monitor.site), checks: {
   http: httpMonitor, api: apiMonitor, udp: udpMonitor, tcp: portMonitor,
   ssl: sslMonitor, dns: dnsMonitor, port: portMonitor, ping: pingMonitor,
@@ -84,7 +85,7 @@ async function stop() {
   await security?.stop();
   if (server) await new Promise(resolve => { server.close(resolve); server.closeIdleConnections(); });
   await store.tail;
-  while (runtime.running || events.running || oncall.running || subscribers.running || publicMetrics.running || maintenance.running || slack.running || upstreams.running) await new Promise(resolve => setTimeout(resolve, 50));
+  while (runtime.running || events.running || oncall.running || subscribers.running || publicMetrics.running || records.running || maintenance.running || slack.running || upstreams.running) await new Promise(resolve => setTimeout(resolve, 50));
   unlock();
 }
 process.once('SIGTERM', () => { stop().then(() => process.exit(0)); });
@@ -115,6 +116,7 @@ try {
     slack.flush().catch(()=>console.error('Slack processing failed; inspect private state.'));
     maintenance.tick().catch(()=>console.error('Maintenance processing failed; inspect private state.'));
     oncall.tick().catch(() => console.error('On-call processing failed; inspect the private state and delivery configuration.'));
+    records.tick().catch(error => console.error('A record is not published yet; MonitorBot tries again: ' + error.message));
     asks.tick().catch(() => console.error('Ask expiry failed; inspect the private state.'));
     subscribers.flush().catch(() => console.error('Subscriber delivery remains queued; inspect private delivery configuration.'));
     publicMetrics.tick().catch(() => console.error('Metric collection failed; existing public data was retained.'));

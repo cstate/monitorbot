@@ -6,7 +6,8 @@ function json(name, fallback) {
 }
 const setting = name => (process.env[name] || '').trim();
 // The short form of a chat target: one address for each provider, as "<kind>-alerts".
-// MONITORBOT_ALERT_EVENTS chooses what they post, for example "all" or "checks,incidents,security".
+// MONITORBOT_ALERT_EVENTS chooses what they post, for example "checks,incidents" or "-asks".
+// MONITORBOT_ALERT_SEVERITY is the lowest severity of a security finding that they post.
 function withChatAlerts(targets) {
   if (!Array.isArray(targets)) return targets;
   const events = setting('MONITORBOT_ALERT_EVENTS').split(',').map(name => name.trim()).filter(Boolean), short = [];
@@ -15,7 +16,7 @@ function withChatAlerts(targets) {
   if (setting('MONITORBOT_NTFY_URL') && setting('MONITORBOT_NTFY_TOKEN')) short.find(target => target.kind === 'ntfy').tokenEnv = 'MONITORBOT_NTFY_TOKEN';
   if (setting('MONITORBOT_TELEGRAM_BOT_TOKEN') || setting('MONITORBOT_TELEGRAM_CHAT_ID')) short.push({ kind: 'telegram', tokenEnv: 'MONITORBOT_TELEGRAM_BOT_TOKEN', chat: setting('MONITORBOT_TELEGRAM_CHAT_ID'),
     ...(setting('MONITORBOT_TELEGRAM_THREAD_ID') ? { thread: setting('MONITORBOT_TELEGRAM_THREAD_ID') } : {}) });
-  return [...targets, ...short.map(target => ({ id: `${target.kind}-alerts`, ...target, ...(events.length ? { events } : {}) })).filter(target => !targets.some(other => other?.id === target.id))];
+  return [...targets, ...short.map(target => ({ id: `${target.kind}-alerts`, ...target, ...(events.length ? { events } : {}), ...(setting('MONITORBOT_ALERT_SEVERITY') ? { severity: setting('MONITORBOT_ALERT_SEVERITY').toLowerCase() } : {}) })).filter(target => !targets.some(other => other?.id === target.id))];
 }
 export default {
   enabled: process.env.MONITORBOT_API_ENABLED === 'true',
@@ -26,6 +27,10 @@ export default {
   tokens: json('MONITORBOT_API_TOKENS', process.env.MONITORBOT_API_TOKEN ? [
     { token: process.env.MONITORBOT_API_TOKEN, scopes: ['read', 'write', 'control'] },
   ] : []),
+  // Environment variables that checks and push topics from the API may name. See monitoring/env-names.js.
+  checkEnv: setting('MONITORBOT_CHECK_ENV').split(',').map(name => name.trim()).filter(Boolean),
+  // Reverse proxies whose X-Forwarded-For is believed, besides this computer. See api/clients.js.
+  trustedProxies: setting('MONITORBOT_TRUSTED_PROXIES').split(',').map(name => name.trim()).filter(Boolean),
   workers:json('MONITORBOT_WORKERS',[]),
   team: {enabled:process.env.MONITORBOT_LOCAL_SIGNIN==='true',secureCookie:process.env.MONITORBOT_SESSION_SECURE!=='false',proxy:{enabled:process.env.MONITORBOT_IDENTITY_PROXY_ENABLED==='true',secret:process.env.MONITORBOT_IDENTITY_PROXY_SECRET,users:json('MONITORBOT_IDENTITY_PROXY_USERS',{}),trustedAddresses:json('MONITORBOT_IDENTITY_PROXY_ADDRESSES',['127.0.0.1','::1'])}},
   hooks: json('MONITORBOT_INBOUND_HOOKS', []),

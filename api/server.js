@@ -18,6 +18,7 @@ import { providers, previewImport, suggestServiceURL } from '../imports/provider
 import { routeMachine, routeSecurity } from '../security/routes.js';
 import { signatureMatches } from '../security/github.js';
 import { PlanLimits } from './limits.js';
+import { clientAddress, clientGroup, trustedProxies } from './clients.js';
 
 function equal(a, b) {
   return timingSafeEqual(createHash('sha256').update(String(a)).digest(), createHash('sha256').update(String(b)).digest());
@@ -64,20 +65,26 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
   const alertReceiver=new AlertReceiver({records,oncall,bindings:config.integrations || []});
   const mailIntake=new MailIntake({records,oncall,sources:config.mailSources || []});
   const migrations=new MigrationService({store,records,runtime,subscribers});
-  const clients = new Map();
+  const clients = new Map(), trustedProxy = trustedProxies(config.trustedProxies);
   const rate = config.rateLimit || 120;
   const server = http.createServer({ maxHeaderSize: 16384 }, async (req, res) => {
     try {
       const pathname = new URL(req.url, 'http://localhost').pathname;
       let actor;res.once('finish',()=>{if(actor&&['POST','PATCH','DELETE','PUT'].includes(req.method))team.audit({principal:actor.id,action:req.method+' '+pathname,status:res.statusCode}).catch(()=>console.error('Private audit checkpoint failed.'));});
-      const ip = req.socket.remoteAddress;
+      const ip = clientAddress(req, trustedProxy);
       const workerClient=pathname.startsWith('/v1/workers/')&&workers?.authenticate(req.headers.authorization);
       // A runner or a server that sends reports has its own token and its own rate limit.
       const machine=security&&/^\/v1\/security\/(?:runner(?:\/|$)|servers\/report$)/.test(pathname),machineClient=machine&&(security.runners.authenticate(req.headers.authorization)||security.servers.authenticate(req.headers.authorization));
-      const clientKey=machineClient?'machine:'+machineClient.id:workerClient?'worker:'+workerClient.id+':'+ip:ip;
+      // Who calls comes first, so requests without a valid token can never use up the limit of a person, a token or a job.
+      const authorization = req.headers.authorization || '';
+      const principal = authorization?tokens.find(t => equal(authorization, `Bearer ${t.token}`)):await team.principal(req) || team.proxy(req);
+      const heartbeat = pathname.match(/^\/v1\/heartbeats\/([a-z0-9-]+)\/([^/]+)(?:\/(start|success|fail))?$/), beat = heartbeat && runtime.monitors.find(m => m.id === heartbeat[1] && m.type === 'heartbeat');
+      const signed = pathname.match(/^\/v1\/(?:hooks\/[a-z0-9-]+|slack\/commands|auth\/login)$/);
+      const known=machineClient?'machine:'+machineClient.id:workerClient?'worker:'+workerClient.id+':'+ip:principal?'principal:'+principal.id:beat&&equal(beat.site.secret,heartbeat[2])?'heartbeat:'+beat.id:null;
+      const clientKey=known || (signed?signed[0]+' ':'')+clientGroup(ip);
       const now = Date.now();
       for (const [key, value] of clients) if (value.until <= now) clients.delete(key);
-      requireValue(clients.has(clientKey) || clients.size < 10000, 'Too many clients.', 429);
+      requireValue(known || clients.has(clientKey) || clients.size < 10000, 'Too many clients.', 429);
       const client = clients.get(clientKey) || { count: 0, until: now + 60000 }; clients.set(clientKey, client);
       requireValue(++client.count <= rate, 'Rate limit exceeded.', 429);
       const origin=req.headers.origin;
@@ -114,6 +121,7 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
         '/dashboard/security-servers.mjs':['security-servers.mjs','text/javascript; charset=utf-8'],
         '/dashboard/security-surface.mjs':['security-surface.mjs','text/javascript; charset=utf-8'],
         '/dashboard/security-tests.mjs':['security-tests.mjs','text/javascript; charset=utf-8'],
+        '/dashboard/security-threats.mjs':['security-threats.mjs','text/javascript; charset=utf-8'],
         '/dashboard/security-setup.mjs':['security-setup.mjs','text/javascript; charset=utf-8'],
         '/dashboard/sw.js':['sw.js','text/javascript; charset=utf-8'],
         '/dashboard/manifest.webmanifest':['manifest.webmanifest','application/manifest+json'],
@@ -123,12 +131,13 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
         const [file,type]=dashboardAssets[pathname];res.writeHead(200,{'Content-Type':type,'Cache-Control':'no-store'});
         res.end(fs.readFileSync(new URL('../dashboard/'+file,import.meta.url)));return;
       }
-      const heartbeat = pathname.match(/^\/v1\/heartbeats\/([a-z0-9-]+)\/([^/]+)(?:\/(start|success|fail))?$/);
       if (heartbeat && ['GET','HEAD','POST'].includes(req.method)) {
-        const monitor = runtime.monitors.find(m => m.id === heartbeat[1] && m.type === 'heartbeat');
-        requireValue(monitor, 'Heartbeat not found.', 404);
-        return send(res, 200, await runtime.heartbeats.signal(monitor.site, heartbeat[2], heartbeat[3]));
+        requireValue(beat, 'Heartbeat not found.', 404);
+        return send(res, 200, await runtime.heartbeats.signal(beat.site, heartbeat[2], heartbeat[3]));
       }
+      // A decoy (security/guide.js) answers like any wrong address, so nobody learns that it is one.
+      const decoy = pathname.match(/^\/d\/([A-Za-z0-9_-]{24})$/);
+      if (decoy) { security?.guide.opened(decoy[1], { ip: req.socket.remoteAddress, forwarded: req.headers['x-forwarded-for'], agent: req.headers['user-agent'] }); return send(res, 404, { error: 'Not found' }); }
       const hook = hooks.find(h => pathname === `/v1/hooks/${h.id}`);
       if (hook && req.method === 'POST') {
         // Authentication precedes JSON parsing. HMAC uses the exact transmitted bytes.
@@ -187,8 +196,6 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
           if(!held.signal.aborted)send(res,result.status,result.body);return;
         }finally{res.off('close',left);if(!req.socket.destroyed)req.socket.setTimeout(server.timeout);}
       }
-      const authorization = req.headers.authorization || '';
-      const principal = authorization?tokens.find(t => equal(authorization, `Bearer ${t.token}`)):await team.principal(req) || team.proxy(req);
       actor=principal;
       requireValue(principal, 'Bearer authentication required.', 401);
       // Plan limits. Cloud sends them signed. Every signed-in token can read them.
@@ -220,7 +227,7 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
         let parsed={};
         if(['POST','PATCH','PUT'].includes(req.method)&&(req.headers['content-length']!=='0'||req.headers['content-type']))
           ({parsed}=await body(req,segments[2]==='sarif'?config.maxImportBytes || 10*1024*1024:config.maxBodyBytes || 131072));
-        const result=await routeSecurity(security,{method:req.method,segments,query,body:parsed,principal});
+        const result=await routeSecurity(security,{method:req.method,segments,query,body:parsed,principal,console:req.headers['x-forwarded-host'] || req.headers.host});
         return send(res,result.status,result.body);
       }
       if(req.method==='GET'&&pathname==='/v1/auth/me')return send(res,200,{user:{id:principal.id,name:principal.name || principal.id,role:principal.role || null,memberId:principal.memberId || null,scopes:principal.scopes}});
@@ -267,7 +274,7 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
         if(req.method==='GET'&&pathname==='/v1/migrations/export')return send(res,200,migrations.export({includeSecrets:new URL(req.url,'http://localhost').searchParams.get('includeSecrets')==='true'}));
         requireValue(req.method==='POST','Method not allowed.',405);const {parsed}=await body(req,config.maxImportBytes || 10*1024*1024);
         if(pathname==='/v1/migrations/preview')return send(res,200,migrations.preview(parsed.document));
-        if(pathname==='/v1/migrations/apply')return send(res,200,await migrations.apply(parsed.document,{expectedHash:parsed.expectedHash}));
+        if(pathname==='/v1/migrations/apply')return send(res,200,await migrations.apply(parsed.document,{expectedHash:parsed.expectedHash,principal}));
         throw new ApiError(404,'Endpoint not found.');
       }
       const mailSource=pathname.match(/^\/v1\/mail\/([a-z0-9-]+)$/);
@@ -362,7 +369,7 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
         requireValue(principal.scopes.includes('control'), 'Monitor definitions require control scope.', 403);
         if (req.method === 'GET') return send(res, 200, { monitor: runtime.definition(monitorDefinition[1]) });
         if (req.method === 'DELETE') return send(res, 200, await runtime.archive(monitorDefinition[1]));
-        const { parsed } = await body(req, config.maxBodyBytes || 131072); return send(res, 200, await runtime.update(monitorDefinition[1], parsed));
+        const { parsed } = await body(req, config.maxBodyBytes || 131072); return send(res, 200, await runtime.update(monitorDefinition[1], parsed, principal));
       }
       const monitorLifecycle = pathname.match(/^\/v1\/monitors\/([a-z0-9-]+)\/(clone|archive|restore)$/);
       if (monitorLifecycle && req.method === 'POST') {
@@ -387,7 +394,7 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
         const {parsed}=await body(req,config.maxImportBytes || 10*1024*1024);
         const incoming=Array.isArray(parsed.monitors)?parsed.monitors:[parsed];
         monitorRoom(incoming.filter(m=>!(m&&runtime.monitors.some(x=>x.id===m.id)||m&&store.data.monitorArchives?.[m.id])).length);
-        return send(res,201,await runtime.addMonitors(parsed.monitors || [parsed]));
+        return send(res,201,await runtime.addMonitors(parsed.monitors || [parsed],principal));
       }
       const metric = pathname.match(/^\/v1\/monitors\/([a-z0-9-]+)\/(uptime|metrics)$/);
       if (req.method === 'GET' && metric) {

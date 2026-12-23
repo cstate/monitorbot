@@ -71,7 +71,8 @@ export class Responses {
   }
 
   // ---------- rules ----------
-  parseStep(input, { trusted = false } = {}) {
+  // endless: a person may start a gate without an end. A rule may not.
+  parseStep(input, { trusted = false, endless = false } = {}) {
     need(input && typeof input === 'object' && !Array.isArray(input), 'A step must be an object.');
     need(actions.includes(input.action), `action must be ${actions.join(', ')}.`);
     const step = { phase: input.phase || (input.action === 'shield' ? 'contain' : ['page', 'webhook'].includes(input.action) ? 'tell' : 'fix'), action: input.action, approval: input.approval || 'auto' };
@@ -83,7 +84,7 @@ export class Responses {
       need(word.test(input.command || ''), 'Name the command as it is in the runner file.'); step.command = input.command; step.params = {};
       for (const [key, value] of Object.entries(input.params || {})) { need(word.test(key) && typeof value === 'string' && /^[\w.@:/+=, -]{0,200}$/.test(value) && !value.startsWith('-'), 'A command parameter has letters, digits and . _ : / @ + = , - only.'); step.params[key] = value; }
     }
-    if (['command', 'shield'].includes(step.action) && (input.minutes !== undefined && input.minutes !== null || step.action === 'shield')) { step.minutes = input.minutes ?? 60; need(Number.isInteger(step.minutes) && step.minutes >= 5 && step.minutes <= 1440, 'minutes is 5 to 1440.'); }
+    if (['command', 'shield'].includes(step.action) && (input.minutes !== undefined && input.minutes !== null || step.action === 'shield')) { step.minutes = endless && input.minutes === null && input.shield === 'ip_gate' ? null : input.minutes ?? 60; need(step.minutes === null || Number.isInteger(step.minutes) && step.minutes >= 5 && step.minutes <= 1440, 'minutes is 5 to 1440.'); }
     if (['cloud_agent', 'shield', 'webhook'].includes(step.action)) {
       const connection = this.s.store.main.connections[input.connection]; need(connection, 'Choose a connection for this step.'); step.connection = connection.id;
       need({ cloud_agent: ['copilot', 'cursor', 'github_workflow'], shield: ['cloudflare'], webhook: ['webhook'] }[step.action].includes(connection.kind), 'That connection cannot do this step.');
@@ -170,7 +171,7 @@ export class Responses {
     }
     need(Array.isArray(input.steps) && input.steps.length && input.steps.length <= 8, 'A response has 1 to 8 steps.');
     const { key, action, ...kept } = signal;
-    return this.summary(this.begin({ key: key || `manual:${newId('m')}`, title, signal: kept, steps: input.steps.map(step => this.parseStep(step)), rule: null, by: this.s.who(principal), principal }));
+    return this.summary(this.begin({ key: key || `manual:${newId('m')}`, title, signal: kept, steps: input.steps.map(step => this.parseStep(step, { endless: true })), rule: null, by: this.s.who(principal), principal }));
   }
   begin({ key, title, signal, steps, rule: source, by, principal }) {
     const response = { id: newId('rsp'), key, title: clip(title, 200).replace(/\s+/g, ' '), signal, rule: source, by, state: 'running', approved: by !== 'rule', created_at: this.now(), started_at: null, ended_at: null, reaction_ms: null, watch: null, events: [],
@@ -181,7 +182,8 @@ export class Responses {
     this.trim(); this.advance(response); this.s.store.save();
     return response;
   }
-  trim() { const old = this.all.all().filter(entry => ended.has(entry.state)).sort((a, b) => a.created_at.localeCompare(b.created_at)); for (const entry of old.slice(0, Math.max(0, old.length - 500))) this.all.delete(entry.id);
+  // A response whose shield is still up stays, because only it can end the shield.
+  trim() { const old = this.all.all().filter(entry => ended.has(entry.state) && !entry.steps.some(step => step.undo && !step.lowered)).sort((a, b) => a.created_at.localeCompare(b.created_at)); for (const entry of old.slice(0, Math.max(0, old.length - 500))) this.all.delete(entry.id);
     const handled = this.s.store.main.handled; for (const [key, value] of Object.entries(handled)) if (this.s.now() - value.at > 2 * DAY) delete handled[key]; }
   stepTitle(step, signal) {
     const where = signal.server_id || signal.host || signal.repo_id || '', way = { push: 'push it', pr: 'open a pull request', patch: 'show the diff' }[step.deliver], who = step.agent && step.agent !== 'any' ? step.agent : 'an agent';
@@ -191,7 +193,7 @@ export class Responses {
       case 'command': return `Run "${step.command}"${where ? ` for ${where}` : ''}`;
       case 'open': return `Open ${who === 'an agent' ? 'an agent' : who} on your Mac`;
       case 'cloud_agent': return `Start ${this.s.store.main.connections[step.connection]?.name || 'a cloud agent'}`;
-      case 'shield': return `${shields[step.shield]?.title || step.shield} for ${step.minutes} minutes`;
+      case 'shield': return `${shields[step.shield]?.title || step.shield}${step.minutes === null ? '' : ` for ${step.minutes} minutes`}`;
       case 'webhook': return `Call ${this.s.store.main.connections[step.connection]?.name || 'a webhook'}`;
       default: return 'Page the person on call';
     }
@@ -305,7 +307,7 @@ export class Responses {
     }
     const connection = this.s.store.main.connections[step.connection];
     if (!connection) { step.state = 'blocked'; step.note = 'The connection was removed. Choose another one in the rule.'; return; }
-    if (step.action === 'shield') return this.remote(response, step, () => this.s.connections.raise(connection, step, response.signal));
+    if (step.action === 'shield') return this.remote(response, step, () => this.s.connections.raise(connection, step, response.signal).then(answer => { this.retest(response, step); return answer; }));
     if (step.action === 'webhook') return this.remote(response, step, () => this.s.connections.call(connection, this.summary(response)));
     return this.remote(response, step, () => this.s.connections.startAgent(connection, this.jobFor(response, { ...step, action: 'agent', deliver: 'pr' })));
   }
@@ -422,9 +424,11 @@ export class Responses {
   lower(response, step) {
     const connection = this.s.store.main.connections[step.connection]; step.lowered = true; this.all.touch(response.id);
     Promise.resolve().then(() => { need(connection, 'The connection was removed. Take the shield down at the provider.'); return this.s.connections.lower(connection, step.undo); })
-      .then(() => { step.state = 'undone'; step.note = 'Ended'; this.event(response, `Ended: ${step.title}`); }, error => { step.lowered = false; step.tries = (step.tries || 0) + 1; step.undo_at = new Date(this.s.now() + 2 * MINUTE).toISOString(); step.note = 'Could not end: ' + clean(error.message, 200); if (step.tries === 3) this.tell(response, `Could not end: ${step.title}`, 'high'); })
+      .then(() => { this.retest(response, step); step.state = 'undone'; step.note = 'Ended'; this.event(response, `Ended: ${step.title}`); }, error => { step.lowered = false; step.tries = (step.tries || 0) + 1; step.undo_at = new Date(this.s.now() + 2 * MINUTE).toISOString(); step.note = 'Could not end: ' + clean(error.message, 200); if (step.tries === 3) this.tell(response, `Could not end: ${step.title}`, 'high'); })
       .then(() => { this.all.touch(response.id); this.s.store.save(); }).catch(() => {});
   }
+  // A gate counts only after cState tried the page from outside. Cloudflare needs a few seconds for a new rule.
+  retest(response, step) { if (step.shield === 'ip_gate' && response.signal.host) setTimeout(() => this.s.surface.visit(response.signal.host).catch(() => {}), 8000).unref(); }
   stop(id, principal) {
     const response = this.find(id); need(!ended.has(response.state), 'This response has ended.', 409);
     for (const job of Object.values(this.s.store.main.jobs)) if (job.response_id === id && ['queued', 'running'].includes(job.state)) { job.state = 'stopped'; job.ended_at = this.now(); }

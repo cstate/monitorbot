@@ -4,10 +4,11 @@ import { MonitorMetrics } from '../monitoring/metrics.js';
 import { Heartbeats } from '../monitoring/heartbeats.js';
 import { randomBytes } from 'node:crypto';
 import { redactDefinition, preserveRedactions } from '../monitoring/diagnostics.js';
+import { assertEnvNames } from '../monitoring/env-names.js';
 
 export class MonitorRuntime {
-  constructor({ config, checks, store, events, oncall, hasOpenLocalCycle = () => false }) {
-    Object.assign(this, { config, checks, store, events, oncall, hasOpenLocalCycle });
+  constructor({ config, checks, store, events, oncall, hasOpenLocalCycle = () => false, checkEnv = [] }) {
+    Object.assign(this, { config, checks, store, events, oncall, hasOpenLocalCycle, checkEnv });
     this.running = false;
     this.lastRun = null;
     this.monitors = [];
@@ -44,14 +45,19 @@ export class MonitorRuntime {
       try { const result = action(); this.store.save(); return result; } catch (error) { this.store.data = before; this.monitors = monitors; throw error; }
     });
   }
-  async update(id, changes) {
+  // Without a principal the caller is MonitorBot itself.
+  assertCredentials(site, principal) {
+    const stored = [...this.monitors, ...Object.values(this.store.data.monitorArchives || {})];
+    assertEnvNames(site, site.url, { principal, list: this.checkEnv, inUse: stored.map(m => [m.site, m.site.url]) });
+  }
+  async update(id, changes, principal) {
     requireValue(changes && typeof changes === 'object' && !Array.isArray(changes), 'Supply monitor changes.');
     return this.registryChange(() => {
       const monitor = this.find(id), type = monitor.type === 'port' ? 'tcp' : monitor.type;
       this.assertNoPreparedWorkerResult(id);
       requireValue(!changes.id || changes.id === id, 'Monitor id cannot change; clone it instead.');
       requireValue(!changes.type || changes.type === type, 'Monitor type cannot change; clone it instead.');
-      const next = validateMonitor({ ...monitor.site, ...preserveRedactions(changes, monitor.site), id, type });this.validateWorkers?.(next);
+      const next = validateMonitor({ ...monitor.site, ...preserveRedactions(changes, monitor.site), id, type });this.validateWorkers?.(next);this.assertCredentials(next, principal);
       if (!!monitor.site.workers?.length !== !!next.workers?.length) {
         const remote = this.store.data.workerState?.monitors[id];
         requireValue(!remote?.recordId || this.store.data.records[remote.recordId]?.state !== 'active',
@@ -109,9 +115,9 @@ export class MonitorRuntime {
       return { monitor: this.definition(id), restored: true, paused: true };
     });
   }
-  async addMonitors(inputs) {
+  async addMonitors(inputs, principal) {
     requireValue(Array.isArray(inputs) && inputs.length > 0 && inputs.length <= 1000, 'Supply 1–1000 monitors.');
-    const sites = inputs.map(validateMonitor);for(const site of sites)this.validateWorkers?.(site);
+    const sites = inputs.map(validateMonitor);for(const site of sites){this.validateWorkers?.(site);this.assertCredentials(site,principal);}
     requireValue(new Set(sites.map(s=>s.id)).size === sites.length, 'Duplicate monitor ids.');
     const added=sites.filter(s=>!this.monitors.some(m=>m.id===s.id) && !this.store.data.monitorArchives?.[s.id]);
     await this.store.exclusive(() => {

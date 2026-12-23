@@ -87,7 +87,7 @@ async function loadProviders(){
  const update=()=>{$('#provider-docs').href=providers.find(p=>p.id===select.value).docs;preview=null;$('#apply-import').disabled=true;};select.addEventListener('change',update);update();
 }
 document.querySelectorAll('[data-view]').forEach(button=>button.addEventListener('click',async()=>{
- if(button.hidden)return;history.replaceState(null,'','#'+button.dataset.view);$('#mobile-view').value=button.dataset.view;
+ if(button.hidden)return;history.replaceState(null,'',(button.dataset.view==='security'?'':location.pathname)+'#'+button.dataset.view);$('#mobile-view').value=button.dataset.view;
  show('');
  document.querySelectorAll('[data-view]').forEach(b=>b.removeAttribute('aria-current'));button.setAttribute('aria-current','page');
  document.querySelectorAll('[data-panel]').forEach(panel=>panel.hidden=panel.dataset.panel!==button.dataset.view);updateAge();

@@ -7,9 +7,12 @@ function inspectSslCertificate(options, connect = tls.connect) {
 	return new Promise((resolve) => {
 		let settled = false;
 		let socket;
+		// A timer for the whole check. An idle timeout starts again with every byte that a slow server sends.
+		const timer = setTimeout(() => { socket?.destroy(); finish({ error: new Error('SSL check timed out') }); }, 15000);
 		const finish = (result) => {
 			if (settled) return;
 			settled = true;
+			clearTimeout(timer);
 			resolve(result);
 		};
 
@@ -24,7 +27,6 @@ function inspectSslCertificate(options, connect = tls.connect) {
 				}
 			});
 			socket.once('error', (error) => finish({ error }));
-			socket.setTimeout?.(15000, () => { socket.destroy(); finish({ error: new Error('SSL check timed out') }); });
 		} catch (error) {
 			finish({ error });
 		}

@@ -14,6 +14,8 @@ const emptyMain = () => ({
   },
   // Rules are null until the first start writes the built-in ones. handled remembers which signal had a response, and when.
   rules: null, handled: {}, jobs: {}, runners: {}, connections: {}, domains: {}, suppliers: {}, hidden_suppliers: [], news: [], feeds: {}, asset_findings: {}, log: [],
+  // The Threats tab (security/guide.js): answers, ticks, accepted risks, devices, decoys and breaks. gone holds hosts that left DNS. self is the address of this MonitorBot as others see it.
+  threats: { answers: {}, steps: {}, accepted: {}, hidden: {}, gone: {}, devices: [], decoys: [], breaks: [], backup: null, self: null },
 });
 const emptyRepo = () => ({ findings: {}, components: [], scans: [], inventory: { hashes: {}, structure: null }, events: [] });
 
@@ -70,7 +72,7 @@ export class SecurityStore {
     const saved = readJson(this.file, null);
     const base = emptyMain();
     this.main = saved ? { ...base, ...saved, settings: { ...base.settings, ...saved.settings, budgets: { ...base.settings.budgets, ...saved.settings?.budgets }, alerts: { ...base.settings.alerts, ...saved.settings?.alerts }, autonomy: { ...base.settings.autonomy, ...saved.settings?.autonomy } },
-      watch: { ...base.watch, ...saved.watch }, github: { ...base.github, ...saved.github } } : base;
+      watch: { ...base.watch, ...saved.watch }, github: { ...base.github, ...saved.github }, threats: { ...base.threats, ...saved.threats } } : base;
     for (const kind of ['responses', 'servers', 'hosts', 'tests']) this[kind] = new Collection(path.join(this.directory, kind));
     this.os = new Cache(path.join(this.directory, 'os-advisories.json'));
     this.repoCache = new Map();

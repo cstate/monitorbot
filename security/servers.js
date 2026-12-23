@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import { cvss3, severityFromScore } from './advisories.js';
 import { Assets } from './assets.js';
+import { quantumSsh } from './quantum.js';
 import { compareVersions, mapLimit, need, nowISO, sha, severityRank } from './util.js';
 
 const DAY = 86400000, collector = new URL('./collector.sh', import.meta.url);
@@ -50,8 +51,9 @@ const known = [
   [/^docker(-ce)?$/, 'Docker', null, 'docker-engine'], [/^caddy$/, 'Caddy', 'caddy', null], [/^haproxy$/, 'HAProxy', 'haproxy', 'haproxy'], [/^traefik$/, 'Traefik', 'traefik', 'traefik'], [/^python$/, 'Python', 'python', 'python'], [/^golang$/, 'Go', 'golang', 'go'], [/^pg$/, 'PostgreSQL', 'postgresql', 'postgresql'], [/^sudo$/, 'sudo', null, null],
 ];
 const nameOf = value => known.find(([pattern]) => pattern.test(value)) || null;
-const risky = { 5432: 'PostgreSQL', 3306: 'MySQL', 6379: 'Redis', 11211: 'memcached', 27017: 'MongoDB', 9200: 'Elasticsearch', 2375: 'Docker without a password', 5984: 'CouchDB', 8086: 'InfluxDB', 1433: 'SQL Server', 9000: 'PHP-FPM or an admin page', 15672: 'RabbitMQ', 2379: 'etcd', 10250: 'Kubernetes', 6443: 'Kubernetes', 5601: 'Kibana', 8500: 'Consul' };
-const isPrivate = address => /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(address) || /^(::1|fe80|f[cd])/i.test(address);
+const risky = { 5432: 'PostgreSQL', 3306: 'MySQL', 6379: 'Redis', 11211: 'memcached', 27017: 'MongoDB', 9200: 'Elasticsearch', 2375: 'Docker without a password', 5984: 'CouchDB', 8086: 'InfluxDB', 1433: 'SQL Server', 9000: 'PHP-FPM or an admin page', 15672: 'RabbitMQ', 2379: 'etcd', 10250: 'Kubernetes', 6443: 'Kubernetes', 5601: 'Kibana', 8500: 'Consul', 4000: 'LiteLLM or a development server', 5678: 'n8n', 7860: 'Gradio or Langflow', 8188: 'ComfyUI', 11434: 'Ollama' };
+// 0.0.0.0 and :: stand for every network here, so they are not private.
+export const isPrivate = address => /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(address) || /^(::1|fe80|f[cd])/i.test(address);
 
 export function parseReport(text) {
   need(typeof text === 'string' && text.length <= 2 * 1024 * 1024, 'The report is too large.', 413);
@@ -71,6 +73,7 @@ export class Servers {
   constructor(service) { this.s = service; this.matching = false; this.looking = new Map(); }
   get all() { return this.s.store.servers; }
   find(id) { const server = this.all.get(String(id)); need(server, 'Server not found.', 404); return server; }
+  label(port) { return risky[port] || null; }
   asset(server) { return { type: 'server', id: server.id, name: server.name, kind: 'server' }; }
   collector() { return fs.readFileSync(collector, 'utf8'); }
 
@@ -153,14 +156,18 @@ export class Servers {
     const listed = new Set();
     for (const row of report.listeners) {
       const label = risky[row.port]; if (!label || isPrivate(row.address) || listed.has(row.port) || (server.expected?.listeners || []).some(entry => entry === `${row.address}:${row.port}` || entry === String(row.port))) continue;
-      listed.add(row.port); const reach = !guarded || open(row.port);
+      // A port that answered cState from outside is open, whatever the firewall says. Docker goes around ufw.
+      const answers = !!server.outside && !server.outside.same && server.outside.open.includes(row.port);
+      listed.add(row.port); const reach = !guarded || open(row.port) || answers;
       add('listener', String(row.port), reach ? 'high' : 'low', reach ? `${label} listens for the whole internet (port ${row.port})` : `Only the firewall protects ${label} (port ${row.port})`,
-        `${row.process || 'A program'} listens on ${row.address}:${row.port}. ${reach ? 'No firewall rule stops other networks.' : `${report.firewall.name} is active and has no rule that opens it. One wrong rule would open it.`}`, `Let it listen on 127.0.0.1 or on the private network only, then restart it.`);
+        `${row.process || 'A program'} listens on ${row.address}:${row.port}. ${answers && guarded && !open(row.port) ? `${report.firewall.name} is active, but the port answers from outside. Docker opens ports past ufw.` : reach ? 'No firewall rule stops other networks.' : `${report.firewall.name} is active and has no rule that opens it. One wrong rule would open it.`}`, `Let it listen on 127.0.0.1 or on the private network only, then restart it.`);
     }
     if (report.firewall && !guarded) add('firewall', 'off', 'medium', 'The firewall is off', `${report.firewall.name} is installed and not active.`, 'Allow SSH first, then turn the firewall on.');
     if (report.ssh.passwordauthentication === 'yes') add('ssh', 'password', 'high', 'SSH accepts passwords', 'Automated attacks guess passwords all day.', 'Set "PasswordAuthentication no" after you check that your key works.');
     if (report.ssh.permitrootlogin === 'yes' && report.ssh.passwordauthentication === 'yes') add('ssh', 'root', 'high', 'Root can sign in with a password', null, 'Set "PermitRootLogin prohibit-password" or "no".');
     if (report.ssh.permitemptypasswords === 'yes') add('ssh', 'empty', 'critical', 'SSH accepts empty passwords', null, 'Set "PermitEmptyPasswords no".');
+    const exchanges = report.ssh.kexalgorithms || server.outside?.exchanges;
+    if (exchanges && !quantumSsh(exchanges)) add('quantum', 'ssh', 'low', 'SSH has no post-quantum key exchange', 'Sessions that someone stores today can be opened later with a quantum computer.', 'Update OpenSSH to 9.0 or newer. If it is new enough, remove the old KexAlgorithms line from the settings.');
     const outside = (server.software || []).filter(item => item.auto_update === false && item.where === 'system');
     if (!report.auto.on) add('updates', 'off', 'medium', 'Security updates are not automatic', 'Nothing installs security updates on its own.', ['ubuntu', 'debian'].includes(report.os.name) ? 'Install unattended-upgrades and turn it on, or let a cState runner do it with the command "update-packages".' : 'Turn on automatic security updates.');
     else if (outside.length) add('updates', 'sources', 'medium', `${outside.map(item => item.name).filter((name, index, all) => all.indexOf(name) === index).join(', ')} ${outside.length > 1 ? 'are' : 'is'} not updated automatically`, `They come from ${[...new Set(outside.map(item => item.source))].join(', ')}. The automatic updates of this server cover only the system's own packages.`, 'Add these sources to Unattended-Upgrade::Origins-Pattern, or let a cState runner do it with the command "update-packages".');
@@ -176,7 +183,7 @@ export class Servers {
     return out;
   }
   settle(server, entries) {
-    const outcome = this.s.assets.reconcile(this.asset(server), ['listener', 'firewall', 'ssh', 'updates', 'restart', 'new-key', 'new-user', 'new-job', 'new-program'], entries);
+    const outcome = this.s.assets.reconcile(this.asset(server), ['listener', 'firewall', 'ssh', 'updates', 'restart', 'new-key', 'new-user', 'new-job', 'new-program', ...(server.report?.ssh.kexalgorithms || server.outside?.exchanges ? ['quantum'] : [])], entries);
     this.react(server, outcome.opened);
   }
   react(server, opened) {

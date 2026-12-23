@@ -1,4 +1,4 @@
-const sensitive = /authorization|cookie|password|passwd|secret|token|api[-_]?key/i;
+export const sensitive = /authorization|cookie|password|passwd|secret|token|api[-_]?key/i;
 export function requestSecrets(site, env = process.env) {
   const values = [];
   const walk = value => { if (!value || typeof value !== 'object') return;
@@ -23,7 +23,7 @@ export function redactDefinition(site) {
     if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k,v]) => [k, walk(v,k)]));
     if (typeof value === 'string') {
       if (secrets.some(s => s.length >= 3 && value.includes(s))) return '[redacted]';
-      if (/^https?:/.test(value)) { const url = new URL(value); if ([...url.searchParams.keys()].some(k => sensitive.test(k))) return '[redacted]'; }
+      if (/^https?:/.test(value) && URL.canParse(value)) { const url = new URL(value); if ([...url.searchParams.keys()].some(k => sensitive.test(k))) return '[redacted]'; }
     }
     return value;
   }; return walk(site);

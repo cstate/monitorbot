@@ -92,7 +92,9 @@ export class Connections {
 
   // ---------- shields ----------
   async raise(entry, step, signal) {
-    const until = new Date(this.s.now() + step.minutes * 60000).toISOString(), note = `Up until ${until.slice(11, 16)} UTC`;
+    // Only a gate for one host can stay without an end. A person ends it.
+    const endless = step.minutes === null; need(!endless || (step.shield === 'ip_gate' && signal.host), 'A shield without an end needs one site.', 409);
+    const until = endless ? null : new Date(this.s.now() + step.minutes * 60000).toISOString(), note = endless ? 'Up until you end it' : `Up until ${until.slice(11, 16)} UTC`;
     if (step.shield === 'under_attack') {
       const before = (await this.cloudflare(entry, 'GET', '/settings/security_level')).value;
       if (before === 'under_attack') return { state: 'done', note: 'Under Attack mode was on already' };
@@ -101,9 +103,11 @@ export class Connections {
     }
     const parts = [];
     if (signal.host) { need(/^[a-z0-9.-]+$/.test(signal.host), 'The host name is not valid.'); parts.push(`http.host eq "${signal.host}"`); }
-    if (step.shield === 'ip_gate') { need(entry.config.allow_ips?.length, 'Add your addresses to the Cloudflare connection first. Without them the gate would lock you out.', 409); parts.push(`not ip.src in {${entry.config.allow_ips.join(' ')}}`); }
+    if (step.shield === 'ip_gate') { need(entry.config.allow_ips?.length, 'Add your addresses to the Cloudflare connection first. Without them the gate would lock you out.', 409);
+      need(!signal.host || !this.s.guide.consoles.has(signal.host), 'You open cState at this address. If the gate locked you out, nobody could end it.', 409);
+      need(!signal.host || !entry.zone || signal.host === entry.zone || signal.host.endsWith('.' + entry.zone), `${signal.host} does not belong to ${entry.zone}, the zone of this connection.`, 409); parts.push(`not ip.src in {${entry.config.allow_ips.join(' ')}}`); }
     else parts.push(`starts_with(http.request.uri.path, "${step.path}")`);
-    const ref = newId('cstate'), rule = { action: 'block', expression: parts.map(part => `(${part})`).join(' and '), description: `cState Security: ends ${until}`, ref, enabled: true }, phase = '/rulesets/phases/http_request_firewall_custom/entrypoint';
+    const ref = newId('cstate'), rule = { action: 'block', expression: parts.map(part => `(${part})`).join(' and '), description: endless ? 'cState Security: ends when you end it in cState' : `cState Security: ends ${until}`, ref, enabled: true }, phase = '/rulesets/phases/http_request_firewall_custom/entrypoint';
     let set = null;
     try { set = await this.cloudflare(entry, 'GET', phase); } catch (error) { if (error.status !== 404) throw error; }
     const after = set ? await this.cloudflare(entry, 'POST', `/rulesets/${set.id}/rules`, rule) : await this.cloudflare(entry, 'PUT', phase, { rules: [rule] });

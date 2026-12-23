@@ -172,11 +172,28 @@ class Deployer {
 			}
 			await git.add(fullPath);
 			if ((await git.diff(['--cached', '--', fullPath])).trim()) await git.commit('Automated incident update', [fullPath]);
-			await git.push(process.env.GIT_REMOTE, process.env.GIT_BRANCH);
+			await this.gitPush(git, process.env.GIT_REMOTE, process.env.GIT_BRANCH);
 			console.log(`Successfully deployed via Git to ${process.env.GIT_REMOTE}`);
 		} catch (err) {
 			console.error('Git deployment error:', err);
 			throw err;
+		}
+	}
+
+	// Somebody else can commit to the status repository. Then the push is refused, now and every time after,
+	// until this checkout has their commits. So take them in once and push again.
+	async gitPush(git, remote, branch) {
+		try { await git.push(remote, branch); }
+		catch (error) {
+			if (!/rejected|non-fast-forward|fetch first/i.test(error.message)) throw error;
+			if ((await git.raw(['rev-parse', '--abbrev-ref', 'HEAD'])).trim() !== branch) throw error;
+			await git.raw(['fetch', '--no-tags', remote, branch]);
+			try { await git.raw(['rebase', 'FETCH_HEAD']); }
+			catch (reason) {
+				await git.raw(['rebase', '--abort']).catch(() => {});
+				throw new Error('The status repository has other changes that do not fit with this one. Update LOCAL_CSTATE_PATH by hand: ' + reason.message);
+			}
+			await git.push(remote, branch);
 		}
 	}
 

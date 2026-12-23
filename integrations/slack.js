@@ -72,7 +72,7 @@ export class SlackApp{
     // Record writes are idempotent. A crash during another command is surfaced for
     // review rather than silently repeating a private task/page mutation.
     if(job.status==='running'&&!['create','maintenance','update','resolve','list','help'].includes(job.command.action))job.result={text:'This command was interrupted. Review the dashboard before retrying.'};
-    else{await this.store.exclusive(()=>{job.status='running';this.store.save();});try{job.result=await this.execute(job);}catch(error){job.result={text:error.status&&error.status<500?error.message:'The operation failed. Inspect MonitorBot privately before retrying.'};}}
+    else{await this.store.exclusive(()=>{job.status='running';this.store.save();});try{job.result=await this.execute(job);}catch(error){job.result={text:this.store.data.pending?.key==='slack-'+job.id?'The status site could not be reached. MonitorBot publishes this by itself as soon as it can. Do not send it again.':error.status&&error.status<500?error.message:'The operation failed. Inspect MonitorBot privately before retrying.'};}}
     await this.store.exclusive(()=>{job.status='reply';this.store.save();});
    }
    const payload={response_type:'ephemeral',text:job.result.text,blocks:[{type:'section',text:{type:'plain_text',text:job.result.text.slice(0,3000)}}]};

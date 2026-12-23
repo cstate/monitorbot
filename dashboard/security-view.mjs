@@ -6,8 +6,8 @@ import {formatAge} from './form-tools.mjs';
 
 export const SEVERITIES=['critical','high','medium','low','info'];
 export const SEVERITY_NAME={critical:'Critical',high:'High',medium:'Medium',low:'Low',info:'Info'};
-const KIND_NAME={advisory:'Dependency',secret:'Secret',pattern:'Code pattern',ai:'AI review',import:'Imported',server:'Server',surface:'Host',supplier:'Supplier',pentest:'Test'};
-const ASSET_NAME={server:'Server',host:'Host',supplier:'Supplier'};
+const KIND_NAME={advisory:'Dependency',secret:'Secret',pattern:'Code pattern',ai:'AI review',import:'Imported',server:'Server',surface:'Host',supplier:'Supplier',pentest:'Test',decoy:'Decoy'};
+const ASSET_NAME={server:'Server',host:'Host',supplier:'Supplier',decoy:'Decoy'};
 export const STEP_NAME={waiting:'Waiting for the provider',queued:'Waiting in the queue',fetching:'Fetching the code',inventory:'Listing files',dependencies:'Checking dependencies',secrets:'Looking for secrets',patterns:'Matching code patterns',reachability:'Checking which packages the code uses',mapping:'Mapping the code',hunting:'Reviewing code',verifying:'Verifying findings'};
 const WAIT_STEP={mapping:'mapping the code',hunting:'reviewing code',verifying:'verifying findings'};
 const REACH_BASIS={static:'Checked by text search',ai:'Checked by AI'};
@@ -113,7 +113,12 @@ export function createSecurityView({request,node,table,action,show,can}){
   if(overview.enabled===false){state.built=false;state.loaded=false;stopPoll();renderOff();return;}
   const [repos,providers]=await Promise.all([api('/repos'),admin()?api('/providers').catch(()=>null):null]);
   state.overview=overview;state.repos=repos.repos;if(providers)state.providers=providers;
-  if(!state.built)build();
+  if(!state.built){
+   // A link to the Threats tab, or to one threat in it.
+   const asked=new URL(location.href).searchParams;
+   if(asked.has('threats')){state.tab='threats';(await sectionOf('threats')).choose({filter:asked.get('threats'),open:asked.get('threat')});}
+   build();
+  }
   ov.update(overview);
   await renderTab(state.tab,{quiet:state.loaded});
   state.loaded=true;
@@ -126,7 +131,7 @@ export function createSecurityView({request,node,table,action,show,can}){
  /* ================= Shell: overview strip, tabs, panel ================= */
  function build(){
   ov=buildOverview();
-  const ids={findings:'Findings',responses:'Responses',updates:'Updates',servers:'Servers',surface:'Surface',tests:'Tests',repositories:'Repositories',setup:'Setup'};
+  const ids={findings:'Findings',responses:'Responses',updates:'Updates',servers:'Servers',surface:'Surface',tests:'Tests',repositories:'Repositories',threats:'Threats',setup:'Setup'};
   tabs=Tabs({label:'Security sections',idPrefix:'sec-tab',value:state.tab,items:Object.entries(ids).map(([id,label])=>({id,label,panel:'sec-panel',count:id==='findings'||id==='responses'?0:undefined})),onChange:id=>{state.tab=id;state.focusId=null;renderTab(id).catch(error=>show(error.message,true));}});
   panel=h('div',{class:'sec-panel',id:'sec-panel',role:'tabpanel','aria-labelledby':'sec-tab-'+state.tab});
   root.replaceChildren(ov.el,h('div',{class:'sec-tabs-wrap'},tabs),panel);
@@ -181,11 +186,15 @@ export function createSecurityView({request,node,table,action,show,can}){
   const needsText=h('strong',{}),needsWhat=h('span',{});
   const needs=h('div',{class:'sec-needs'},icon('hand-palm'),h('p',{},needsText,' ',needsWhat),Button({label:'Open responses',icon:'arrow-right',variant:'primary',onClick:()=>goTab('responses',{filter:'needs'})}));
   const calm=h('p',{class:'sec-calm'},icon('check-circle'),'Nothing needs you.');
-  const answer=h('div',{class:'sec-answer','aria-live':'polite'},needs,calm);
+  // Holes that a person can close. The Threats tab says which one comes first.
+  const holesText=h('strong',{}),holes=h('div',{class:'sec-holes'},icon('list-checks'),h('p',{},holesText),Button({label:'Open threats',onClick:()=>goTab('threats')}));
+  const answer=h('div',{class:'sec-answer','aria-live':'polite'},needs,holes,calm);
   el.prepend(answer);
   return {el,update(data){
    const n=data.needs_you||0,r=data.responses||{},asks=r.asking||0;
-   needs.hidden=!n;calm.hidden=!!n||!(data.runners?.total||data.connections||r.done_30d);answer.hidden=needs.hidden&&calm.hidden;
+   const open_=data.threats?.first?data.threats.open||0:0;
+   needs.hidden=!n;holes.hidden=!open_;calm.hidden=!!n||!!open_||!(data.runners?.total||data.connections||r.done_30d);answer.hidden=needs.hidden&&holes.hidden&&calm.hidden;
+   holesText.textContent=`${plural(open_,'hole')} to close first`;
    needsText.textContent=n===1?'1 response needs you.':`${n} responses need you.`;needsWhat.textContent=asks?`${asks===1?'One waits':asks+' wait'} for your approval.`:'Look at what stopped it.';
    tabs?.setCount('responses',n);
    const open=data.counts?.open||{};
@@ -227,7 +236,7 @@ export function createSecurityView({request,node,table,action,show,can}){
  }
  function goFindings(){goTab('findings');ov.update(state.overview);}
  // The sections in their own files. Each file exports createView(ctx) and gives {render, poll, live}.
- const files={responses:()=>import('./security-responses.mjs'),updates:()=>import('./security-updates.mjs'),servers:()=>import('./security-servers.mjs'),surface:()=>import('./security-surface.mjs'),tests:()=>import('./security-tests.mjs'),setup:()=>import('./security-setup.mjs')};
+ const files={responses:()=>import('./security-responses.mjs'),updates:()=>import('./security-updates.mjs'),servers:()=>import('./security-servers.mjs'),surface:()=>import('./security-surface.mjs'),tests:()=>import('./security-tests.mjs'),threats:()=>import('./security-threats.mjs'),setup:()=>import('./security-setup.mjs')};
  const sections=new Map();
  async function sectionOf(id){
   if(!sections.has(id)){
@@ -237,7 +246,8 @@ export function createSecurityView({request,node,table,action,show,can}){
   return sections.get(id);
  }
  async function renderTab(id,{quiet=false}={}){
-  const token=++state.token;
+  const token=++state.token,url=new URL(location.href);
+  if(id!=='threats'&&url.searchParams.has('threats')){url.searchParams.delete('threats');url.searchParams.delete('threat');history.replaceState(null,'',url);}
   panel.setAttribute('aria-labelledby','sec-tab-'+id);
   if(!quiet)panel.replaceChildren(Skeleton({rows:5}));
   panel.setAttribute('aria-busy',String(!quiet));
@@ -519,6 +529,7 @@ export function createSecurityView({request,node,table,action,show,can}){
 
   const body=[];
   if(f.detail)body.push(section('What was found',h('p',{class:'sec-prose sec-lines'},f.detail)));
+  if(f.threat)body.push(h('p',{class:'sec-prose sec-part'},'Part of: ',h('button',{type:'button',class:'sec-part-link ui-reset',on:{click:()=>goTab('threats',{open:f.threat.id})}},f.threat.title)));
   const c=f.component,a=f.advisory,p=f.package,known=(f.advisories||[]).filter(x=>x.id!==a?.id);
   if(c||a||p||known.length)body.push(section('What it is',facts([
    ['Package',c?mono(`${c.name} ${c.version}`):p?mono(`${p.name} ${p.version||''}`.trim()):null],
@@ -913,6 +924,6 @@ export function createSecurityView({request,node,table,action,show,can}){
 
  // What the section files get. They never reach into this file in another way.
  const ctx={api,request,admin,show,state,goTab,goFindings,showFindings,openFinding,findingRow,refreshCounts,openRepoSheet:()=>openRepoSheet(null),
-  redraw:(quiet=true)=>renderTab(state.tab,{quiet}),wake:schedule,response:async(id)=>(await sectionOf('responses')).open(id),start:async(what)=>(await sectionOf('responses')).start(what)};
+  redraw:(quiet=true)=>renderTab(state.tab,{quiet}),wake:schedule,openHost:async(name)=>(await sectionOf('surface')).open(name),response:async(id)=>(await sectionOf('responses')).open(id),start:async(what)=>(await sectionOf('responses')).start(what)};
  return {probe,load,stop:stopPoll};
 }

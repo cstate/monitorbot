@@ -85,47 +85,68 @@ export class RecordService {
         return { ...prior.result, replayed: true };
       }
       this.store.makeDeliveryRoom();
-      requireValue(!this.store.data.pending || this.store.data.pending.key === requestKey,
-        'A previous deployment is unfinished. Retry its original request with the same idempotency key.', 409);
+      // An earlier publication must finish first, or the files on the status site get out of order.
+      if (this.store.data.pending && this.store.data.pending.key !== requestKey) {
+        try { await this.finish(); }
+        catch (error) { console.error('An earlier publication is still unfinished: ' + error.message); }
+        requireValue(!this.store.data.pending, 'An earlier publication is unfinished. MonitorBot repeats it by itself. Send this request again in a minute.', 409);
+      }
       const previous = id ? this.get(id) : undefined;
       if (previous) requireValue(expectedRevision === previous.revision, 'If-Match revision is stale or missing.', 412);
       const record = normalizeRecord(input, previous, forcedType);
       if (!previous) requireValue(!Object.hasOwn(this.store.data.records, record.id), 'Record already exists.', 409);
       if(preserveUnknownResolution&&!previous&&record.recordType==='incident'&&record.state!=='active'&&!input.resolvedAt)record.resolvedAt=null;
       if(privateSource || previous?.privateSource)record.privateSource=privateSource || previous.privateSource;
-      const filePath = contentPath(record);
-      const result = { record, filePath, dryRun: this.dryRun };
+      const result = { record, filePath: contentPath(record), dryRun: this.dryRun };
       if (!this.dryRun) {
         // Persist the exact intended write before publishing; failed requests can be retried safely.
         requireValue(requestKey, 'Idempotency-Key is required for writes.');
-        if (this.store.data.pending) {
-          requireValue(this.store.data.pending.fingerprint === fingerprint, 'Pending request differs.', 409);
-          Object.assign(result, this.store.data.pending.result);
-        } else this.savePending({ key: requestKey, fingerprint, result });
-        try { await this.deployer.deploy(recordMarkdown(result.record), result.filePath, { create: !previous }); }
-        catch (error) {
-          // A known pre-write collision did not publish anything and must not block other records.
-          if (error.status === 409) this.savePending(null);
-          throw error;
-        }
+        if (this.store.data.pending) requireValue(this.store.data.pending.fingerprint === fingerprint, 'Pending request differs.', 409);
+        else { this.savePending({ key: requestKey, fingerprint, result, emitEvents }); this.nextTry = 0; this.tries = 0; }
+        return this.finish();
       }
-      // Publish acknowledgements, revisions, replay keys, and outbox entries
-      // become visible together only if their final durable save succeeds.
-      const previousState = this.store.data;
-      this.store.data = { ...previousState, records: { ...previousState.records },
-        deliveries: { ...previousState.deliveries }, events: [...previousState.events] };
-      try {
-        if (!this.dryRun) {
-          this.store.data.records[result.record.id] = result.record;
-          this.store.data.pending = null;
-          if(emitEvents)await this.events?.enqueue('record.published', { id: result.record.id, title: result.record.title, recordType: result.record.recordType, kind: result.record.kind, state: result.record.state,
-            severity: result.record.severity, affected: result.record.affected, summary: result.record.summary, revision: result.record.revision, filePath: result.filePath, previousState: previous?.state ?? null });
-        }
-        if (requestKey) this.store.data.deliveries[requestKey] = { fingerprint, result, expires: Date.now() + 86400000 };
-        this.store.save();
-      } catch (error) { this.store.data = previousState; throw error; }
-      return result;
+      return this.settle(() => { if (requestKey) this.store.data.deliveries[requestKey] = { fingerprint, result, expires: Date.now() + 86400000 }; }, result);
     });
+  }
+  // Publish the reserved record and close its reservation. Call this inside store.exclusive only.
+  async finish() {
+    const { key, fingerprint, result, emitEvents = true } = this.store.data.pending, record = result.record, previous = this.store.data.records[record.id];
+    try { await this.deployer.deploy(recordMarkdown(record), result.filePath, { create: !previous }); }
+    catch (error) {
+      // A known pre-write collision did not publish anything and must not block other records.
+      if (error.status === 409) this.savePending(null);
+      // The next try waits 5 seconds, then twice as long each time, up to 5 minutes.
+      else this.nextTry = Date.now() + Math.min(300000, 5000 * 2 ** Math.min(this.tries++, 6));
+      throw error;
+    }
+    return this.settle(async () => {
+      this.store.data.records[record.id] = record;
+      this.store.data.pending = null;
+      if(emitEvents)await this.events?.enqueue('record.published', { id: record.id, title: record.title, recordType: record.recordType, kind: record.kind, state: record.state,
+        severity: record.severity, affected: record.affected, summary: record.summary, revision: record.revision, filePath: result.filePath, previousState: previous?.state ?? null });
+      this.store.data.deliveries[key] = { fingerprint, result, expires: Date.now() + 86400000 };
+    }, result);
+  }
+  // Publish acknowledgements, revisions, replay keys, and outbox entries
+  // become visible together only if their final durable save succeeds.
+  async settle(change, result) {
+    const previousState = this.store.data;
+    this.store.data = { ...previousState, records: { ...previousState.records },
+      deliveries: { ...previousState.deliveries }, events: [...previousState.events] };
+    try { await change(); this.store.save(); }
+    catch (error) { this.store.data = previousState; throw error; }
+    return result;
+  }
+  // The main loop calls this. A publication that failed goes out as soon as the status site can be reached again.
+  async tick(now = Date.now()) {
+    if (this.dryRun || this.running || !this.store.data.pending || now < (this.nextTry || 0)) return;
+    this.running = true;
+    try {
+      await this.store.exclusive(async () => {
+        const title = this.store.data.pending?.result.record.title;
+        if (title) { await this.finish(); console.log('Published after an earlier failure: ' + title); }
+      });
+    } finally { this.running = false; }
   }
 }
 export function fingerprint(method, pathname, raw) {

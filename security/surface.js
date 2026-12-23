@@ -4,6 +4,7 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import { Assets } from './assets.js';
+import { sshExchanges, tlsQuantum } from './quantum.js';
 import { apiPages, badPorts, browserSecrets, claimable, edges, files, jwt, names, ports, products, takeover } from './surface-data.js';
 import { mapLimit, need, nowISO, severityRank } from './util.js';
 
@@ -29,7 +30,7 @@ const connects = (ip, port, timeout = 2500) => new Promise(resolve => { const so
 
 export class Surface {
   // resolver, get and connects can be replaced for a check without a network.
-  constructor(service, tools = {}) { this.s = service; this.running = new Map(); this.resolver = tools.resolver || new dns.Resolver({ timeout: 3000, tries: 2 }); this.get = tools.get || get; this.connects = tools.connects || connects; }
+  constructor(service, tools = {}) { this.s = service; this.running = new Map(); this.resolver = tools.resolver || new dns.Resolver({ timeout: 3000, tries: 2 }); this.get = tools.get || get; this.connects = tools.connects || connects; this.quantum = tools.quantum || tlsQuantum; this.exchanges = tools.exchanges || sshExchanges; }
   get domains() { return this.s.store.main.domains; }
   get hosts() { return this.s.store.hosts; }
   domain(id) { const domain = this.domains[id]; need(domain, 'Domain not found.', 404); return domain; }
@@ -76,6 +77,8 @@ export class Surface {
     const host = this.host(name);
     if ('public' in input) { need([true, false, null].includes(input.public), 'public must be true, false or null.'); host.public = input.public; if (input.public) for (const finding of this.s.assets.all(Assets.ref('host', name))) if (finding.rule === 'admin' && finding.state === 'open') { finding.state = 'dismissed'; finding.state_reason = 'Meant to be public'; finding.state_by = this.s.who(principal); finding.events.push({ at: nowISO(this.s.now), kind: 'dismissed', by: this.s.who(principal), note: 'Meant to be public' }); } }
     if ('ignored' in input) { need(typeof input.ignored === 'boolean', 'ignored must be true or false.'); host.ignored = input.ignored; }
+    // "Still needed?" comes back after 90 days.
+    if (input.needed === true) host.needed_at = nowISO(this.s.now);
     if ('note' in input) { need(typeof input.note === 'string' && input.note.length <= 500, 'The note is up to 500 characters.'); host.note = input.note; }
     this.hosts.touch(name); this.s.log('host changed', name, principal); this.s.store.save();
     return this.hostSummary(host);
@@ -150,6 +153,10 @@ export class Surface {
       else if (broken) add('tls', 'invalid', 'medium', `Browsers do not trust the certificate of ${name}`, broken, 'Use a certificate for this exact name.');
       else if (left < 10) add('tls', 'soon', 'medium', `The certificate of ${name} ends in ${Math.ceil(left)} days`, 'Automatic renewal normally runs earlier.', 'Check the renewal.');
     }
+    if (web.secure) {
+      host.quantum = await this.quantum(ip, name).catch(() => null);
+      if (host.quantum === false) add('quantum', 'tls', 'low', `${name} has no post-quantum key exchange`, `Traffic that someone stores today can be opened later with a quantum computer.${host.behind ? ` ${host.behind} answers this. Your own server was not checked.` : ''}`, host.behind ? `Turn on TLS 1.3 with X25519MLKEM768 at ${host.behind}, and at your own server.` : 'Turn on TLS 1.3 with the group X25519MLKEM768. nginx and Apache need OpenSSL 3.5 or newer. Keep X25519 beside it for old browsers.');
+    }
     // Follow redirects on the same host only.
     let shown = first; for (let hop = 0; hop < 3 && shown && [301, 302, 303, 307, 308].includes(shown.status); hop++) { let next; try { next = new URL(shown.headers.location, `http${web.secure ? 's' : ''}://${name}/`); } catch { break; } if (next.hostname !== name) break; if (next.protocol === 'https:' && !web.secure) break; shown = await page(next.pathname + next.search) || shown; if (shown === first) break; }
     host.http = { status: first.status, title: title(shown.body), server: String(first.headers['server'] || '').slice(0, 80) || null, location: first.headers.location ? String(first.headers.location).slice(0, 300) : null };
@@ -168,6 +175,9 @@ export class Surface {
     await mapLimit(files, 5, async ([path, test, severity, title_, detail]) => { const answer = await page(path, { limit: 65536 }); if (answer?.status === 200 && test(answer.body, answer.headers['content-type'] || '') && !(nothing?.status === 200 && nothing.body === answer.body)) add('file', path, severity, `${title_} on ${name}`, `https://${name}${path}${detail ? '. ' + detail : ''}`, severity === 'critical' ? 'Block it now, then change every password and key in it. Assume that someone has a copy.' : 'Block it in the web server.', { exploited: false }); });
     const apis = (await mapLimit(apiPages, 5, async ([path, test]) => { const answer = await page(path, { limit: 65536 }); return answer?.status === 200 && test(answer.body) ? path.split('?')[0] : null; })).filter(Boolean);
     if (apis.length && !host.public) add('api', 'description', 'low', `${name} describes its whole API to everyone`, apis.join(', '), 'Show it only to signed-in users, unless it is a public API. Then mark the host as meant to be public.');
+    // An MCP server gives tools to AI apps. One read request; a server with a sign-in answers 401.
+    const tools = host.public ? null : await page('/mcp', { headers: { Accept: 'application/json, text/event-stream' }, timeout: 4000, limit: 4096 });
+    if (tools && ![401, 403].includes(tools.status) && /^\s*\{[^]*"jsonrpc"\s*:\s*"2\.0"/.test(tools.body) && !product) add('admin', 'MCP server', 'medium', `An MCP server on ${name} answers without a sign-in`, `https://${name}/mcp`, 'Ask for a sign-in, or let only your addresses in. If everyone may use its tools, mark the host as meant to be public.');
     const echo = await page('/', { headers: { Origin: 'https://cstate-check.invalid' }, limit: 1024 });
     if (echo?.headers['access-control-allow-origin'] === 'https://cstate-check.invalid' && echo.headers['access-control-allow-credentials'] === 'true') add('cors', 'origin', 'high', `${name} lets every website act as a signed-in visitor`, 'It repeats any Origin and allows credentials.', 'Allow only the origins you know.');
     await this.scripts(name, shown, page, add);
@@ -182,8 +192,9 @@ export class Surface {
   async scripts(name, shown, page, add) {
     const list = [...shown.body.matchAll(/<script[^>]+src=["']([^"']+)["']/gi)].map(match => { try { return new URL(match[1], `https://${name}/`); } catch { return null; } }).filter(url => url?.hostname === name).slice(0, 15), seen = new Set();
     const look = (body, where) => {
+      for (const match of body.matchAll(/\bsb_secret_[A-Za-z0-9_-]{20,}/g)) if (!seen.has(match[0])) { seen.add(match[0]); add('script-secret', 'db:' + createHash('sha256').update(match[0]).digest('hex').slice(0, 16), 'critical', `The admin key of the database is in the page code of ${name}`, `${where} holds a Supabase secret key. It goes past every access rule.`, 'Make a new secret key in Supabase and delete this one. The browser gets only the publishable key.'); }
       for (const format of browserSecrets) { format.regex.lastIndex = 0; for (const match of body.matchAll(format.regex)) { if (seen.has(match[0]) || /example|xxxx|your[_-]/i.test(match[0])) continue; seen.add(match[0]); add('script-secret', createHash('sha256').update(match[0]).digest('hex').slice(0, 16), 'critical', `${format.title} in the page code of ${name}`, `${where} holds ${match[0].slice(0, 6)}…`, 'Revoke the key at its provider now. Then call that service from your server and not from the browser.'); } }
-      jwt.lastIndex = 0; for (const match of body.matchAll(jwt)) { try { const role = JSON.parse(Buffer.from(match[0].split('.')[1], 'base64url')).role; if (/service_role|admin/.test(role || '') && !seen.has(match[0])) { seen.add(match[0]); add('script-secret', createHash('sha256').update(match[0]).digest('hex').slice(0, 16), 'critical', `An admin token is in the page code of ${name}`, `${where} holds a token with the role "${role}".`, 'Replace the token now. The browser gets only the public one.'); } } catch { /* not a token with a role */ } }
+      jwt.lastIndex = 0; for (const match of body.matchAll(jwt)) { try { const role = JSON.parse(Buffer.from(match[0].split('.')[1], 'base64url')).role; if (/service_role|admin/.test(role || '') && !seen.has(match[0])) { seen.add(match[0]); add('script-secret', 'db:' + createHash('sha256').update(match[0]).digest('hex').slice(0, 16), 'critical', `An admin token is in the page code of ${name}`, `${where} holds a token with the role "${role}".`, 'Replace the token now. The browser gets only the public one.'); } } catch { /* not a token with a role */ } }
     };
     look(shown.body, 'The page');
     await mapLimit(list, 4, async url => { const answer = await page(url.pathname + url.search, { limit: 3 * 1024 * 1024 }); if (answer?.status !== 200) return; look(answer.body, url.pathname);
@@ -210,22 +221,45 @@ export class Surface {
     if (domain.verified) {
       // Between two full checks only new hosts get a look, so a forgotten test site shows up within the hour.
       const list = [...found].filter(([name]) => !only || !this.hosts.get(name)); note('Checking hosts'); Object.assign(progress, { done: 0, total: list.length });
-      const origins = [...this.s.store.servers.all().filter(server => server.address).map(server => ({ name: server.name, address: server.address })), ...this.of(domain).filter(host => !host.behind && host.state === 'live').map(host => ({ name: host.name, address: host.addresses.find(address => net.isIPv4(address)) })).filter(entry => entry.address)].filter((entry, index, all) => all.findIndex(other => other.address === entry.address) === index).slice(0, 10);
+      const origins = this.origins(domain);
       await mapLimit(list, 6, async ([name, by]) => {
         if (this.s.stopping || !this.domains[domain.id]) return;
-        const known = this.hosts.get(name), { host, findings } = await this.check(domain, name, by, known, { origins }).catch(error => { this.s.logger.error(`Check of ${name} failed: ${error.message}`); return {}; });
-        progress.done++; if (!host) return;
-        // A name that is gone keeps its record until the next full check, then leaves.
-        if (host.state === 'gone') { this.hosts.delete(name); this.s.assets.reconcile({ type: 'host', id: name, name, kind: 'surface' }, ['dangling', 'private', 'port', 'tls', 'admin', 'listing', 'file', 'api', 'cors', 'script-secret', 'source-map', 'version', 'version-shown', 'origin', 'new-host'], []); return; }
-        if (first) host.first_seen = domain.added_at; this.hosts.put(name, host);
-        if (name === domain.name) findings.push(...mail);
-        const outcome = this.s.assets.reconcile({ type: 'host', id: name, name, kind: 'surface' }, ['dangling', 'private', 'port', 'tls', 'admin', 'listing', 'file', 'api', 'cors', 'script-secret', 'source-map', 'version', 'version-shown', 'origin', 'mail'], findings);
-        if (!host.ignored) this.react(name, outcome.opened);
+        await this.keep(domain, name, by, { origins, first, mail }); progress.done++;
       });
     }
     if (first) domain.first_scan_at = domain.added_at;
     if (!only) domain.last_scan_at = nowISO(this.s.now);
     this.s.news.detect(); this.s.store.save();
+  }
+  // Addresses of your own machines. A page behind a CDN must not answer there as well.
+  origins(domain) {
+    return [...this.s.store.servers.all().filter(server => server.address).map(server => ({ name: server.name, address: server.address })), ...this.of(domain).filter(host => !host.behind && host.state === 'live').map(host => ({ name: host.name, address: host.addresses.find(address => net.isIPv4(address)) })).filter(entry => entry.address)].filter((entry, index, all) => all.findIndex(other => other.address === entry.address) === index).slice(0, 10);
+  }
+  // Check one host and store what it found.
+  async keep(domain, name, by, { origins = [], first = false, mail = [] } = {}) {
+    const known = this.hosts.get(name), asset = { type: 'host', id: name, name, kind: 'surface' }, covered = ['dangling', 'private', 'port', 'tls', 'admin', 'listing', 'file', 'api', 'cors', 'script-secret', 'source-map', 'version', 'version-shown', 'origin'];
+    const { host, findings } = await this.check(domain, name, by, known, { origins }).catch(error => { this.s.logger.error(`Check of ${name} failed: ${error.message}`); if (known) { known.failed_at = nowISO(this.s.now); this.hosts.touch(name); } return {}; });
+    if (!host || !this.domains[domain.id]) return null;
+    // A name that is gone leaves the list. Its open findings are fixed.
+    if (host.state === 'gone') { this.hosts.delete(name); this.s.assets.reconcile(asset, [...covered, 'quantum'], []); this.s.guide.hostGone(name); return null; }
+    if (first) host.first_seen = domain.added_at; delete host.failed_at; this.hosts.put(name, host); this.s.guide.hostBack(name);
+    if (name === domain.name) findings.push(...mail);
+    // No clear answer about the key exchange leaves the old finding as it is.
+    const outcome = this.s.assets.reconcile(asset, [...covered, ...(name === domain.name ? ['mail'] : []), ...(typeof host.quantum === 'boolean' ? ['quantum'] : [])], findings);
+    if (!host.ignored) this.react(name, outcome.opened);
+    return host;
+  }
+  // "Check again" for one host, and the test after a gate went up or down.
+  async visit(name) {
+    const known = this.hosts.get(name), domain = known && this.domains[known.domain_id]; if (!domain?.verified) return null;
+    const mail = name === domain.name ? await this.mail(domain) : [], host = await this.keep(domain, name, known.found_by, { origins: this.origins(domain), mail }); this.s.store.save();
+    return host;
+  }
+  // The same for a person who waits for the answer. A name that left DNS gives null.
+  async check(name) {
+    this.s.assertWritable(); const known = this.host(name); need(this.domains[known.domain_id]?.verified, 'Verify the domain first.', 409);
+    await this.visit(name); const host = this.hosts.get(name);
+    return host ? this.hostSummary(host) : null;
   }
   react(name, opened) {
     for (const finding of opened) {

@@ -4,6 +4,7 @@ import { Advisories } from './advisories.js';
 import { Assets } from './assets.js';
 import { Autopilot, autopilotDefaults } from './autopilot.js';
 import { Connections } from './connections.js';
+import { Guide } from './guide.js';
 import { Tests } from './pentest.js';
 import { Responses } from './responses.js';
 import { Runners } from './runners.js';
@@ -56,8 +57,8 @@ export class SecurityService {
     for (const id of Object.keys(this.store.main.repos)) for (const finding of Object.values(this.store.repo(id).findings)) this.index.set(finding.id, id);
     this.lastTick = 0;
     this.assets = new Assets(this); this.runners = new Runners(this); this.connections = new Connections(this); this.responses = new Responses(this);
-    this.servers = new Servers(this); this.surface = new Surface(this, surface); this.news = new News(this); this.autopilot = new Autopilot(this); this.tests = new Tests(this);
-    if (asks) asks.onChange = ask => { if (ask.createdBy === 'cstate-security') this.responses.answered(ask); };
+    this.servers = new Servers(this); this.surface = new Surface(this, surface); this.news = new News(this); this.autopilot = new Autopilot(this); this.tests = new Tests(this); this.guide = new Guide(this);
+    if (asks) asks.onChange = ask => { if (ask.createdBy === 'cstate-security') { this.responses.answered(ask); this.guide.answeredAsk(ask); } };
     this.resume();
   }
 
@@ -117,7 +118,7 @@ export class SecurityService {
   findingDetail(finding, repo) {
     const commit = repo?.last_commit;
     return { ...this.findingBase(finding, repo), excerpt: finding.excerpt || [], trace: finding.trace || [], source: finding.source ?? null, sink: finding.sink ?? null, exploit: finding.exploit ?? null,
-      detail: finding.detail ?? null, advisories: finding.advisories || [], rule: finding.rule ?? null, fix: finding.fix ?? null, verifier_note: finding.verifier_note ?? null, state_reason: finding.state_reason ?? null, state_by: finding.state_by ?? null,
+      detail: finding.detail ?? null, advisories: finding.advisories || [], rule: finding.rule ?? null, threat: this.guide.owner(finding), fix: finding.fix ?? null, verifier_note: finding.verifier_note ?? null, state_reason: finding.state_reason ?? null, state_by: finding.state_by ?? null,
       events: finding.events.map(event => ({ ...event })), git_url: this.gitUrl(repo, commit, finding),
       // True when POST /findings/{id}/fix-pr can run: the repository has fix pull requests on and the finding is a code change.
       fix_pr_available: repo?.fix_prs === true && repo.host === 'github' && !!finding.file && !['secret', 'advisory'].includes(finding.kind) && !finding.asset && finding.state !== 'fixed' && !finding.fix_pr };
@@ -178,7 +179,7 @@ export class SecurityService {
     const open = type => this.assets.all().filter(finding => finding.asset.type === type && finding.state === 'open' && severityRank[finding.severity] <= 2).length;
     return { needs_you: this.responses.all.all().filter(entry => ['asking', 'blocked', 'failed'].includes(entry.state) && !entry.seen).length, autonomy: { ...settings.autonomy }, responses,
       runners: { total: runners.length, online: runners.filter(runner => runner.online).length }, connections: this.connections.count(), servers: { total: servers.length, silent: servers.filter(server => server.state === 'silent').length, open: open('server') },
-      surface: { domains: Object.keys(domains).length, hosts: hosts.length, open: open('host') }, suppliers: { total: Object.keys(suppliers).length, news: this.news.list().suppliers.filter(entry => entry.news).length }, updates: this.autopilot.counts() };
+      surface: { domains: Object.keys(domains).length, hosts: hosts.length, open: open('host') }, suppliers: { total: Object.keys(suppliers).length, news: this.news.list().suppliers.filter(entry => entry.news).length }, updates: this.autopilot.counts(), threats: this.guide.overview() };
   }
 
   // ---------- repositories ----------
@@ -340,6 +341,7 @@ export class SecurityService {
       const { type, id, name } = finding.asset, topic = /^new-/.test(finding.rule) ? 'intrusion' : finding.rule === 'software' ? 'software' : 'exposure';
       if (type === 'server') return { ...base, kind: 'server', topic, server_id: id, key: `server:${id}:${finding.id}`, action: finding.package && topic === 'software' ? `Update ${finding.package.name} on ${name}` : `${finding.title} on ${name}` };
       if (type === 'supplier') return { ...base, kind: 'supplier', supplier: id, key: `supplier:${id}:${finding.id}` };
+      if (type === 'decoy') return { ...base, kind: 'finding', key: `decoy:${finding.id}` };
       return { ...base, kind: finding.kind === 'pentest' ? 'finding' : 'surface', host: id, key: `surface:${finding.id}` };
     }
     if (finding.kind === 'secret') return { ...base, kind: 'secret', key: `secret:${finding.id}`, action: `Change the leaked secret in ${repo.name}` };
@@ -367,12 +369,12 @@ export class SecurityService {
     return taken;
   }
   // The ordinary alert for a server, a host or a supplier.
-  async alertAsset(name, findings, worst, exploited) {
+  async alertAsset(name, findings, worst, exploited, { page = true } = {}) {
     const alerts = this.store.main.settings.alerts; if (!alerts.critical_push) return;
     const title = `${name}: ${worst.title}${findings.length > 1 ? ` and ${findings.length - 1} more` : ''}`.slice(0, 200);
     try { await this.events?.enqueue('security.finding', { severity: worst.severity, repo: name, count: findings.length, title }); } catch (error) { this.logger.error('Alert failed: ' + error.message); }
     try { this.notify?.('security.finding', { id: `${worst.id}:${worst.last_seen}`, title, severity: worst.severity, repo: name, ...(findings.length === 1 ? { findingId: worst.id } : {}) }); } catch { /* push is best effort */ }
-    if ((alerts.page_oncall || exploited) && this.oncall) await this.oncall.pageOnCall({ title, agent: 'cState Security' }).catch(() => {});
+    if (page && (alerts.page_oncall || exploited) && this.oncall) await this.oncall.pageOnCall({ title, agent: 'cState Security' }).catch(() => {});
   }
 
   // ---------- scans ----------
@@ -519,11 +521,12 @@ export class SecurityService {
     return { opened, fixed, reopened };
   }
 
-  list({ repo, asset, state = 'open', severity, kind, verdict, reachability, q, limit = 50, cursor = 0 } = {}) {
+  list({ repo, asset, state = 'open', severity, kind, verdict, reachability, threat, q, limit = 50, cursor = 0 } = {}) {
+    if (threat) this.guide.threat(threat);
     const offset = Math.max(0, Number(cursor) || 0), max = Math.min(200, Math.max(1, Number(limit) || 50));
     const needle = (q || '').toLowerCase();
     let rows = this.allFindings(asset || repo);
-    const matches = row => (!state || row.state === state) && (!severity || row.severity === severity) && (!kind || row.kind === kind) && (!verdict || row.verdict === verdict) && (!reachability || row.reachability?.state === reachability)
+    const matches = row => (!state || row.state === state) && (!severity || row.severity === severity) && (!kind || row.kind === kind) && (!verdict || row.verdict === verdict) && (!reachability || row.reachability?.state === reachability) && (!threat || this.guide.owner(row) === threat)
       && (!needle || [row.title, row.file, row.cwe, row.component?.name, row.package?.name, row.asset?.name, row.advisory_id].filter(Boolean).join(' ').toLowerCase().includes(needle));
     rows = rows.filter(matches);
     const counts = this.openCounts(rows.map(row => ({ ...row, state: row.state })));
@@ -769,7 +772,7 @@ export class SecurityService {
       this.servers.watch().catch(error => this.logger.error('Server watch failed: ' + error.message));
       for (const repo of Object.values(this.store.main.repos)) if (this.store.repo(repo.id).components.length && !this.running.has(repo.id)) await this.watchAdvisories(repo).catch(error => this.logger.error(`Advisory watch for ${repo.name} failed: ${error.message}`));
     }
-    this.news.read().catch(error => this.logger.error('News check failed: ' + error.message)); this.surface.tick(now); this.autopilot.tick(now);
+    this.news.read().catch(error => this.logger.error('News check failed: ' + error.message)); this.surface.tick(now); this.autopilot.tick(now); this.guide.tick(now);
     // Change detection and scheduled full scans
     for (const repo of Object.values(this.store.main.repos)) {
       if (repo.schedule === 'manual' || this.running.has(repo.id) || this.store.repo(repo.id).scans.some(scan => scan.kind !== 'pr' && (scan.state === 'queued' || scan.state === 'waiting'))) continue;

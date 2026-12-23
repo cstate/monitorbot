@@ -30,7 +30,7 @@ if has docker && docker ps -q >/dev/null 2>&1; then docker ps --format '{{.Names
 
 has ip && ip -o addr show scope global 2>/dev/null | awk '{sub(/\/.*/,"",$4); print "addr|" $4}' | sort -u | head -20
 if has ss; then ss -H -tulnp 2>/dev/null | awk '{proc=$7; sub(/.*\(\("/,"",proc); sub(/".*/,"",proc); print "listen|" $1 "|" $5 "|" proc}' | sort -u | head -300; fi
-has sshd && sshd -T 2>/dev/null | awk '/^(passwordauthentication|permitrootlogin|kbdinteractiveauthentication|port|permitemptypasswords|x11forwarding) /{print "ssh|" $1 "|" $2}'
+has sshd && sshd -T 2>/dev/null | awk '/^(passwordauthentication|permitrootlogin|kbdinteractiveauthentication|port|permitemptypasswords|x11forwarding|kexalgorithms) /{print "ssh|" $1 "|" $2}'
 getent passwd 2>/dev/null | awk -F: '$7 !~ /(nologin|false|sync|halt|shutdown)$/ {print $1 "|" $3 "|" $6}' | head -200 | while IFS='|' read -r u i h; do row user "$u" "$i"
   for f in "$h/.ssh/authorized_keys" "$h/.ssh/authorized_keys2"; do [ -r "$f" ] && has ssh-keygen && ssh-keygen -lf "$f" 2>/dev/null | awk -v u="$u" '{print "key|" u "|" $2 "|" $NF}'; done; done
 for f in /etc/crontab /etc/cron.d/* /etc/cron.hourly/* /etc/cron.daily/* /etc/cron.weekly/* /etc/cron.monthly/* /var/spool/cron/crontabs/* /var/spool/cron/* /etc/systemd/system/*.service /etc/systemd/system/*.timer /etc/ld.so.preload /etc/rc.local; do [ -f "$f" ] && [ ! -L "$f" ] && [ -r "$f" ] && row job "$f" "$(sha256sum "$f" 2>/dev/null | cut -c1-16)"; done

@@ -16,7 +16,9 @@ export function inspectUdp(site) {
       finish(expected !== undefined && !reply.includes(Buffer.from(expected, site.udpConfig?.encoding || 'utf8'))
         ? new Error('Unexpected UDP response') : undefined);
     });
-    socket.connect(site.udpConfig.port, site.host || site.url, () => {
+    // An address that does not resolve arrives here as an error. Sending after it would stop the process.
+    socket.connect(site.udpConfig.port, site.host || site.url, error => {
+      if (error || finished) return finish(error);
       socket.send(Buffer.from(site.udpConfig.payload ?? '', site.udpConfig.encoding || 'utf8'), error => { if (error) finish(error); });
     });
   });

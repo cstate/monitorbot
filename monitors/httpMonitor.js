@@ -1,6 +1,6 @@
 import axios from 'axios';
 import { publishProbe } from './probe.js';
-import { captureResponse } from '../monitoring/diagnostics.js';
+import { captureResponse, sensitive } from '../monitoring/diagnostics.js';
 
 export function matchesStatus(code, values) {
   return (Array.isArray(values) ? values : [values]).some(value => {
@@ -8,6 +8,7 @@ export function matchesStatus(code, values) {
     return range ? code >= Number(range[1]) && code <= Number(range[2]) : code === Number(value);
   });
 }
+const compact = text => { try { return JSON.stringify(JSON.parse(text)); } catch { return text; } };
 export function assertResponse(response, assertions = [], latencyMs = 0) {
   for (const rule of assertions) {
     let value;
@@ -26,7 +27,7 @@ export function assertResponse(response, assertions = [], latencyMs = 0) {
       default: throw new Error(`Unsupported assertion: ${rule.type}`);
     }
     const operator = rule.operator || (rule.type === 'responseTime' ? 'lessThan' : 'equals');
-    const pass = operator === 'exists' ? value !== undefined && value !== null
+    const test = value => operator === 'exists' ? value !== undefined && value !== null
       : operator === 'notExists' ? value === undefined || value === null
       : operator === 'contains' ? (rule.caseSensitive===false?String(value ?? '').toLowerCase().includes(String(rule.value).toLowerCase()):String(value ?? '').includes(String(rule.value)))
       : operator === 'notContains' ? !(rule.caseSensitive===false?String(value ?? '').toLowerCase().includes(String(rule.value).toLowerCase()):String(value ?? '').includes(String(rule.value)))
@@ -35,6 +36,9 @@ export function assertResponse(response, assertions = [], latencyMs = 0) {
       : operator === 'notEquals' ? JSON.stringify(value) !== JSON.stringify(rule.value)
       : operator === 'equals' ? (rule.type === 'status' ? matchesStatus(value, rule.value) : JSON.stringify(value) === JSON.stringify(rule.value))
       : false;
+    // A body rule sees the text as the server sent it. A rule written for the compact form of a JSON body still works.
+    const forms = rule.type === 'body' ? [value, compact(value)] : [value];
+    const pass = ['notContains', 'notEquals', 'notExists'].includes(operator) ? forms.every(test) : forms.some(test);
     if (!pass) throw new Error(`${rule.type} assertion failed (${operator})`);
   }
 }
@@ -45,14 +49,23 @@ export async function httpProbe(site, dependencies = {}, type = 'http-status') {
     const headers = { 'User-Agent': 'cState-MonitorBot/7', ...site.headers };
     if (site.auth?.type === 'bearer') headers.Authorization = `Bearer ${process.env[site.auth.tokenEnv] || site.auth.token || ''}`;
     if (site.auth?.type === 'apiKey') headers[site.auth.name || 'X-API-Key'] = process.env[site.auth.tokenEnv] || site.auth.token || '';
-    const start = performance.now();
+    // Credentials belong to the address in the definition. A redirect to another host, or from HTTPS to HTTP, must not receive them.
+    const secretHeaders = [...Object.keys(site.headers || {}).filter(name => sensitive.test(name)), ...(site.auth ? ['Authorization', site.auth.name || 'X-API-Key'] : [])].map(name => name.toLowerCase());
+    const beforeRedirect = options => {
+      const next = new URL(options.href);
+      if (next.host === url.host && ['https:', url.protocol].includes(next.protocol)) return;
+      for (const name of Object.keys(options.headers || {})) if (secretHeaders.includes(name.toLowerCase())) delete options.headers[name];
+      delete options.auth;
+    };
+    // The library's timeout counts silence. The signal limits the whole answer, so an endless response cannot hold the other checks.
+    const timeout = site.timeout || 15000, signal = AbortSignal.timeout(timeout), start = performance.now();
     const response = await (dependencies.request || axios.request)({
-      method: site.method || 'GET', timeout: site.timeout || 15000, url: url.href, headers,
+      method: site.method || 'GET', timeout, signal, url: url.href, headers, beforeRedirect, responseType: 'text', transformResponse: [data => data],
       data: site.body, maxRedirects: site.followRedirect ? (site.maxRedirects ?? 5) : 0,
       maxContentLength: 2 * 1024 * 1024, validateStatus: () => true,
       ...(site.auth?.type === 'basic' ? { auth: { username: site.auth.username,
         password: process.env[site.auth.passwordEnv] || site.auth.password || '' } } : {}),
-    });
+    }).catch(error => { throw signal.aborted ? new Error(`No complete response within ${timeout} ms`) : error; });
     const diagnostics = captureResponse(site, response);
     try {
       if (!matchesStatus(response.status, site.expectStatus ?? 200)) throw new Error(`Status ${response.status}`);

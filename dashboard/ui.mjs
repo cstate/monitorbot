@@ -98,22 +98,20 @@ export function ConfirmAction({label,icon:name,message,confirmLabel,keepLabel='K
  return host;
 }
 
-/* ---------- Split button: one main action and a small menu of other ways to do it ---------- */
+/* ---------- Menu: a small list of actions that a button opens ---------- */
 // The menu is a popover, so rows with overflow:hidden never clip it. Esc and a click outside close it.
-export function SplitButton({label,icon:name,onClick,items=[],menuLabel='More options',variant='secondary'}){
+// items: [{label, hint, icon, tone, onClick}]. anchor is what the menu lines up with. A tone of danger is for an action that ends or removes something.
+export function Menu({toggle,anchor=toggle,items=[],label='More options'}){
  const menuId=nextId('menu');
- const main=Button({label,icon:name,variant,className:'ui-split-main',onClick});
- const toggle=Button({icon:'caret-down',variant,ariaLabel:menuLabel,className:'ui-split-toggle'});
  toggle.setAttribute('popovertarget',menuId);toggle.setAttribute('aria-haspopup','menu');toggle.setAttribute('aria-expanded','false');toggle.setAttribute('aria-controls',menuId);
- const buttons=items.map(item=>h('button',{type:'button',role:'menuitem',class:'ui-menu-item ui-reset',tabindex:'-1',on:{click:()=>{menu.hidePopover();item.onClick?.();}}},
+ const buttons=items.map(item=>h('button',{type:'button',role:'menuitem',class:'ui-menu-item ui-reset',tabindex:'-1','data-tone':item.tone||null,on:{click:()=>{menu.hidePopover();item.onClick?.();}}},
   item.icon&&h('span',{class:'ui-menu-icon','aria-hidden':'true'},icon(item.icon)),
   h('span',{class:'ui-menu-text'},h('span',{class:'ui-menu-title'},item.label),item.hint&&h('span',{class:'ui-menu-hint'},item.hint))));
- const menu=h('div',{class:'ui-menu',id:menuId,role:'menu',popover:'auto','aria-label':menuLabel},...buttons);
- const host=h('div',{class:'ui-split',role:'group'},main,toggle,menu);
- // Place the menu under the arrow, flipped above when there is no room. The origin sits on the arrow.
+ const menu=h('div',{class:'ui-menu',id:menuId,role:'menu',popover:'auto','aria-label':label},...buttons);
+ // Place the menu under the button, flipped above when there is no room. The origin sits on the button.
  menu.addEventListener('beforetoggle',event=>{
   if(event.newState!=='open')return;
-  const r=host.getBoundingClientRect(),t=toggle.getBoundingClientRect(),w=Math.min(300,innerWidth-16),height=buttons.length*62+12;
+  const r=anchor.getBoundingClientRect(),t=toggle.getBoundingClientRect(),w=Math.min(300,innerWidth-16),height=buttons.length*62+12;
   const left=Math.max(8,Math.min(r.right-w,innerWidth-w-8));
   const below=innerHeight-r.bottom>=height+12||r.top<height+12;
   menu.style.left=left+'px';menu.style.top=(below?r.bottom+6:Math.max(8,r.top-height-6))+'px';
@@ -133,9 +131,50 @@ export function SplitButton({label,icon:name,onClick,items=[],menuLabel='More op
   event.preventDefault();buttons[(to+buttons.length)%buttons.length].focus();
  });
  toggle.addEventListener('keydown',event=>{if(event.key==='ArrowDown'&&!menu.matches(':popover-open')){event.preventDefault();menu.showPopover();}});
- addEventListener('resize',()=>{if(menu.matches(':popover-open'))menu.hidePopover();});
- host.main=main;host.toggle=toggle;host.menu=menu;
+ // A list draws its rows again and again. Then its old menus leave the page, and this listener leaves with them.
+ const hide=()=>{if(!menu.isConnected){removeEventListener('resize',hide);return;}if(menu.matches(':popover-open'))menu.hidePopover();};
+ addEventListener('resize',hide);
+ return menu;
+}
+// The three dots at the end of a row.
+export function MenuButton({items,ariaLabel,className=''}){
+ const toggle=IconButton({icon:'dots-three',ariaLabel,className});
+ return h('span',{class:'ui-menu-host'},toggle,Menu({toggle,items,label:ariaLabel}));
+}
+/* ---------- Split button: one main action and a small menu of other ways to do it ---------- */
+export function SplitButton({label,icon:name,onClick,items=[],menuLabel='More options',variant='secondary'}){
+ const main=Button({label,icon:name,variant,className:'ui-split-main',onClick});
+ const toggle=Button({icon:'caret-down',variant,ariaLabel:menuLabel,className:'ui-split-toggle'});
+ const host=h('div',{class:'ui-split',role:'group'},main,toggle),menu=Menu({toggle,anchor:host,items,label:menuLabel});
+ host.append(menu);host.main=main;host.toggle=toggle;host.menu=menu;
  return host;
+}
+
+/* ---------- Lanes: lists side by side that a thing can move between ---------- */
+// Three columns on a wide screen, and one list with a switch above it on a phone. Each row needs a data-key.
+// draw([{id, title, total, rows: [<li>], foot}]) puts the rows in. A row that changed its lane travels there.
+export function Lanes({label,value,onChange,limit=6}){
+ const lists=new Map(),open=new Set(),host=h('div',{class:'ui-lanes-grid'});let tabs=null,places=new Map(),chosen=value;
+ const root=h('div',{class:'ui-lanes','data-lane':chosen});
+ const choose=id=>{chosen=id;root.dataset.lane=id;onChange?.(id);};
+ function paint(lane){
+  const part=lists.get(lane.id),all=open.has(lane.id)?lane.rows:lane.rows.slice(0,limit),rest=lane.total-all.length;
+  part.list.replaceChildren(...all);part.count.textContent=fmt.number(lane.total);
+  part.foot.replaceChildren(...[rest>0&&lane.rows.length>all.length?Button({label:`Show ${fmt.number(rest)} more`,variant:'text',onClick:()=>{open.add(lane.id);paint(lane);part.list.children[limit]?.querySelector('button')?.focus();}}):rest>0?h('p',{class:'ui-hint'},`${fmt.number(rest)} more are not shown.`):null,!lane.rows.length&&lane.empty?h('p',{class:'ui-hint'},lane.empty):null,lane.foot].filter(Boolean));
+ }
+ root.draw=lanes=>{
+  if(!lists.size){
+   tabs=Tabs({mode:'radio',label,value:chosen,items:lanes.map(lane=>({id:lane.id,label:lane.title,count:lane.total})),onChange:choose});root.append(tabs,host);
+   for(const lane of lanes){const count=h('span',{class:'ui-lane-count'}),list=h('ul',{class:'ui-lane-list'}),foot=h('div',{class:'ui-lane-foot'});lists.set(lane.id,{list,count,foot});host.append(h('section',{class:'ui-lane','data-id':lane.id},h('h3',{class:'ui-lane-title'},h('span',{},lane.title),count),list,foot));}
+  }
+  const before=new Map([...host.querySelectorAll('[data-key]')].map(row=>[row.dataset.key,row.getBoundingClientRect()])),next=new Map(),moved=[];
+  for(const lane of lanes){tabs.setCount(lane.id,lane.total);paint(lane);for(const row of lane.rows)next.set(row.dataset.key,lane.id);}
+  for(const [key,lane] of next)if(places.has(key)&&places.get(key)!==lane)moved.push({key,lane});
+  for(const {key} of moved){const row=host.querySelector(`[data-key="${CSS.escape(key)}"]`),from=before.get(key),to=row?.getBoundingClientRect();if(!to?.width)continue;
+   if(reduced()||!from?.width)row.animate([{opacity:0},{opacity:1}],{duration:150});else row.animate([{transform:`translate(${from.left-to.left}px,${from.top-to.top}px)`},{transform:'none'}],{duration:220,easing:'cubic-bezier(.77,0,.175,1)'});}
+  places=next;return moved;
+ };
+ return root;
 }
 
 /* ---------- Switch ---------- */

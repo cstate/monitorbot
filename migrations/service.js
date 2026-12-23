@@ -47,10 +47,10 @@ export class MigrationService{
    samples:Object.entries(this.store.data.samples || {}).flatMap(([monitorId,samples])=>samples.map(({at,ok,latencyMs})=>({monitorId,at:new Date(at).toISOString(),ok,latencyMs}))),
    subscribers:this.subscribers?.list().filter(s=>s.channel==='email').map(s=>({email:s.email,status:s.status,preferences:s.preferences})) || [],warnings:['Private export: contains subscriber addresses. Tokens, response notes, source metadata and detailed diagnostics are omitted. Monitors have redacted credentials unless a full export was explicitly selected. Archived source monitors restore paused; their samples are retained.']};
  }
- async apply(original,{expectedHash}={}){
+ async apply(original,{expectedHash,principal}={}){
   const preview=this.preview(original);requireValue(expectedHash===preview.hash,'Preview this exact document before applying.',409);requireValue(preview.canApply,'Resolve the listed import conflicts first.',409);
   requireValue(!this.records.dryRun,'Migration apply requires publication mode; preview remains available in dry-run.',409);
-  const monitors=preview.monitors.length?await this.runtime.addMonitors(preview.monitors):{added:[],skipped:[]},published=[];
+  const monitors=preview.monitors.length?await this.runtime.addMonitors(preview.monitors,principal):{added:[],skipped:[]},published=[];
   for(const record of preview.records){if(this.store.data.records[record.id])continue;await this.records.write(record,{requestKey:`migration:${preview.hash}:${record.id}`,fingerprint:preview.hash,emitEvents:false,preserveUnknownResolution:true});published.push(record.id);}
   await this.store.exclusive(()=>{const before=this.store.data.samples,next=structuredClone(before || {});for(const sample of preview.samples){const {monitorId,...value}=sample;const byTime=new Map((next[monitorId] || []).map(v=>[v.at,v]));if(!byTime.has(value.at))byTime.set(value.at,{...value,imported:true});next[monitorId]=[...byTime.values()].sort((a,b)=>a.at-b.at).slice(-50000);}this.store.data.samples=next;try{this.store.save();}catch(error){this.store.data.samples=before;throw error;}});
   const subscribers=preview.subscribers.length?await this.subscribers.import({subscribers:preview.subscribers.map(s=>({...s,...s.preferences}))}):{added:0,skipped:0,sent:0};

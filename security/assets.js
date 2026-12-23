@@ -13,7 +13,7 @@ export class Assets {
     const at = nowISO(this.s.now), ref = Assets.ref(type, id), opened = [], fixed = [], seen = new Set();
     for (const entry of entries) {
       const fingerprint = sha(ref, entry.rule, entry.key); seen.add(fingerprint);
-      const shown = { severity: entry.severity, title: entry.title.slice(0, 200), detail: entry.detail || null, fix: entry.fix || null, exploited: !!entry.exploited, package: entry.package || null, advisories: (entry.advisories || []).slice(0, 50), last_seen: at };
+      const shown = { key: String(entry.key).slice(0, 200), severity: entry.severity, title: entry.title.slice(0, 200), detail: entry.detail || null, fix: entry.fix || null, exploited: !!entry.exploited, package: entry.package || null, advisories: (entry.advisories || []).slice(0, 50), last_seen: at };
       const known = this.data[fingerprint];
       if (!known) {
         const finding = { id: 'fnd-' + fingerprint.slice(0, 12), repo_id: ref, asset: { type, id, name }, fingerprint, kind, rule: entry.rule, verdict: entry.verdict || 'confirmed', state: 'open', state_reason: null, state_by: null, snoozed_until: null, file: null, first_seen: at, first_scan_id: null, events: [{ at, kind: 'opened', by: 'scan', note: null }], ...shown };

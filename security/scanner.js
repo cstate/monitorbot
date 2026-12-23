@@ -1,3 +1,4 @@
+import { aiToolFiles } from './ai-tools.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { chooseUnits, claimText, verifySystemBatch, definitionIndex, estimateTokens, huntSystem, mapSchema, mapSystem, huntSchema, parseCandidates, parseMap, parseVerdict, toolRunner, unitText, verifierTools, verifySystem, verdictSchema, numbered } from './ai.js';
@@ -167,6 +168,10 @@ export class Scanner {
       const excerpt = excerptOf(inv.text(hit.file), hit.line).map(row => ({ ...row, text: maskSecrets(row.text, ctx.secretValues) }));
       ctx.found.push({ kind: 'pattern', rule: rule.id, severity: rule.severity, title: `${rule.title} in ${hit.file}`, cwe: rule.cwe, file: hit.file, start_line: hit.line, end_line: hit.line, excerpt, fix: rule.fix || null,
         fingerprint: sha(repo.id, 'pattern', rule.id, hit.file, hit.text.replace(/\s+/g, ' ')) });
+    }
+    for (const hit of aiToolFiles(inv, ctx.secretValues)) {
+      const excerpt = excerptOf(inv.text(hit.file), hit.line).map(row => ({ ...row, text: maskSecrets(hit.secret ? row.text.split(hit.secret).join(hit.secret.slice(0, 4) + '…') : row.text, ctx.secretValues) }));
+      ctx.found.push({ kind: 'pattern', rule: hit.rule, severity: hit.severity, title: hit.title, cwe: hit.rule === 'ai-tool-key' ? 'CWE-798' : 'CWE-829', file: hit.file, start_line: hit.line, end_line: hit.line, excerpt, fix: hit.fix, fingerprint: sha(repo.id, 'pattern', hit.rule, hit.file, hit.secret || hit.text) });
     }
     ctx.covered.add('pattern');
     if (ctx.readOnly) return { note: result.note };
