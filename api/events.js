@@ -1,7 +1,7 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { sendX } from '../response/delivery.js';
 import { ChatDeliveryError, chatMaxAttempts, chatMessage, isChat, providerFix, providerName, sendChatMessage, targetProblem } from '../integrations/chat-alerts.js';
-import { chatWants, defaultGroups, describeEvent, expandEvents } from '../integrations/chat-events.js';
+import { chatWants, defaultGroups, defaultSeverity, describeEvent, expandEvents, severities } from '../integrations/chat-events.js';
 
 export function sign(secret, timestamp, id, body) {
   return 'sha256=' + createHmac('sha256', secret).update(`${timestamp}.${id}.`).update(body).digest('hex');
@@ -25,7 +25,11 @@ export class EventDispatcher {
     });
     this.selected = new Map();
     for (const target of this.targets) {
-      if (isChat(target)) { this.select(target, target.events || defaultGroups); continue; }
+      if (isChat(target)) {
+        this.select(target, target.events || defaultGroups);
+        if (target.severity && !severities.includes(target.severity)) this.logger.error(`Alerts for "${logId(target.id)}" have an unknown severity: ${logId(target.severity)}. They use ${defaultSeverity}.`);
+        continue;
+      }
       if(!/^[a-z0-9-]{1,80}$/.test(target.id))throw new Error('Outbound hooks need a valid id.');
       const url = new URL(target.kind==='x'?'https://api.x.com/2/tweets':target.url);
       if(target.kind==='x'){if(!/^[A-Z_][A-Z0-9_]*$/.test(target.tokenEnv || '')||!target.events?.length||target.events.some(e=>e!=='record.published'))throw new Error('X targets need a tokenEnv and explicit record.published event selection.');this.select(target,target.events);continue;}
@@ -42,7 +46,7 @@ export class EventDispatcher {
   }
   wants(target, type, data) {
     const events = this.selected.get(target.id);
-    if (isChat(target)) return chatWants(events, type, data) && !!describeEvent(type, data);
+    if (isChat(target)) return chatWants(events, type, data, severities.includes(target.severity) ? target.severity : defaultSeverity) && !!describeEvent(type, data);
     return events ? events.has(type) : !named.test(type);
   }
   async enqueue(type, data) {

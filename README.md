@@ -434,11 +434,14 @@ MonitorBot posts alerts to Slack, Discord, Telegram, Microsoft Teams, Google Cha
    | Mattermost | `MONITORBOT_MATTERMOST_WEBHOOK_URL` | **Integrations** → **Incoming Webhooks** |
    | ntfy | `MONITORBOT_NTFY_URL`, for example `https://ntfy.sh/my-topic` | Any topic, on ntfy.sh or your own server. Optional: `MONITORBOT_NTFY_TOKEN` for a protected topic. Everyone who knows a public topic can read it |
 
-2. Choose what to post. Without this setting, a channel gets `checks`, `incidents`, `pages` and `devices`.
+2. Optional: change what a channel gets. Without these settings, it gets every group, with security findings of high and critical severity.
 
    ```sh
-   MONITORBOT_ALERT_EVENTS=all
-   # Or only some groups: MONITORBOT_ALERT_EVENTS=checks,incidents,security
+   # Everything except approvals and security:
+   MONITORBOT_ALERT_EVENTS=-asks,-security
+   # Or only some groups: MONITORBOT_ALERT_EVENTS=checks,incidents
+   # Lowest severity of a security finding: critical, high, medium, low or info
+   MONITORBOT_ALERT_SEVERITY=medium
    ```
 
 3. Optional: add links to the messages.
@@ -455,16 +458,16 @@ A webhook URL or a bot token lets anyone post to the channel. Keep it in `.env` 
 
 **Groups**
 
-| Group | What it posts | On without a setting |
-| --- | --- | --- |
-| `checks` | 🔴 Check failed, 🟢 Check recovered. Local checks, remote workers and heartbeats | Yes |
-| `incidents` | 🟠 Incident opened or reopened, 🔵 updated, ✅ resolved, 🛠️ maintenance | Yes |
-| `pages` | 📟 On-call page with the people it paged, escalation, 👀 acknowledged, ✅ resolved | Yes |
-| `devices` | 🔌 A watched server stops or starts sending reports, and [device alerts](docs/response-v7.md#device-alerts) such as a low battery | Yes |
-| `asks` | 🤖 An AI agent needs approval or has a question, and the answer | No |
-| `security` | 🚨 Findings in code, servers, hosts and suppliers, automatic responses, failed scans, the digest, fix pull requests | No |
+| Group | What it posts |
+| --- | --- |
+| `checks` | 🔴 Check failed, 🟢 Check recovered. Local checks, remote workers and heartbeats |
+| `incidents` | 🟠 Incident opened or reopened, 🔵 updated, ✅ resolved, 🛠️ maintenance |
+| `pages` | 📟 On-call page with the people it paged, escalation, 👀 acknowledged, ✅ resolved |
+| `devices` | 🔌 A watched server stops or starts sending reports, and [device alerts](docs/response-v7.md#device-alerts) such as a low battery |
+| `asks` | 🤖 An AI agent needs approval or has a question, and the answer |
+| `security` | 🚨 Findings in code, servers, hosts and suppliers, automatic responses, failed scans, the digest, fix pull requests |
 
-- `asks` and `security` are private to responders and to people with the security permission. A chat channel can have other readers, so name these groups yourself, or use `all`.
+- Everyone in the channel sees the titles of asks and findings, also people without that permission in cState. For a public channel, use `-asks,-security`.
 - A message never holds the detail of an ask, a page or a finding. An ask can hold commands. Open cState to read it and to answer.
 - A page or an ask that comes from cState Security also needs the `security` group.
 - One failure is not told twice. A failed check that pages somebody posts "Check failed". The page itself posts only when it escalates or is acknowledged.
@@ -480,7 +483,7 @@ The settings above are the short form of a target in `MONITORBOT_OUTBOUND_HOOKS`
 MONITORBOT_OUTBOUND_HOOKS='[{"id":"team","kind":"discord","url":"https://discord.com/api/webhooks/…"},{"id":"sec","kind":"slack","url":"https://hooks.slack.com/services/…","events":["security","asks"]},{"id":"phone","kind":"telegram","tokenEnv":"MY_BOT_TOKEN","chat":"-1001234567890","events":["pages"]}]'
 ```
 
-`kind` is `slack`, `discord`, `telegram`, `teams`, `google-chat`, `mattermost` or `ntfy`. `events` takes group names, `all`, or single event names such as `security.finding`. Telegram and ntfy read their token from the environment variable that `tokenEnv` names. Telegram also takes `thread`, and `api` for your own Bot API server. `MONITORBOT_ALERT_EVENTS` applies only to the short form.
+`kind` is `slack`, `discord`, `telegram`, `teams`, `google-chat`, `mattermost` or `ntfy`. `events` takes group names, `all`, or single event names such as `security.finding`. A minus sign leaves a name out. `severity` is the lowest severity of a finding. Telegram and ntfy read their token from the environment variable that `tokenEnv` names. Telegram also takes `thread`, and `api` for your own Bot API server. `MONITORBOT_ALERT_EVENTS` and `MONITORBOT_ALERT_SEVERITY` apply only to the short form.
 
 **Delivery and errors**
 

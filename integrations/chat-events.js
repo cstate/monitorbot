@@ -1,6 +1,6 @@
 // What a chat alert says, and which events a target gets. No provider details here: see chat-alerts.js.
 
-// A target lists group names, single event names, or "all" in `events`.
+// A target lists group names, single event names, or "all" in `events`. A minus sign leaves one out: "-asks".
 export const alertGroups = Object.freeze({
   checks: ['monitor.state.changed'],
   incidents: ['record.published'],
@@ -9,9 +9,11 @@ export const alertGroups = Object.freeze({
   asks: ['ask.created', 'ask.answered'],
   security: ['security.finding', 'security.response', 'security.scan', 'security.digest', 'security.fix_pr.opened'],
 });
-// Asks and security findings are private to responders and to people with the security permission.
-// A channel gets them only when its settings name them.
-export const defaultGroups = Object.freeze(['checks', 'incidents', 'pages', 'devices']);
+// A channel without a choice gets every group. Messages never hold the detail of an ask, a page or a finding.
+export const defaultGroups = Object.freeze(['all']);
+// Findings below this severity stay in cState unless the target sets its own `severity`.
+export const severities = Object.freeze(['critical', 'high', 'medium', 'low', 'info']);
+export const defaultSeverity = 'high';
 const eventNames = new Set([...Object.values(alertGroups).flat(), 'monitor.run.completed']);
 export const securityAgent = 'cState Security';
 
@@ -21,13 +23,13 @@ const severity = value => plain(value) ? [['Severity', capital(plain(value))]] :
 
 // Turns a list of group and event names into event names, and reports names that do not exist.
 export function expandEvents(list) {
-  const events = new Set(), unknown = [];
-  for (const name of list) {
-    if (name === 'all') for (const event of Object.values(alertGroups).flat()) events.add(event);
-    else if (Object.hasOwn(alertGroups, name)) for (const event of alertGroups[name]) events.add(event);
-    else if (eventNames.has(name)) events.add(name);
-    else unknown.push(name);
-  }
+  const events = new Set(), unknown = [], all = Object.values(alertGroups).flat();
+  const members = name => name === 'all' ? all : Object.hasOwn(alertGroups, name) ? alertGroups[name] : eventNames.has(name) ? [name] : null;
+  const names = [...list].map(String), without = names.filter(name => name.startsWith('-')), wanted = names.filter(name => !name.startsWith('-'));
+  // A list that only leaves things out starts from everything.
+  if (without.length && !wanted.length) wanted.push('all');
+  for (const name of wanted) { const found = members(name); if (found) found.forEach(event => events.add(event)); else unknown.push(name); }
+  for (const name of without) { const found = members(name.slice(1)); if (found) found.forEach(event => events.delete(event)); else unknown.push(name); }
   return { events, unknown };
 }
 // The groups that a set of event names covers, for the test message.
@@ -35,8 +37,9 @@ export const groupsOf = events => Object.keys(alertGroups).filter(group => alert
 
 // One failure must not say the same thing twice, and a page or an ask must not carry a security finding
 // into a channel that did not ask for security.
-export function chatWants(events, type, data = {}) {
+export function chatWants(events, type, data = {}, lowest = defaultSeverity) {
   if (!events.has(type)) return false;
+  if (type === 'security.finding' && severities.includes(data.severity)) return severities.indexOf(data.severity) <= severities.indexOf(lowest);
   if (!/^(page|ask)\./.test(type)) return true;
   if (data.agent === securityAgent) return events.has('security.finding') && !(type === 'page.triggered' && !data.escalated);
   if (type.startsWith('page.') && data.monitorId && events.has('monitor.state.changed')) return type === 'page.acknowledged' || !!data.escalated && type === 'page.triggered';

@@ -3,7 +3,7 @@
 ## Unreleased chat alerts — 2026-12-23
 
 - Chat alerts now go to Discord, Telegram, Microsoft Teams, Google Chat, Mattermost and ntfy as well as Slack, with the same content, order and retry rules. Each has a short setting, for example `MONITORBOT_DISCORD_WEBHOOK_URL`. See [Chat alerts](README.md#chat-alerts).
-- New event groups: `checks`, `incidents`, `pages`, `devices`, `asks`, `security` and `all`. `MONITORBOT_ALERT_EVENTS` chooses them for the short settings; `events` of a target takes them too. Without a choice, a channel gets the first four.
+- New event groups: `checks`, `incidents`, `pages`, `devices`, `asks`, `security` and `all`. `MONITORBOT_ALERT_EVENTS` chooses them for the short settings; `events` of a target takes them too. Without a choice, a channel gets all of them, with findings of high and critical severity. `-asks` leaves a group out, and `MONITORBOT_ALERT_SEVERITY` changes the severity.
 - On-call pages (with escalation and acknowledgement), agent asks and their answers, automatic security responses and news about software you use now reach chat channels and webhooks. Messages never hold the detail of an ask, a page or a finding.
 - New `POST /v1/devices/alerts` for device problems such as a low battery. A watched server posts when it stops sending reports and when it starts again.
 - `monitorbot alerts-test` sends a test message to every channel. `monitorbot doctor` reports `alerts` instead of `slackWebhook`. `slack-test` still works.

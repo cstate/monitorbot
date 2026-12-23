@@ -71,7 +71,7 @@ Set `MONITORBOT_CLOUD_WEBHOOK_URL` and `MONITORBOT_CLOUD_WEBHOOK_SECRET` to send
 
 ### Chat channels and webhooks
 
-Asks and pages also go to [chat alerts](../README.md#chat-alerts). The group `pages` posts `page.triggered`, `page.acknowledged` and `page.resolved`. The group `asks` posts `ask.created` and `ask.answered`, and only to a channel that names it. A signed webhook gets these events when its `events` list names them. The payload has the title, agent, device and state, the names of the paged people, and `hasDetail`. It never has the detail or an email address. `page.acknowledged` does not go to the hosted backend.
+Asks and pages also go to [chat alerts](../README.md#chat-alerts). The group `pages` posts `page.triggered`, `page.acknowledged` and `page.resolved`. The group `asks` posts `ask.created` and `ask.answered`. Leave a group out with `-asks`. A signed webhook gets these events when its `events` list names them. The payload has the title, agent, device and state, the names of the paged people, and `hasDetail`. It never has the detail or an email address. `page.acknowledged` does not go to the hosted backend.
 
 ## Device alerts
 
