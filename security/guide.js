@@ -11,7 +11,7 @@ const MINUTE = 60000, HOUR = 3600000, DAY = 86400000, KEEP = 180 * DAY;
 const byId = new Map(threats.map(threat => [threat.id, threat]));
 const answered = new Set(['yes', 'no', 'unsure']), lanes = ['everyone', 'only_you', 'off'];
 // What a person should do first when no hole is open. The rest follows in the order of the catalogue.
-const personal = ['sign-ins/passkeys', 'backups/first', 'backups/separate', 'sign-ins/second-admin', 'agent-access/production', 'ai-bills/limit', 'fakes/call-back', 'edge/updates', 'gadgets/list', 'quantum/vpn'];
+const personal = ['sign-ins/passkeys', 'backups/first', 'backups/separate', 'apple-updates/install', 'sign-ins/second-admin', 'apple-lost/delay', 'agent-access/production', 'ai-bills/limit', 'fakes/call-back', 'mac-fakes/sources', 'apple-account/code', 'edge/updates', 'gadgets/list', 'quantum/vpn'];
 // A gate stops strangers, so it answers these findings. It does not answer a bad certificate or a second way in.
 const gated = new Set(['admin', 'listing', 'file', 'api', 'cors', 'script-secret', 'source-map', 'version']);
 const previews = /(slackbot|facebookexternalhit|twitterbot|whatsapp|telegrambot|discordbot|linkedinbot|skypeuripreview|googlebot|bingbot|applebot|redditbot|iframely|embedly)/i;
@@ -24,7 +24,7 @@ export function inRanges(ip, ranges) {
   return isIP(ip) > 0 && list.check(ip, kind(ip));
 }
 
-// The Threats tab: which of the 22 threats is open here, what to do first, and who can reach what.
+// The Threats tab: which of the 26 threats is open here, what to do first, and who can reach what.
 // The texts are in threat-guide.js. The state is main.threats in security.json. It lists weak places, so it goes to no AI provider, push or public page.
 export class Guide {
   constructor(service) { this.s = service; this.consoles = new Set(); this.probing = false; this.lastProbe = 0; }
@@ -48,7 +48,7 @@ export class Guide {
       const host = finding.asset?.type === 'host' ? this.s.store.hosts.get(finding.asset.id) : null;
       if (host?.ignored || (host && gates.has(host.name) && gated.has(finding.rule) && this.proof(host, gates.get(host.name)).ok !== false)) continue;
       const key = this.keyOf(finding), entry = { finding, key, threat: owners.get(key) || null, working: working.has(finding.id), waiting: waiting.get(finding.id) || null };
-      all.push(entry); if (entry.threat) open.set(entry.threat, [...(open.get(entry.threat) || []), entry]);
+      all.push(entry); if (entry.threat) { if (!open.has(entry.threat)) open.set(entry.threat, []); open.get(entry.threat).push(entry); }
     }
     return { open, all, gates, cover: this.cover() };
   }
@@ -112,7 +112,7 @@ export class Guide {
     else if (relevant === false || this.data.hidden[threat.id]) { state = 'hidden'; line = this.data.hidden[threat.id] ? 'You hid this' : 'Not for you, by your answers'; }
     else if (relevant === null || unasked) { state = 'ask'; line = 'Your answer is needed'; }
     else if (checks.length && checks.every(({ now }) => now.state === 'unchecked')) { state = 'unchecked'; line = `Not checked. ${{ surface: 'Add a domain', server: 'Add a server', repo: 'Add a repository', supplier: 'Add a supplier' }[add] || 'Add something to check'}`; }
-    else if (todo) { state = 'yours'; line = checks.length ? `Nothing open, ${plural(todo, 'step')} ${todo === 1 ? 'is' : 'are'} yours to check` : `${plural(todo, 'step')} ${todo === 1 ? 'is' : 'are'} yours to check`; }
+    else if (todo) { state = 'yours'; line = `${checks.length ? 'Nothing open, ' : ''}${plural(todo, 'step')} for you`; }
     else if (!checks.length) { state = 'done'; line = 'You said done'; }
     else { state = 'clear'; line = 'Nothing open'; }
     return { id: threat.id, group: threat.group, icon: threat.icon, title: threat.title, state, open: open.length, worst, line, checked_at: checks.length ? at : null, missed: checks.length ? missed.length : 0,
@@ -151,7 +151,7 @@ export class Guide {
     const room = 3 - (question ? 1 : 0);
     for (const row of small) if (out.length < room) out.push(shape(row));
     if (out.length < room) for (const [threat, step] of this.own(look)) { if (out.length >= room) break; out.push({ id: `${threat.id}/${step.id}`, kind: 'step', threat: threat.id, step: step.id, title: step.title, line: threat.title, minutes: step.minutes, action: step.action || null }); }
-    if (question && out.length < 3) out.push({ id: 'question', kind: 'question', threat: null, step: null, title: question.text, line: null, minutes: null, question: question.id, action: null });
+    if (question && out.length < 3) out.push({ id: `question/${question.id}`, kind: 'question', threat: null, step: null, title: question.text, line: null, minutes: null, question: question.id, action: null });
     return { rows: out, holes: holes.length };
   }
   own(look) {
@@ -205,7 +205,7 @@ export class Guide {
       const { lane, note } = this.outside(server, port.port), known = this.s.assets.all(Assets.ref('server', server.id)).find(finding => finding.rule === 'listener' && finding.key === String(port.port) && finding.state === 'open');
       put(lane, { type: 'port', id: `${server.id}:${port.port}`, server_id: server.id, port: port.port, name: `${server.name} · ${port.label}`, note, warn: known && lane === 'everyone' ? known.severity : null, checked_at: server.outside?.at || null });
     }
-    for (const device of this.data.devices) { const kind = deviceKinds.find(entry => entry.id === device.kind); put(device.lane, { type: 'device', id: device.id, name: device.name, kind: device.kind, note: device.lane === kind?.lane || device.lane === 'off' ? 'You said so' : `You said so. Advice: ${kind?.advice || ''}`, said: true, checked_at: device.at }); }
+    for (const device of this.data.devices) { const kind = deviceKinds.find(entry => entry.id === device.kind); put(device.lane, { type: 'device', id: device.id, name: device.name, kind: device.kind, note: device.lane === kind?.lane || device.lane === 'off' ? 'Added by hand' : kind?.advice || 'Added by hand', said: true, checked_at: device.at }); }
     for (const [name, at] of Object.entries(this.data.gone)) put('off', { type: 'gone', id: name, name, note: 'No DNS name any more', checked_at: at });
     const rank = row => (row.warn ? 0 : 10) + (row.warn ? severityRank[row.warn] : 0) + (row.public ? 5 : 0), counts = {};
     for (const lane of Object.keys(out)) { out[lane].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name)); counts[lane] = out[lane].length; out[lane] = out[lane].slice(0, 200); }

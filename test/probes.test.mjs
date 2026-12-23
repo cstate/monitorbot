@@ -102,9 +102,9 @@ test('authenticated metrics and secret heartbeat HTTP endpoints', async t => {
 test('failed metric and heartbeat checkpoints keep reads at the last durable state',async t=>{
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'probe-save-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const store=new StateStore(root),runtime=new MonitorRuntime({config:{monitors:[{id:'web',name:'Web',type:'http',url:'https://example.test'}]},store,checks:{http:async()=>({ok:true})}});
- const save=store.save.bind(store);store.save=()=>{throw new Error('disk full');};
- await assert.rejects(runtime.run(),/disk full/);assert.equal(store.data.samples.web,undefined);
+ const {save,saveSamples}=store;store.save=store.saveSamples=()=>{throw new Error('disk full');};
+ assert.deepEqual((await runtime.run()).failed,['web']);assert.equal(store.data.samples.web,undefined);
  const site={id:'job',period:60,secret:'s'.repeat(32)};
  await assert.rejects(runtime.heartbeats.signal(site,site.secret),/disk full/);assert.equal(store.data.heartbeats.job,undefined);
- store.save=save;await runtime.run();assert.equal(store.data.samples.web.length,1);
+ Object.assign(store,{save,saveSamples});await runtime.run();assert.equal(store.data.samples.web.length,1);
 });

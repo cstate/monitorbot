@@ -29,7 +29,8 @@ The cState MonitorBot is a Node.js-based monitoring tool that checks the status 
 *   **Color-Coded Output:** Uses `chalk` to provide clear and informative color-coded output in the console.
 *   **Incident Report Format:** Generates cState v6/v7-compatible incident Markdown with `section: issue` and `automated: true` frontmatter.
 *   **cState v7 Records:** Can optionally write experiment records to `content/experiments` without changing component health.
-*   **Chat Alerts:** Posts checks, incidents, on-call pages, agent approvals, security findings and device problems to Slack, Discord, Telegram, Teams, Google Chat, Mattermost and ntfy. See [Chat alerts](#chat-alerts).
+*   **Your own alerts:** `POST /v1/alerts` sends an alert from a script, a server or an agent to your cState inbox, from quiet to an alarm on the iPhone. See [docs/alerts-v7.md](docs/alerts-v7.md).
+*   **Chat Alerts:** Posts checks, incidents, on-call pages, agent approvals, security findings, device problems and your own alerts to Slack, Discord, Telegram, Teams, Google Chat, Mattermost and ntfy. See [Chat alerts](#chat-alerts).
 *   **Security scanning (off by default):** Watches your code repositories for advisories in the packages you ship, outdated packages, secrets and known bad patterns. With your own AI key it also reads the code and reports findings that a second pass confirmed. Set `MONITORBOT_SECURITY_ENABLED=true`. See [docs/security-v7.md](docs/security-v7.md).
 *   **Extensible, e.g. for staff notifications (your own)**: Can act as push service for notifications if extended with custom code.
 
@@ -366,7 +367,7 @@ Use `POST /v1/incidents` for incidents; `POST /v1/records` supports `incident`, 
 
 Retry failed writes with the exact same body, route, and idempotency key. Results persist for 24 hours. The journal holds 10,000 entries. When it is full, a write or a webhook run never fails for that: MonitorBot drops the oldest entries (a webhook run that is still unfinished goes last) and logs one warning a minute. A retry that reuses a dropped key counts as a new request. A failed publication reserves its exact content before contacting the publisher and must be retried with the original request before another write can proceed. If the provider committed but the process stopped before acknowledging it, identical GitHub/GitLab content is detected on retry. A filename collision returns 409 without reserving the queue or changing the existing file. Use one MonitorBot process per state directory. A renewable lease prevents concurrent owners across containers; after an abrupt stop, wait 10 seconds before restarting. Graceful shutdown releases it immediately. The private state directory contains records, replay keys, and an outbound outbox; back it up and retain it across restarts. Do not mount it into the public web root. Dry-run requests return a proposal without publishing or adding it to the record listing.
 
-Failed persistence checkpoints restore the prior in-memory reservation, record revision, replay key, pause state, and outbox. A write is acknowledged only after its final save succeeds. Repair the storage error and retry the original request. If `api-state.json.tmp` remains after an interrupted atomic write, stop the service, inspect both files, and restore the intended state before restarting.
+Failed persistence checkpoints restore the prior in-memory reservation, record revision, replay key, pause state, and outbox. A write is acknowledged only after its final save succeeds. Repair the storage error and retry the original request. A hard stop during a write can leave `api-state.json.tmp`. MonitorBot then continues with `api-state.json`, the last complete state, and removes the unfinished file at the next save. Check results are in the `samples/` folder beside it, one file for each monitor; back up both. If publishing fails, MonitorBot repeats it by itself, first after 5 seconds and later every 5 minutes.
 
 ### Monitor controls and clients
 
@@ -386,7 +387,7 @@ The CLI reads `MONITORBOT_API_URL` and `MONITORBOT_API_TOKEN`; tokens never appe
 
 Give every configured monitor a unique, stable `id`, including regional probes that share an affected-system `name`. The runtime supplies `<type>-<position>` when an id is omitted; those fallback ids change when the configuration order changes. A display name selects the affected cState system and never joins independent monitors' incident state. Each monitor/check type keeps its own consecutive-failure counter. A passing check resets that counter even when the initial publication threshold has not been reached.
 
-Each new outage or operational-record cycle receives a unique durable id and path. Escalation, recovery, and retries retain that cycle's original path/date; a second outage on the same day cannot replace the resolved document. New-file publication uses create-only protection and refuses to overwrite differing pre-existing content. The private `incident_state.json` journals the exact pending document before publishing. If a publication fails or its acknowledgement is lost, the next check first retries that frozen document before applying the new probe result. Preserve this file across restarts and back it up alongside `api-state.json`. Corrupt/unwritable state causes an execution failure rather than silently starting over. An interrupted atomic state write leaves `incident_state.json.tmp`; stop the service, inspect both files, and repair/restore the intended state before restarting.
+Each new outage or operational-record cycle receives a unique durable id and path. Escalation, recovery, and retries retain that cycle's original path/date; a second outage on the same day cannot replace the resolved document. New-file publication uses create-only protection and refuses to overwrite differing pre-existing content. The private `incident_state.json` journals the exact pending document before publishing. If a publication fails or its acknowledgement is lost, the next check first retries that frozen document before applying the new probe result. Preserve this file across restarts and back it up alongside `api-state.json`. Corrupt/unwritable state causes an execution failure rather than silently starting over. A leftover `incident_state.json.tmp` from an interrupted write is removed at the next save.
 
 Legacy name-keyed open entries migrate to a monitor-id key while retaining their existing document path, initial date, and history. If multiple configured monitors of the same check type share that legacy name, automatic migration fails with an explicit error instead of letting a healthy sibling resolve it. Stop the service, back up state, identify the owner, move the legacy entry (for example `API-http-status`) to its exact `monitor:http-status:<id>:incident` key, then remove the legacy key. For record modes the final key component is the output mode and the legacy key also includes that mode. Keep the entry's original path/date; do not copy an ambiguous open entry to several monitors. If both a legacy entry and a monitor-id entry already own a document, the service also fails closed until the two histories are reconciled. Legacy subthreshold counters with no published document can safely reset.
 
@@ -412,7 +413,7 @@ Generic hooks accept `{"action":"record.create","record":{...}}` or `{"action":"
 
 ### Outbound integrations
 
-`MONITORBOT_OUTBOUND_HOOKS='[{"id":"automation","url":"https://hooks.example/events","secret":"<random-secret>","events":["record.published","monitor.run.completed"]}]'` sends signed JSON envelopes `{id,type,data}`. Receivers verify the same timestamp/delivery/body HMAC convention and deduplicate delivery ids. Destinations are fixed operator configuration and must use HTTPS. The outbox survives restarts and retries five times with backoff; failed events remain in private state for operator inspection. The outbox holds 1,000 events. When it is full, the oldest event of the target with the longest backlog is dropped with one log line, so a dead receiver never stops checks or publishing. Delivery failures do not roll back already-published content. No webhooks are sent in dry-run mode. Chat providers have native support: see [Chat alerts](#chat-alerts). `events` also takes the group names listed there. `ask.*`, `page.*`, `device.alert` and `security.*` are sent only to a target that names them. Other notification services can be connected through an adapter that verifies the signature and translates this envelope.
+`MONITORBOT_OUTBOUND_HOOKS='[{"id":"automation","url":"https://hooks.example/events","secret":"<random-secret>","events":["record.published","monitor.run.completed"]}]'` sends signed JSON envelopes `{id,type,data}`. Receivers verify the same timestamp/delivery/body HMAC convention and deduplicate delivery ids. Destinations are fixed operator configuration and must use HTTPS. The outbox survives restarts and retries five times with backoff; failed events remain in private state for operator inspection. The outbox holds 1,000 events. When it is full, the oldest event of the target with the longest backlog is dropped with one log line, so a dead receiver never stops checks or publishing. Delivery failures do not roll back already-published content. No webhooks are sent in dry-run mode. Chat providers have native support: see [Chat alerts](#chat-alerts). `events` also takes the group names listed there. `ask.*`, `page.*`, `alert.*`, `device.alert` and `security.*` are sent only to a target that names them. Other notification services can be connected through an adapter that verifies the signature and translates this envelope.
 
 <a id="slack-alerts"></a>
 
@@ -420,7 +421,19 @@ Generic hooks accept `{"action":"record.create","record":{...}}` or `{"action":"
 
 MonitorBot posts alerts to Slack, Discord, Telegram, Microsoft Teams, Google Chat, Mattermost and ntfy. Use one channel or several. A status page is optional.
 
-**Set up**
+**In the apps**
+
+Open the Inbox of cState for iPhone or Mac and choose the bell at the top right. Choose a service, paste the address and send the test. An `owner` or a token with `control` scope can do this.
+
+- MonitorBot sends the test before it saves. A wrong address is never stored.
+- A generic webhook gets the same signed envelope as `MONITORBOT_OUTBOUND_HOOKS`. The app shows its signing secret once.
+- Addresses and tokens are encrypted in `api-state.json`. The key is `MONITORBOT_SECURITY_KEY`, or the file `connectors.key` in the state directory. Back up both. Without the key you must add the channels again.
+- The API is `/v1/connectors`. It never returns an address or a token.
+- MonitorBot sends to public addresses only. For a receiver on your own network, set `MONITORBOT_CONNECTORS_PRIVATE=true`, or use the settings below.
+
+Channels from the settings below also show in the apps. You change those on the server.
+
+**Set up on the server**
 
 1. Get an address from your provider and put it in MonitorBot's private `.env` file. With `monitorbot start --directory <directory>`, that is `<directory>/.env`. With Docker Compose, it is the `.env` file that `docker-compose.yml` loads as `env_file`.
 

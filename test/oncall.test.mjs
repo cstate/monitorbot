@@ -101,11 +101,11 @@ test('an ongoing gap alerts once per day and ended schedules do not keep paging'
  f.advance(1);await e.tick();assert.equal(e.data.notifications.filter(n=>n.type==='schedule.gap').length,count);
 });
 
-test('notification backlog flushes in bounded batches and stops after the current delivery',async t=>{
+test('each channel flushes its backlog in bounded batches and stops after the current delivery',async t=>{
  const f=await fixture(t),e=f.engine;
- for(const id of ['a','b','c'])await e.page({id,title:'Outage '+id,scheduleId:'primary'});
- await e.flush();assert.equal(e.data.notifications.filter(n=>n.status==='delivered').length,5);
+ for(const id of ['a','b','c','d','e','f','g'])await e.page({id,title:'Outage '+id,scheduleId:'primary'});
+ await e.flush();assert.equal(e.data.notifications.filter(n=>n.status==='delivered').length,15);
  e.deliver=async()=>{e.stopping=true;};await e.flush();
- assert.equal(e.data.notifications.filter(n=>n.status==='delivered').length,6);
- assert.equal(e.data.notifications.filter(n=>n.status==='queued').length,3);
+ assert.equal(e.data.notifications.filter(n=>n.status==='delivered').length,16);
+ assert.equal(e.data.notifications.filter(n=>n.status==='queued').length,5);
 });

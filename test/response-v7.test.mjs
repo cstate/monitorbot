@@ -44,7 +44,7 @@ test('routing matches time, component, severity and content, and repeats stop af
  assert.equal(routeMatches(route,{affected:['API'],severity:'disrupted'},now),false);assert.equal(routeMatches(route,{affected:['API'],severity:'down'},now),true);
  await oncall.result({id:'api',site:{name:'API'}},{ok:false,publications:[{severity:'down',kind:'incident'}]});const page=Object.values(oncall.data.pages)[0];assert.ok(page);
  now+=4*60000;await oncall.tick();assert.deepEqual(page.repeated,[1]);assert.deepEqual(page.escalated,[0]);
- await oncall.transition(page.id,'acknowledge','bob');now+=30*60000;await oncall.tick();assert.deepEqual(page.repeated,[1]);assert.ok(oncall.data.notifications.some(n=>n.type==='page.triggered'&&n.status==='cancelled'));
+ await oncall.transition(page.id,'acknowledge','bob');now+=30*60000;await oncall.tick();assert.deepEqual(page.repeated,[1]);assert.ok(!oncall.data.notifications.some(n=>n.type==='page.triggered'&&n.status==='queued'));
  const current=oncall.calendar({memberId:'alice'});assert.ok(current.events.length);assert.match(current.ics,/BEGIN:VCALENDAR\r\n/);assert.match(current.ics,/DTSTART:20261026T/);
  const resumed=new OnCall({store:new StateStore(st.directory),now:()=>now,dryRun:true});assert.equal(resumed.data.pages[page.id].status,'acknowledged');const count=resumed.data.notifications.length;await resumed.tick();assert.equal(resumed.data.notifications.length,count);
 });

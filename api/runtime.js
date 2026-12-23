@@ -5,6 +5,10 @@ import { Heartbeats } from '../monitoring/heartbeats.js';
 import { randomBytes } from 'node:crypto';
 import { redactDefinition, preserveRedactions } from '../monitoring/diagnostics.js';
 import { assertEnvNames } from '../monitoring/env-names.js';
+import { mapLimit } from '../security/util.js';
+
+// A check whose result could not be published runs again after this time, also when its interval is longer.
+const publishRetry = 5 * 60000;
 
 export class MonitorRuntime {
   constructor({ config, checks, store, events, oncall, hasOpenLocalCycle = () => false, checkEnv = [] }) {
@@ -12,7 +16,7 @@ export class MonitorRuntime {
     this.running = false;
     this.lastRun = null;
     this.monitors = [];
-    this.metrics = new MonitorMetrics({ store });
+    this.metrics = new MonitorMetrics({ store, maxGap: id => this.maxGap(id) });
     this.heartbeats = new Heartbeats({ store });
     this.lastChecked = new Map();
     for (const [type, group, key] of groups) {
@@ -156,24 +160,45 @@ export class MonitorRuntime {
       return { id, paused };
     });
   }
+  interval(monitor) { return monitor?.site.interval || this.config.checkInterval || 0; }
+  // Two results further apart than this say nothing about the time between them.
+  maxGap(id) { return Math.max(3600000, 2 * this.interval(this.monitors.find(m => m.id === id))); }
   async acceptResult(monitor,value,{remote=false,recordEvents=true}={}){
     const id=monitor.id;if(typeof value?.ok!=='boolean')return;
     if(remote&&(this.store.data.samples[id] || []).some(s=>s.assignmentId===value.assignmentId)){await this.oncall?.result(monitor,value);return;}
     await this.store.exclusive(async()=>{
-              const previousSamples=this.store.data.samples[id],previousEvents=this.store.data.events,previousMessages=structuredClone(this.store.data.subscriberMessages),previousTokens=structuredClone(this.store.data.subscriberTokens);
+              const previousSamples=this.store.data.samples[id],previousEvents=this.store.data.events,previousMessages=this.store.data.subscriberMessages,previousTokens=this.store.data.subscriberTokens;let queued=false;
               const previous=previousSamples?.at(-1);this.store.data.events=[...previousEvents];
               try{
                 this.metrics.append(id, value, monitor.site.diagnostics,remote?{at:value.at,workerId:value.workerId,location:value.location,assignmentId:value.assignmentId,maxGapMs:Math.max(60000,2*(monitor.site.interval || this.config.checkInterval || 30000))}:{});
-                if(previous?.ok!==value.ok && (previous || !value.ok))await this.events?.enqueue('monitor.state.changed',{
+                if(previous?.ok!==value.ok && (previous || !value.ok)&&(queued=true))await this.events?.enqueue('monitor.state.changed',{
                   id,name:monitor.site.name,ok:value.ok,title:`${monitor.site.name}: ${value.ok?'recovered':'check failed'}`});
-                for(const publication of recordEvents?value.publications || []:[]) await this.events?.enqueue('record.published',publication);
-                this.store.save();
+                for(const publication of recordEvents?value.publications || []:[]) {queued=true;await this.events?.enqueue('record.published',{...publication,automated:true});}
+                if(queued)this.store.save();else this.store.saveSamples();
               }catch(error){
                 if(previousSamples)this.store.data.samples[id]=previousSamples;else delete this.store.data.samples[id];
                 this.store.data.events=previousEvents;this.store.data.subscriberMessages=previousMessages;this.store.data.subscriberTokens=previousTokens;throw error;
               }
             });
     await this.oncall?.result(monitor,value);
+  }
+  // Runs one check. Returns 'checked', 'failed' or 'skipped'.
+  async check(monitor, scheduled) {
+    // A person can archive a monitor while a run is busy.
+    if (!monitor) return 'skipped';
+    const { id, site } = monitor, checkedAt = Date.now(), interval = this.interval(monitor);
+    if (site.workers?.length || site.enabled === false || this.store.data.paused.includes(id) || scheduled && checkedAt - (this.lastChecked.get(id) || 0) < interval) return 'skipped';
+    this.lastChecked.set(id, checkedAt);
+    try {
+      await this.acceptResult(monitor, monitor.type === 'heartbeat' ? await this.heartbeats.inspect(site) : await this.checks[monitor.type](site));
+      return 'checked';
+    } catch (error) {
+      console.error(`[${id}] Monitor execution/publication failed: ${error.message}`);
+      this.lastChecked.set(id, checkedAt - Math.max(0, interval - publishRetry));
+      // The status site could not be reached, but the check has an answer. Keep it and tell the people on call.
+      if (error.checkResult) await this.acceptResult(monitor, error.checkResult).catch(failure => console.error(`[${id}] The result was not saved: ${failure.message}`));
+      return 'failed';
+    }
   }
   async run(id, lifecycle = {}, { scheduled = false } = {}) {
     if (this.running) throw new ApiError(409, 'A monitor run is already in progress.');
@@ -185,34 +210,27 @@ export class MonitorRuntime {
     const result = { startedAt: new Date().toISOString(), checked: [], failed: [], skipped: [] };
     try {
       await lifecycle.beforeStart?.();
-      for (const id of [...new Set(ids)]) {
-        const monitor = this.monitors.find(m => m.id === id);
+      // Several checks run at the same time, so one slow site does not hold up the others.
+      // A webhook batch saves its progress after each check, so it runs them one by one.
+      const parallel = lifecycle.beforeEach || lifecycle.afterEach ? 1 : Math.min(50, Math.max(1, Math.floor(this.config.parallelChecks) || 10));
+      const entries = await mapLimit([...new Set(ids)], parallel, async id => {
         await lifecycle.beforeEach?.(id);
-        const entry = { id, checked: [], failed: [], skipped: [] };
-        if (monitor.site.workers?.length || monitor.site.enabled === false || this.store.data.paused.includes(id) ||
-          (scheduled && Date.now() - (this.lastChecked.get(id) || 0) < (monitor.site.interval || this.config.checkInterval || 0))) { result.skipped.push(id); entry.skipped.push(id); }
-        else {
-          try {
-            const checkedAt=Date.now();
-            const value = monitor.type === 'heartbeat' ? await this.heartbeats.inspect(monitor.site)
-              : await this.checks[monitor.type](monitor.site);
-            await this.acceptResult(monitor,value);
-            this.lastChecked.set(id, checkedAt);
-            result.checked.push(id); entry.checked.push(id);
-          }
-          catch (error) {
-            result.failed.push(id); entry.failed.push(id);
-            console.error(`[${id}] Monitor execution/publication failed: ${error.message}`);
-          }
-        }
+        const outcome = await this.check(this.monitors.find(m => m.id === id), scheduled);
+        const entry = { id, checked: [], failed: [], skipped: [], [outcome]: [id] };
         await lifecycle.afterEach?.(entry);
-      }
+        return entry;
+      });
+      for (const entry of entries) for (const outcome of ['checked', 'failed', 'skipped']) result[outcome].push(...entry[outcome]);
       result.finishedAt = new Date().toISOString();
       this.lastRun = result;
       if(!scheduled || result.checked.length || result.failed.length)await this.store.exclusive(async () => {
         const previous = this.store.data.events;
         this.store.data.events = [...previous];
-        try { await this.events?.enqueue('monitor.run.completed', result); this.store.save(); }
+        try {
+          await this.events?.enqueue('monitor.run.completed', result);
+          // Without a receiver for this event nothing changed, and the samples are saved already.
+          if (this.store.data.events.length !== previous.length || this.store.data.events.at(-1) !== previous.at(-1)) this.store.save();
+        }
         catch (error) { this.store.data.events = previous; throw error; }
       });
       return result;

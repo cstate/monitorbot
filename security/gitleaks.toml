@@ -1,0 +1,6 @@
+# MonitorBot always passes this file to Gitleaks, so the scanned repository cannot bring its own rules.
+# To use your own rules, set MONITORBOT_GITLEAKS_CONFIG to the path of your file.
+title = "cState MonitorBot"
+
+[extend]
+useDefault = true

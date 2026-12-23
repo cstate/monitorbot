@@ -98,7 +98,9 @@ class IncidentManager {
 			return this.createOrUpdateInformationalIssue(type, title, description, severity, site, outputMode);
 		}
 		const previous = this.state[key] || {};
-		const state = { ...previous, consecutiveFailures: (previous.consecutiveFailures || 0) + 1, lastFailure: Date.now(), updates: [...(previous.updates || [])] };
+		// A notice is a warning, such as a certificate that ends soon. The site works, so a notice never counts towards an outage.
+		const warning = this.normalizeIncidentSeverity(severity) === 'notice';
+		const state = { ...previous, consecutiveFailures: (previous.consecutiveFailures || 0) + 1, outageFailures: warning ? 0 : (previous.outageFailures ?? previous.consecutiveFailures ?? 0) + 1, lastFailure: Date.now(), updates: [...(previous.updates || [])] };
 		const now = new Date().toISOString();
 		const initialDelay = Math.max(1, this.config.initialDelay || 1);
 		if (!state.incidentCreated && state.consecutiveFailures >= initialDelay) {
@@ -112,7 +114,12 @@ class IncidentManager {
 			return this.publish(key, state, this.generateIncidentMarkdown(state.incidentId, title,
 				this.formatIncidentUpdates(state), state.severity, now, false, null, site), state.incidentFile, true, this.publication(state.incidentId, title, site, 'incident', 'incident', 'active', state.severity));
 		}
-		if (state.incidentCreated && state.consecutiveFailures >= this.config.escalationThreshold && state.severity !== 'down') {
+		if (state.incidentCreated && warning && state.severity === 'down') {
+			state.severity = 'notice';
+			return this.publish(key, state, this.generateIncidentMarkdown(state.incidentId, title,
+				this.formatIncidentUpdates(state), 'notice', state.initialIncidentDate, false, null, site), state.incidentFile, false, this.publication(state.incidentId, title, site, 'incident', 'incident', 'active', 'notice'));
+		}
+		if (state.incidentCreated && state.outageFailures >= this.config.escalationThreshold && state.severity !== 'down') {
 			this.prependIncidentUpdate(state, this.config.incidentMessages.escalated, now);
 			state.severity = 'down';
 			return this.publish(key, state, this.generateIncidentMarkdown(state.incidentId, title,
@@ -372,7 +379,11 @@ ${description}`;
 			if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('Invalid incident state.');
 			return data;
 		} catch (error) {
-			if (error.code === 'ENOENT') return {};
+			if (error.code === 'ENOENT') {
+				// The very first write was cut off just before it got its name. Use it when it is complete.
+				try { const left = JSON.parse(fs.readFileSync(this.stateFilePath + '.tmp', 'utf8')); if (left && typeof left === 'object' && !Array.isArray(left)) return left; } catch { /* not there, or not complete */ }
+				return {};
+			}
 			throw new Error('Cannot load incident_state.json; restore or repair it before running monitors.', { cause: error });
 		}
 	}
@@ -380,6 +391,8 @@ ${description}`;
 	saveState() {
 		const data = JSON.stringify(this.state, null, 2);
 		fs.mkdirSync(path.dirname(this.stateFilePath), { recursive: true, mode: 0o700 });
+		// A hard stop during a write leaves the .tmp file. The state file is still the last complete state, so the unfinished one can go.
+		fs.rmSync(this.stateFilePath + '.tmp', { force: true });
 		fs.writeFileSync(this.stateFilePath + '.tmp', data, { mode: 0o600, flag: 'wx' });
 		fs.renameSync(this.stateFilePath + '.tmp', this.stateFilePath);
 	}

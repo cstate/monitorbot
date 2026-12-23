@@ -1,18 +1,21 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import {serviceAccess} from '../api/access.js';
 import { requireValue } from '../api/errors.js';
 import {validateSchedule,who,shifts,routeMatches} from './schedule.js';
 import {calendar} from './calendar.js';
 import {assertEnvNames} from '../monitoring/env-names.js';
 
-const minute = 60000;
+const minute = 60000, day = 24*60*minute;
+// Notifications that need no more work, and how long their history stays.
+const closed = new Set(['delivered','dry-run','cancelled']), keepNotifications = 500, keepSent = 30*day, keepPages = 90*day;
 const slug = /^[a-z0-9][a-z0-9-]{0,79}$/;
 function timestamp(value, name) { const parsed=Date.parse(value);requireValue(Number.isFinite(parsed),`Invalid ${name}.`);return parsed; }
 export class OnCall {
   constructor({store,now=Date.now,deliver,dryRun=true,notify,checkEnv=[]}) {
     Object.assign(this,{store,now,deliver,dryRun,notify,checkEnv});
     store.data.oncall ||= {members:{},schedules:{},routes:[],pages:{},covers:{},notifications:[],sent:{},lastTick:null};
-    this.running=false;
+    this.ticking=false;this.sending=new Map();this.savedTick=0;this.prunedAt=0;
     if(!dryRun)this.closeDryRunPages();
   }
   // A page opened in dry run told nobody. Left open after go-live, it would block the real page.
@@ -30,10 +33,16 @@ export class OnCall {
     if(closed)console.log(`Closed on-call pages opened in dry run: ${closed}. A check that still fails pages again.`);
   }
   get data(){return this.store.data.oncall;}
-  async change(action){
+  get running(){return this.ticking||this.sending.size>0;}
+  // idle: a tick that changed nothing but its own time is written once a minute only.
+  async change(action,{idle=false}={}){
     return this.store.exclusive(()=>{
       const previous=structuredClone(this.data);
-      try{const result=action();this.store.save();return result;}
+      try{
+        const result=action();
+        if(idle&&this.now()-this.savedTick<minute&&isDeepStrictEqual({...previous,lastTick:0},{...this.data,lastTick:0}))return result;
+        this.store.save();if(idle)this.savedTick=this.now();return result;
+      }
       catch(error){this.store.data.oncall=previous;throw error;}
     });
   }
@@ -160,7 +169,7 @@ export class OnCall {
     }
   }
   async tick(){
-    if(this.running)return;this.running=true;
+    if(this.ticking)return;this.ticking=true;
     try{
       const escalations=[];
       await this.change(()=>{
@@ -210,28 +219,44 @@ export class OnCall {
           }
         }
         this.data.lastTick=now;
-      });
+        if(now-this.prunedAt>=60*minute){this.prunedAt=now;this.prune(now);}
+      },{idle:true});
       for(const [page,members] of escalations)this.emit('page.triggered',page,members);
-      await this.flush();
-    }finally{this.running=false;}
+    }finally{this.ticking=false;}
+    // Outside the lock above, so a slow mail server never holds up the next look at pages and shifts.
+    await this.flush();
   }
+  // History that nobody needs any more leaves, so the state stays small. A sent mark outlives its notification.
+  prune(now){
+    const {notifications,sent,pages}=this.data,old=new Set(notifications.filter(n=>closed.has(n.status)).slice(0,-keepNotifications).map(n=>n.id));
+    for(const id of old)sent[id] ||= now;
+    if(old.size)this.data.notifications=notifications.filter(n=>!old.has(n.id));
+    for(const [id,page] of Object.entries(pages))if(page.status==='resolved'&&now-page.resolvedAt>keepPages)delete pages[id];
+    const open=Object.values(pages).filter(page=>page.status!=='resolved').map(page=>`page:${page.id}:`);
+    for(const [id,at] of Object.entries(sent))if(now-at>keepSent&&!open.some(prefix=>id.startsWith(prefix)))delete sent[id];
+  }
+  // Each channel sends on its own, so a dead mail server never holds back a push or a call.
   async flush(){
-    // Like the existing event outbox, send a bounded batch before the next tick.
-    for(const item of this.data.notifications.filter(n=>!['delivered','dry-run','cancelled'].includes(n.status)&&n.nextAt<=this.now()).slice(0,5)){
-      if(this.stopping)break;
-      if(item.status==='delivered'||item.status==='dry-run'||item.nextAt>this.now())continue;
-      // Acknowledged/resolved pages must not send stale queued page/escalation calls.
-      if(item.type==='page.triggered'&&this.data.pages[item.pageId]?.status!=='triggered'){
-        await this.change(()=>{item.status='cancelled';this.data.sent[item.id]=this.now();});continue;
-      }
-      if(item.status==='cancelled')continue;
-      if(this.dryRun){await this.change(()=>{item.status='dry-run';});continue;}
-      try{
-        await this.deliver(item,this.data.members[item.memberId]);
-        await this.change(()=>{item.status='delivered';this.data.sent[item.id]=this.now();delete item.lastError;});
-      }catch{
-        await this.change(()=>{item.attempts++;item.status='failed';item.lastError='Delivery failed';item.nextAt=this.now()+Math.min(3600000,30000*2**Math.min(item.attempts,7));});
-      }
-    }
+    for(const channel of new Set(this.data.notifications.filter(n=>!closed.has(n.status)).map(n=>n.channel)))
+      if(!this.sending.has(channel))this.sending.set(channel,this.send(channel).finally(()=>this.sending.delete(channel)));
+    await Promise.all(this.sending.values());
+  }
+  // A bounded batch for each channel: pages first, then what was never tried, then the newest.
+  async send(channel){
+    const now=this.now(),rank=n=>n.type==='page.triggered'?0:n.type.startsWith('page.')?1:2;
+    const due=this.data.notifications.filter(n=>n.channel===channel&&!closed.has(n.status)&&n.nextAt<=now)
+      .sort((a,b)=>rank(a)-rank(b)||a.attempts-b.attempts||b.createdAt-a.createdAt).slice(0,5);
+    // Find the notification again for every change, because a failed save puts a copy of the state back.
+    const mark=(item,values,sent)=>this.change(()=>{const live=this.data.notifications.find(n=>n.id===item.id);if(live)Object.assign(live,values);if(sent)this.data.sent[item.id]=this.now();});
+    await Promise.all(due.map(async item=>{
+      if(this.stopping)return;
+      const page=this.data.pages[item.pageId];
+      // Acknowledged/resolved pages must not send stale queued page/escalation calls. News older than a day helps nobody.
+      if(item.type==='page.triggered'&&page?.status!=='triggered'||item.type==='page.long-running'&&page?.status==='resolved'||item.type!=='page.triggered'&&now-item.createdAt>day)return mark(item,{status:'cancelled'},true);
+      if(this.dryRun)return mark(item,{status:'dry-run'});
+      try{await this.deliver(item,this.data.members[item.memberId]);}
+      catch{return mark(item,{attempts:item.attempts+1,status:'failed',lastError:'Delivery failed',nextAt:this.now()+Math.min(60*minute,30000*2**Math.min(item.attempts+1,7))});}
+      await mark(item,{status:'delivered',lastError:undefined},true);
+    }));
   }
 }

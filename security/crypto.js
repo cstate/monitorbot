@@ -4,14 +4,15 @@ import path from 'node:path';
 
 // Tokens and AI keys are encrypted at rest. The key is MONITORBOT_SECURITY_KEY, or a random
 // 32-byte file (security.key, mode 0600) that MonitorBot makes in the security directory.
-export function loadKey(directory, env = process.env) {
+// The notification channels keep their own file, connectors.key, in the state directory.
+export function loadKey(directory, env = process.env, name = 'security.key') {
   if (env.MONITORBOT_SECURITY_KEY) {
     if (env.MONITORBOT_SECURITY_KEY.length < 32) throw new Error('MONITORBOT_SECURITY_KEY needs at least 32 characters.');
     return createHash('sha256').update(env.MONITORBOT_SECURITY_KEY).digest();
   }
-  const file = path.join(directory, 'security.key');
+  const file = path.join(directory, name);
   if (fs.existsSync(file)) {
-    if (fs.lstatSync(file).isSymbolicLink()) throw new Error('security.key must not be a symlink.');
+    if (fs.lstatSync(file).isSymbolicLink()) throw new Error(`${name} must not be a symlink.`);
     return Buffer.from(fs.readFileSync(file, 'utf8').trim(), 'base64');
   }
   const key = randomBytes(32);

@@ -137,6 +137,8 @@ export class RecordService {
     catch (error) { this.store.data = previousState; throw error; }
     return result;
   }
+  // Try the unfinished publication now. A failure stays with the main loop.
+  async retry() { this.nextTry = 0; await this.tick().catch(error => console.error('An earlier publication is still unfinished: ' + error.message)); }
   // The main loop calls this. A publication that failed goes out as soon as the status site can be reached again.
   async tick(now = Date.now()) {
     if (this.dryRun || this.running || !this.store.data.pending || now < (this.nextTry || 0)) return;

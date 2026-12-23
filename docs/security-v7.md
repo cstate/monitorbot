@@ -10,6 +10,8 @@ MonitorBot watches code repositories. It reports advisories in the packages a te
 MONITORBOT_SECURITY_ENABLED=true        # default false
 MONITORBOT_SECURITY_KEY=<32+ chars>     # optional; encrypts tokens and AI keys. Without it MonitorBot makes security.key (0600) in the state directory
 MONITORBOT_GITLEAKS=/usr/local/bin/gitleaks   # optional binary
+MONITORBOT_GITLEAKS_CONFIG=/etc/gitleaks.toml   # optional; your own rules. Default: security/gitleaks.toml, the rules of Gitleaks
+MONITORBOT_SECURITY_MAX_CHECKOUT_MB=5000   # optional; a larger repository is refused
 MONITORBOT_OPENGREP=/usr/local/bin/opengrep   # optional binary
 MONITORBOT_GITHUB_API_URL=https://api.github.com   # optional; only for GitHub Enterprise or a test double
 ```
@@ -67,6 +69,8 @@ All routes are under `/v1/security`. Responses are JSON. Times are ISO 8601 UTC.
 ### Repositories
 
 `GET /repos` → `{"repos": [Repo]}`. `POST /repos` (admin) → `201 {"repo": Repo}`. `PATCH /repos/{id}` (admin). `DELETE /repos/{id}` (admin) removes the repository and its findings; `DELETE /repos/{id}?checkout=only` removes only the checkout.
+
+When a `PATCH` moves a repository to another host or protocol, it must also carry `secret` (a new token or key, or an empty string). MonitorBot never sends the stored one to a new host.
 
 Create body:
 
@@ -160,7 +164,7 @@ ScanSummary = {
 - `mode` is `"live"` or `"batch"`. Scheduled full scans use batch when the provider has `batch: true`.
 - While a job runs, `state` is `"waiting"` (label "Waiting for the provider") and `waiting` is `{"step": "hunting", "requests": 42, "submitted_at": "…", "next_check_at": "…"}`. The scan is not running; it holds no slot. MonitorBot checks the job and carries on by itself, also after a restart.
 - In batch mode the verifier cannot call tools. It gets the code around the claim and the trace files in the prompt, and answers `plausible` when that is not enough.
-- A job that fails or expires ends the scan as `partial` with `end_reason: "batch_failed"` and a note. The reason is in `error`.
+- A job that fails or expires ends the scan as `partial` with `end_reason: "batch_failed"` and a note. The reason is in `error`. The same happens when the provider is removed or changed, or when it gives no result for 26 hours.
 - The estimate (`GET /repos/{id}/estimate`) adds the batch price, half of the live one: `"batch": {"available": true, "cents_low": 20, "cents_high": 95}`.
 
 ### Findings
@@ -265,7 +269,9 @@ Provider = {"id": "prov-…", "kind": "anthropic", "name": "Claude", "base_url":
   "budgets": {"scan_cents": 200, "repo_month_cents": 2000, "workspace_month_cents": 10000},
   "alerts": {"critical_push": true, "secret_push": true, "page_oncall": false, "scan_failed_inbox": true, "digest": "weekly"},
   "watch_minutes": 5,
-  "full_scan": "weekly"
+  "full_scan": "weekly",
+  "autonomy": {"mode": "learning", "acts_from": null},
+  "approvals": "smart"
 }
 ```
 
@@ -287,10 +293,25 @@ MonitorBot never runs a command, a build or an agent itself. A runner does, on a
 | step.state | `waiting`, `asking`, `queued`, `running`, `done`, `blocked`, `failed`, `skipped`, `undone` |
 | deliver | `patch` (show the diff), `pr` (open a pull request), `push` (commit to the tracked branch) |
 | autonomy.mode | `learning`, `auto`, `ask`, `off` |
+| approvals | `smart` (default), `responder`, `admin` |
 
-**Autonomy.** `settings.autonomy = {"mode": "learning", "acts_from": "2026-12-29T…"}`. In `learning` every step asks first and the answer is recorded. Seven days after the first runner or connection is added, MonitorBot changes to `auto` and says so in a push. In `auto`, steps with approval `auto` run at once and steps with `ask` still ask. In `ask` every step asks. In `off` MonitorBot makes no responses. `PATCH /settings {"autonomy": {"mode": "auto"}}` changes it at any time.
+**Autonomy.** `settings.autonomy = {"mode": "learning", "acts_from": "2026-12-29T…"}`. In `learning` every step asks first and the answer is recorded. Seven days after the first runner or connection is added, MonitorBot changes to `auto` and says so in a push. In `auto`, steps with approval `auto` run at once and steps with `ask` still ask. In `ask` every step asks. In `off` MonitorBot makes no responses, and work that it started by itself ends: queued and running agent jobs stop and open asks close. A command that runs on a server, a call that is on its way, and everything that a person started or approved go on. A change to `ask` or `learning` sends queued steps back to ask first. `PATCH /settings {"autonomy": {"mode": "auto"}}` changes it at any time.
 
-**Approval.** A step that asks makes a normal ask (`/v1/asks`, `agent: "cState Security"`), so a phone, a watch, the Mac app, Slack and the CLI can answer it. `POST /responses/{id}/approve` and `/deny` do the same. The push for a step that asks is the push of that ask. `security.response` is only for the other states. An ask waits 24 hours, then the step is `skipped`.
+**Approval.** A step that asks makes a normal ask (`/v1/asks`, `agent: "cState Security"`), so a phone, a watch, the Mac app, Slack and the CLI can answer it. `POST /responses/{id}/approve` and `/deny` do the same. The push for a step that asks is the push of that ask. `security.response` is only for the other states. An ask waits 24 hours, then the step is `skipped`. An approval counts only for the steps in that ask; a later step asks again.
+
+**Who approves.** `settings.approvals` decides it, and a change counts at once for open asks:
+
+| Value | Who can approve |
+| --- | --- |
+| `smart` (default) | `admin` for a step that nobody can take back or review first: `deliver: "push"`, a command without an undo, a shield with `minutes: null`. A person with `respond` for the rest |
+| `responder` | Everyone with `respond` |
+| `admin` | Only `admin` |
+
+Everyone who can answer asks can still deny. A token with only `write` or `control` cannot approve a security step. `POST /v1/asks/{id}/answer` then gets `403`, `approval_not_allowed`. The ask carries `requires` and `canApprove`, so an app can hide the button. `POST /responses/{id}/approve` always needs `admin`.
+
+**Removed repository.** Its open responses, jobs and tests stop. A pushed commit of a removed repository has no undo.
+
+**Shields.** MonitorBot saves how to take a shield down before it goes up. If the answer of Cloudflare gets lost or MonitorBot restarts in between, the step is `failed` and MonitorBot takes the shield down.
 
 ### Overview additions
 
@@ -448,6 +469,47 @@ Host = {"name": "admin.example.com", "domain_id": "example-com", "state": "live|
 
 `GET /tests` → `{"tests": [Test]}`; `POST /tests` (admin) `{"level": "code", "repo_id": "api", "agent": "any", "runner": "any", "checks": ["idor", …], "minutes": 45, "budget_cents": 500}` or `{"level": "live", "host": "staging.example.com", …}`; `GET /tests/{id}`; `DELETE /tests/{id}` stops it. `GET /checks` → `{"checks": [{"id", "name", "asks"}]}`. `Test = {"id", "level", "repo_id", "host", "state": "queued|running|done|failed|stopped", "runner", "agent", "checks", "note", "summary", "findings": 3, "finding_ids": ["fnd-…"], "created_at", "ended_at", "cost_cents"}`, and also `title`, `minutes`, `budget_cents`, `by`, `started_at`; one test has its `log`. A live test needs a verified host, `confirm_rights: true` and a runner whose file has `"live_tests"` with that host. Results are findings of kind `pentest`. They start as `plausible` unless the runner reports evidence that it replayed.
 
+### Threats
+
+What AI made easier for attackers, which of it is open here, and what to do first. The texts live in `security/threat-guide.js`, the state in `security/guide.js` (`security.json`, `main.threats`). Plan: `cstate-pages/plans/030-ai-threats.md`. A token with `ci` but without `admin` gets `403` on every route here. Reads need `security`, writes also `admin`.
+
+`GET /v1/security/threats` →
+
+```json
+{"first": [{"id": "…", "kind": "hole|start|step|question", "threat": "open-door", "step": "only-us", "title": "Decide who can reach web-1", "line": "PostgreSQL listens for the whole internet (port 5432)", "minutes": 5, "severity": "high", "exploited": false, "finding": "fnd-…", "asset": {"type": "server", "id": "web-1", "name": "web-1"}, "response_id": null, "question": null, "action": {"kind": "reach", "label": "Choose who gets in"}}],
+ "holes": 4, "clear": false, "alarm": null,
+ "reach": {"everyone": [], "only_you": [], "off": [], "unknown": [], "counts": {"everyone": 6, "only_you": 2, "off": 1, "unknown": 0}},
+ "threats": [{"id": "open-door", "group": "servers", "icon": "globe", "title": "…", "state": "open", "open": 3, "worst": "high", "line": "3 open", "checked_at": "…", "missed": 0, "until": null, "said_at": null, "question": null}],
+ "groups": [{"id": "servers", "title": "Servers and websites"}], "questions": [{"id": "team", "text": "…", "answer": "yes"}],
+ "device_kinds": [], "decoys": [], "break": null, "backup": null, "reviewed": "2026-12-23"}
+```
+
+- `first` has at most three rows. One of them can be a question, and it comes last. `holes` counts all of them.
+- `clear` is `true` only when no critical or high finding is open anywhere in Security and at least one check ran. It is `null` before the first check.
+- `alarm` is a sign of a break-in. It is never in `first`.
+- `state` of a threat, the first that fits: `accepted`, `working` (a response runs for all its findings), `open`, `hidden`, `ask`, `unchecked`, `yours`, `done`, `clear`.
+- A row in `reach` is `{type: "host|port|device|gone", id, name, note, warn, public, gate: {response_id, until}|null, closable, stale, said, checked_at, server_id?, port?, kind?}`. At most 200 per lane. `unknown` is what cState cannot prove, and it is never counted as safe.
+- `action.kind`: `reach`, `fix`, `finding`, `test`, `monitor`, `decoy`, `device`, `shield` or `open` (with `tab`, and `part` where the tab has parts).
+
+| Route | Body and answer |
+|---|---|
+| `PATCH /threats` | `{"answers": {"team": "yes|no|unsure|null"}}` → the same list |
+| `GET /threats/{id}` | `{"threat": {…, "happens", "proof", "steps": [{"id", "title", "minutes", "stops", "how", "commands", "action", "auto", "after", "open", "state"}], "avoid", "sources", "hidden", "accepted", "findings", "more"}}` |
+| `PATCH /threats/{id}` | `steps: {"passkeys": "done|todo"}`, `accept: {"reason", "until"}` (180 days at most) or `null`, `hidden: true|false`. A tick for a step that cState checks itself gets `409`, `step_open` |
+| `POST /threats/{id}/check` | `202 {"started": ["web-1"]}` |
+| `POST /hosts/{name}/check`, `POST /servers/{id}/check` | Looks from outside now and answers when it is done: `{"host": HostSummary|null}` (`null`: the name left DNS), `{"open": [22], "tried": [22, 80], "checked_at"}` |
+| `GET /hosts/{name}/gate` (admin) | `{"host", "can", "why", "public", "up", "connection_id", "zone", "allow_ips", "self", "self_allowed"}`. `why` says why cState cannot close this host |
+| `POST`, `PATCH`, `DELETE /devices[/{id}]` | `{"name", "kind", "lane": "everyone|only_you|off"}`. A person types the list. cState never scans your network |
+| `POST`, `DELETE /decoys[/{id}]` | `{"name"}` → `201 {"decoy", "path": "/d/…", "lines": ["…{origin}…"]}`. The path shows once; only its hash is stored |
+| `POST /backup-job` | `{"name", "hours"}` → `201 {"monitor_id", "path", "hours"}`. A heartbeat monitor that the job calls when it ends |
+| `POST /breaks`, `POST /breaks/{id}/open` | `{"until", "hosts": ["admin.example.com"], "duty"}`. One gate for each host. On the end date cState asks; nothing opens by itself |
+
+**Let only your addresses in.** Start a response with `{"action": "shield", "shield": "ip_gate", "connection": "con-…", "minutes": null}` and a `host`. `minutes: null` means that a person ends it (`POST /responses/{id}/undo`). Only a person can start an endless gate, never a rule. cState refuses the address of its own console. After the gate goes up or down, cState opens the page from its own address and moves the host to `only_you` only when Cloudflare refuses it.
+
+**Decoys.** `GET /d/{token}` on the MonitorBot address is public and always answers `404`, for a real and for an unknown token. A real one makes a finding with the address and program of the visitor, and one alert.
+
+`GET /findings?threat={id}` filters. A finding carries `threat: {id, title}|null` in its detail. The overview carries `threats: {open, first, total}`; without this block the server is older and the apps hide the area.
+
 ### Audit log
 
 `GET /log?limit=100&cursor=` (admin) → `{"log": [{"at", "by", "action", "subject", "note"}], "next_cursor"}`. Every change to a repository, rule, runner, connection, server, domain or setting, every approval and every step is here. The log keeps the newest 5000 lines, and there is no route to clear it.
@@ -503,6 +565,8 @@ Only new findings count. A finding is not new when the repository already has it
 | No new finding | `success`, title "No new findings in this change" |
 | New findings, none at or above `pr_check.fail_on` (or `fail_on` is `none`) | `neutral` |
 | A new finding at or above `fail_on` (`high` means high and critical) | `failure` |
+| A part of the change was not read: 300 or more files, or a lockfile that cannot be parsed | `failure`, title "Not checked completely"; `neutral` when `fail_on` is `none` |
+| A tool or a source did not answer (OSV, Opengrep, Gitleaks), or a source file is too large | `neutral`, title "Not checked completely" |
 | The scan failed (fetch, token, GitHub) | `neutral`, with the reason; a broken check never blocks a merge |
 | A person stopped it, or a newer commit replaced it | `cancelled` |
 
@@ -559,6 +623,8 @@ Outbound event targets (`events` list of a target) can ask for `security.finding
 
 ## Scan rules
 
+- A repository cannot weaken its own secrets scan: its `.gitleaks.toml`, `.gitleaksignore` and `gitleaks:allow` comments do not count.
+- MonitorBot stops a fetch above `MONITORBOT_SECURITY_MAX_CHECKOUT_MB`, or when less than 1 GB (or 5 %) of the disk is free. The error code is `checkout_too_large`.
 - The checkout is untrusted. Shallow clone, hooks off, no submodules, no LFS, never install or build, lockfiles parsed as text.
 - Limits: repository size, file size (400 KB), file count and wall time. A scan over a limit ends as `partial` with the limit in `end_reason`.
 - Gitleaks and Opengrep are optional. A missing binary skips its step with a note.

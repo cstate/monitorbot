@@ -24,7 +24,7 @@ async function request(route,{method='GET',body,revision,requestId}={}){
  const response=await fetch('/v1/'+route,{method,headers:{...(token?{Authorization:`Bearer ${token}`} : {}),...(body?{'Content-Type':'application/json'}:{}),...(method!=='GET'?{'Idempotency-Key':requestId || crypto.randomUUID()}:{}),...(revision?{'If-Match':String(revision)}:{})},body:body?JSON.stringify(body):undefined});
  const data=await response.json().catch(()=>({}));if(!response.ok){const failure=new Error(data.error || 'Request failed.');failure.status=response.status;throw failure;}if(method==='GET'){viewLoadedAt[activeView()]=Date.now();updateAge();}return data;
 }
-const can=scope=>scopes.includes(scope)||scope==='respond'&&(scopes.includes('write')||scopes.includes('control'));
+const can=scope=>scopes.includes(scope)||scope==='monitors'&&scopes.includes('control')||scope==='respond'&&(scopes.includes('write')||scopes.includes('control'));
 function icon(name){const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),use=document.createElementNS(svg.namespaceURI,'use');svg.setAttribute('class','icon');svg.setAttribute('viewBox','0 0 256 256');svg.setAttribute('aria-hidden','true');svg.setAttribute('focusable','false');use.setAttribute('href','#ph-'+name);svg.append(use);return svg;}
 const actionIcons={Pause:'pause',Enable:'play',Run:'play',Edit:'pencil-simple',Clone:'copy',Archive:'archive',Close:'x'};
 const action=(label,callback)=>{const button=node('button',label,{type:'button',class:'secondary'});if(actionIcons[label])button.prepend(icon(actionIcons[label]));button.addEventListener('click',()=>Promise.resolve().then(callback).catch(e=>show(e.message,true)));return button;};
@@ -47,12 +47,12 @@ async function monitors(){
    action('Run',async()=>{const result=await request(`monitors/${m.id}/run`,{method:'POST'});show(result.failed.length?'Check execution failed. Inspect service logs.':result.skipped.length?'Paused monitor was skipped.':'Check completed.');await monitors();await operations.refreshMonitor();}));
   if(m.type==='heartbeat')controls.append(action('Ping URL',async()=>{const data=await request(`monitors/${m.id}/heartbeat`);show(data.url);}));
   const title=action(m.name,()=>operations.openMonitor(m.id));title.className='text-button monitor-link';title.append(icon('caret-right'));
-  if(!can('control'))controls.replaceChildren();
+  if(!can('monitors'))controls.replaceChildren();
   const checked=m.last?node('time',formatAge(m.last.at),{datetime:m.last.at,title:new Date(m.last.at).toLocaleString()}):'—';
   const type={http:'HTTP',api:'API',dns:'DNS',tcp:'TCP',udp:'UDP',ping:'Ping',ssl:'SSL',heartbeat:'Heartbeat'}[m.type] || m.type;
   return [title,type,state,checked,controls];
  }));
- $('#new-monitor').hidden=!can('control');$('#export-monitors').hidden=!can('control');
+ $('#new-monitor').hidden=!can('monitors');$('#export-monitors').hidden=!can('control');
  await operations.loadArchived();const dataWorkers=await request('workers');$('#worker-state').hidden=!dataWorkers.workers.length;table('#worker-list',['Worker','Location','State','Last seen'],dataWorkers.workers.map(w=>[w.id,w.location,w.online?'Connected':'Offline',w.lastSeen?new Date(w.lastSeen).toLocaleString():'—']));
 }
 async function loadOncall(){
@@ -97,7 +97,7 @@ async function connected(){const status=await request('status');principal=status
  document.querySelector('[data-view=subscribers]').hidden=!status.capabilities?.subscriptions || !can('control');document.querySelector('[data-view=metrics]').hidden=!status.capabilities?.metrics || !can('control');document.querySelector('[data-view=imports]').hidden=!can('control');document.querySelector('[data-view=team]').hidden=!status.capabilities?.team || !can('admin');
  if(!token){$('#connect').hidden=true;$('#local-signin').hidden=true;$('#identity').hidden=false;$('#identity-name').textContent=status.principal?.name || status.principal?.id || 'Signed in';$('#signout').hidden=status.principal?.id?.startsWith('proxy:');}
  document.querySelector('[data-view=security]').hidden=!await securityView.probe();
- await monitors();if(can('control'))await loadProviders();await formTools.components();const select=$('#mobile-view');select.replaceChildren();for(const b of document.querySelectorAll('[data-view]'))if(!b.hidden)select.append(node('option',b.textContent,{value:b.dataset.view}));const requested=location.hash.slice(1),button=[...document.querySelectorAll('[data-view]')].find(b=>b.dataset.view===requested&&!b.hidden);select.value=button?.dataset.view||'monitors';if(button)button.click();$('#connection-settings').hidden=true;$('#workspace').hidden=false;document.body.dataset.connected='true';$('#connection').textContent=connectionLabel;$('#disconnect').hidden=!token;show('');return status;}
+ await monitors();if(can('monitors'))await loadProviders();await formTools.components();const select=$('#mobile-view');select.replaceChildren();for(const b of document.querySelectorAll('[data-view]'))if(!b.hidden)select.append(node('option',b.textContent,{value:b.dataset.view}));const requested=location.hash.slice(1),button=[...document.querySelectorAll('[data-view]')].find(b=>b.dataset.view===requested&&!b.hidden);select.value=button?.dataset.view||'monitors';if(button)button.click();$('#connection-settings').hidden=true;$('#workspace').hidden=false;document.body.dataset.connected='true';$('#connection').textContent=connectionLabel;$('#disconnect').hidden=!token;show('');return status;}
 $('#mobile-view').addEventListener('change',e=>document.querySelector(`[data-view="${e.target.value}"]`)?.click());
 $('#refresh-view').addEventListener('click',()=>document.querySelector('[data-view][aria-current]')?.click());
 window.addEventListener('hashchange',()=>{const button=[...document.querySelectorAll('[data-view]')].find(b=>b.dataset.view===location.hash.slice(1)&&!b.hidden);button?.click();});

@@ -11,7 +11,7 @@ import { need, nowISO, SecurityError } from './util.js';
 const MAX_FILES = 5;
 const MAX_FILE_BYTES = 400 * 1024;
 const refuse = (message, code = 'fix_pr_refused') => new SecurityError(422, message, code);
-const unsupported = /^(?:GIT binary patch|Binary files |old mode |new mode |rename |copy |similarity index|deleted file mode|new file mode (?!100644|100755)|index .* 12|diff --cc)/;
+const unsupported = /^(?:GIT binary patch|Binary files |old mode |new mode |rename |copy |similarity index|deleted file mode|new file mode |index .* 12|diff --cc)/;
 
 // "a/src/x.js" or "b/src/x.js" or "/dev/null" from a ---/+++ line. Returns the path, or null for /dev/null.
 function patchPath(token) {
@@ -31,7 +31,7 @@ export function parsePatch(text) {
   const files = new Map(), lines = text.replace(/\r\n/g, '\n').split('\n');
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
-    if (unsupported.test(line)) throw refuse('The patch renames, deletes or changes the mode of a file, or holds binary data. cState does not open a pull request for it.');
+    if (unsupported.test(line)) throw refuse('The patch creates, renames, deletes or changes the mode of a file, or holds binary data. cState does not open a pull request for it.');
     if (line.startsWith('--- ') && (lines[index + 1] || '').startsWith('+++ ')) {
       const from = patchPath(line.slice(4)), to = patchPath(lines[index + 1].slice(4));
       if (to === null) throw refuse('The patch deletes a file. cState does not open a pull request for it.');
@@ -133,6 +133,8 @@ export class FixPrs {
       catch { throw refuse(`The patch does not apply to the current head of ${repo.default_branch}. Run a new scan and try again.`, 'fix_pr_not_applicable'); }
       const after = walk(work), changed = [];
       for (const [file, content] of after) if (!before.has(file) || !before.get(file).equals(content)) changed.push({ path: file, content, mode: await this.modeOf(repo, file) });
+      // git reads more forms of a patch than parsePatch does. Only files that were checked above may come out of it.
+      for (const file of after.keys()) if (!before.has(file)) throw refuse(`The patch writes ${file.slice(0, 200)}, which it does not name as a changed file.`);
       for (const file of before.keys()) if (!after.has(file)) throw refuse('The patch deletes a file. cState does not open a pull request for it.');
       if (!changed.length) throw refuse('The patch changes nothing.');
       if (changed.length > MAX_FILES) throw refuse(`The patch changes ${changed.length} files. cState opens a fix pull request for ${MAX_FILES} files or fewer.`, 'fix_pr_too_large');

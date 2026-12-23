@@ -159,19 +159,23 @@ export function Lanes({label,value,onChange,limit=6}){
  const choose=id=>{chosen=id;root.dataset.lane=id;onChange?.(id);};
  function paint(lane){
   const part=lists.get(lane.id),all=open.has(lane.id)?lane.rows:lane.rows.slice(0,limit),rest=lane.total-all.length;
-  part.list.replaceChildren(...all);part.count.textContent=fmt.number(lane.total);
-  part.foot.replaceChildren(...[rest>0&&lane.rows.length>all.length?Button({label:`Show ${fmt.number(rest)} more`,variant:'text',onClick:()=>{open.add(lane.id);paint(lane);part.list.children[limit]?.querySelector('button')?.focus();}}):rest>0?h('p',{class:'ui-hint'},`${fmt.number(rest)} more are not shown.`):null,!lane.rows.length&&lane.empty?h('p',{class:'ui-hint'},lane.empty):null,lane.foot].filter(Boolean));
+  part.list.replaceChildren(...all);part.count.update(lane.total);
+  part.foot.replaceChildren(...[rest>0&&lane.rows.length>all.length?Button({label:`Show ${fmt.number(rest)} more`,icon:'caret-down',variant:'text',onClick:()=>{open.add(lane.id);paint(lane);part.list.children[limit]?.querySelector('button')?.focus();}}):rest>0?h('p',{class:'ui-hint'},`${fmt.number(rest)} more are not shown.`):null,!lane.rows.length&&lane.empty?h('p',{class:'ui-hint'},lane.empty):null,lane.foot].filter(Boolean));
  }
  root.draw=lanes=>{
   if(!lists.size){
    tabs=Tabs({mode:'radio',label,value:chosen,items:lanes.map(lane=>({id:lane.id,label:lane.title,count:lane.total})),onChange:choose});root.append(tabs,host);
-   for(const lane of lanes){const count=h('span',{class:'ui-lane-count'}),list=h('ul',{class:'ui-lane-list'}),foot=h('div',{class:'ui-lane-foot'});lists.set(lane.id,{list,count,foot});host.append(h('section',{class:'ui-lane','data-id':lane.id},h('h3',{class:'ui-lane-title'},h('span',{},lane.title),count),list,foot));}
+   for(const lane of lanes){const count=Counter({value:lane.total,className:'ui-lane-count',format:n=>fmt.number(n)}),list=h('ul',{class:'ui-lane-list'}),foot=h('div',{class:'ui-lane-foot'});lists.set(lane.id,{list,count,foot});host.append(h('section',{class:'ui-lane','data-id':lane.id},h('h3',{class:'ui-lane-title'},h('span',{},lane.title),count),list,foot));}
   }
   const before=new Map([...host.querySelectorAll('[data-key]')].map(row=>[row.dataset.key,row.getBoundingClientRect()])),next=new Map(),moved=[];
   for(const lane of lanes){tabs.setCount(lane.id,lane.total);paint(lane);for(const row of lane.rows)next.set(row.dataset.key,lane.id);}
   for(const [key,lane] of next)if(places.has(key)&&places.get(key)!==lane)moved.push({key,lane});
-  for(const {key} of moved){const row=host.querySelector(`[data-key="${CSS.escape(key)}"]`),from=before.get(key),to=row?.getBoundingClientRect();if(!to?.width)continue;
-   if(reduced()||!from?.width)row.animate([{opacity:0},{opacity:1}],{duration:150});else row.animate([{transform:`translate(${from.left-to.left}px,${from.top-to.top}px)`},{transform:'none'}],{duration:220,easing:'cubic-bezier(.77,0,.175,1)'});}
+  const rowOf=key=>host.querySelector(`[data-key="${CSS.escape(key)}"]`),lit=()=>moved.forEach(({key})=>rowOf(key)?.animate([{backgroundColor:'var(--field)'},{backgroundColor:'var(--field)',offset:.6},{backgroundColor:'transparent'}],{duration:1800,easing:'ease-out'}));
+  for(const key of next.keys()){const row=rowOf(key),from=before.get(key),to=row?.getBoundingClientRect(),went=moved.some(m=>m.key===key);if(!to?.width||!places.size)continue;
+   if(reduced()||!from?.width){if(went||!before.has(key))row.animate([{opacity:0},{opacity:1}],{duration:150});}
+   else if(from.left!==to.left||from.top!==to.top)row.animate([{transform:`translate(${from.left-to.left}px,${from.top-to.top}px)`},{transform:'none'}],{duration:went?420:240,easing:'cubic-bezier(.77,0,.175,1)'});}
+  // On a narrow page only one lane shows. The page follows the thing to its new lane.
+  if(moved.length){if(tabs.offsetWidth&&moved[0].lane!==chosen)setTimeout(()=>{tabs.select(moved[0].lane);choose(moved[0].lane);lit();},450);else lit();}
   places=next;return moved;
  };
  return root;

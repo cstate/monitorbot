@@ -134,8 +134,9 @@ test('passing checks reset pre-threshold failures, and state corruption/save err
   fs.writeFileSync(path.join(f.stateDirectory, 'incident_state.json'), '{broken');
   assert.throws(() => new IncidentManager(f.settings), /Cannot load/);
   const blocked = fixture(); fs.mkdirSync(blocked.stateDirectory, { recursive: true });
-  fs.writeFileSync(path.join(blocked.stateDirectory, 'incident_state.json.tmp'), 'inspect before proceeding');
-  await assert.rejects(fail(blocked.manager), /EEXIST/); assert.equal(blocked.writes.length, 0);
+  fs.writeFileSync(path.join(blocked.stateDirectory, 'incident_state.json.tmp'), '{"half":');
+  await fail(blocked.manager); assert.equal(blocked.writes.length, 1);
+  assert.equal(fs.existsSync(path.join(blocked.stateDirectory, 'incident_state.json.tmp')), false);
 });
 
 test('all automatic record modes isolate cycle history and freeze retry documents', async () => {

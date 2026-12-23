@@ -2,6 +2,7 @@ import path from 'node:path';
 import YAML from 'yaml';
 
 // Lockfiles are parsed as text. Nothing is installed, built or run.
+// They are untrusted: match one line at a time, never the whole text, so a long file cannot hold up the service.
 // Ecosystem names are OSV's names, so they go straight into advisory queries.
 const lock = (ecosystem, name, version, direct, manifest) => ({ ecosystem, name, version, direct: !!direct, manifest_path: manifest });
 
@@ -29,10 +30,11 @@ function pnpmLock(text, file) {
     for (const name of Object.keys(importer?.[group] || {})) direct.add(name);
   for (const key of Object.keys(data.packages || {})) {
     // v6+: "/name@1.2.3" or "name@1.2.3"; v5: "/name/1.2.3". Strip peer suffixes "(react@18)".
-    const clean = key.replace(/\(.*$/, '').replace(/^\//, '');
-    const at = clean.lastIndexOf('@');
+    const clean = key.split('(', 1)[0].replace(/^\//, '');
+    // Version 5 with peers: "/name/1.2.3_react@18.0.0".
+    const old = clean.match(/^((?:@[^/@]+\/)?[^/@]+)\/(\d[^/_]*)(?:_|$)/), at = clean.lastIndexOf('@');
     let name, version;
-    if (at > 0) { name = clean.slice(0, at); version = clean.slice(at + 1); } else { const slash = clean.lastIndexOf('/'); name = clean.slice(0, slash); version = clean.slice(slash + 1); }
+    if (old) [, name, version] = old; else if (at > 0) { name = clean.slice(0, at); version = clean.slice(at + 1); } else { const slash = clean.lastIndexOf('/'); name = clean.slice(0, slash); version = clean.slice(slash + 1); }
     if (name && /^\d/.test(version)) out.push(lock('npm', name, version, direct.has(name), file));
   }
   return out;
@@ -42,8 +44,8 @@ function yarnLock(text, file, siblings) {
   const manifest = siblings.get('package.json');
   if (manifest) { try { const pkg = JSON.parse(manifest); for (const key of Object.keys({ ...pkg.dependencies, ...pkg.devDependencies })) direct.add(key); } catch { /* ignore */ } }
   for (const block of text.split(/\n{2,}/)) {
-    const head = block.split('\n').find(line => line && !line.startsWith('#') && !line.startsWith(' '));
-    const version = block.match(/^\s+version:?\s+"?([^"\s]+)"?/m)?.[1];
+    const lines = block.split('\n'), head = lines.find(line => line && !line.startsWith('#') && !line.startsWith(' '));
+    const version = lines.find(line => /^\s+version:?\s/.test(line))?.trim().match(/^version:?\s+"?([^"\s]+)/)?.[1];
     if (!head || !version || head.startsWith('__metadata')) continue;
     const first = head.replace(/:$/, '').split(',')[0].trim().replace(/^"|"$/g, '');
     const at = first.indexOf('@', 1);
@@ -63,9 +65,11 @@ function gemfileLock(text, file) {
   const out = [], direct = new Set();
   const dependencies = text.split(/\nDEPENDENCIES\n/)[1]?.split(/\n\n/)[0] || '';
   for (const line of dependencies.split('\n')) { const name = line.trim().match(/^([\w.-]+)/)?.[1]; if (name) direct.add(name); }
-  const specs = text.match(/\n {2}specs:\n((?: {4}.+\n?)+)/g) || [];
-  for (const section of specs) for (const line of section.split('\n')) {
-    const match = line.match(/^ {4}([\w.-]+) \(([^)]+)\)$/);
+  let specs = false;
+  for (const line of text.split('\n')) {
+    if (line === '  specs:') { specs = true; continue; }
+    if (!line.startsWith('    ')) specs = false;
+    const match = specs && line.length < 400 && line.match(/^ {4}([\w.-]+) \(([^)]+)\)$/);
     if (match) out.push(lock('RubyGems', match[1], match[2].replace(/-(?:x86_64|arm64|java|universal|x64|aarch64)[\w-]*$/, ''), direct.has(match[1]), file));
   }
   return out;
@@ -86,7 +90,7 @@ const pyName = name => name.toLowerCase().replace(/[-_.]+/g, '-');
 function poetryLock(text, file, siblings) {
   const direct = new Set();
   const manifest = siblings.get('pyproject.toml');
-  if (manifest) for (const match of manifest.matchAll(/^\s*([A-Za-z0-9_.-]+)\s*=\s*["{]/gm)) direct.add(pyName(match[1]));
+  for (const line of (manifest || '').split('\n')) { const name = line.trim().match(/^([A-Za-z0-9_.-]+)\s*=\s*["{]/)?.[1]; if (name) direct.add(pyName(name)); }
   return tomlPackages(text).map(p => lock('PyPI', p.name, p.version, direct.has(pyName(p.name)), file));
 }
 function uvLock(text, file) {
@@ -104,10 +108,13 @@ function requirements(text, file) {
   return out;
 }
 function goMod(text, file) {
-  const out = [], block = text.match(/require\s*\(([\s\S]*?)\)/g) || [];
-  const lines = [...block.flatMap(b => b.split('\n').slice(1)), ...text.split('\n').filter(l => /^require\s+\S+\s+v/.test(l)).map(l => l.replace(/^require\s+/, ''))];
-  for (const line of lines) {
-    const match = line.trim().match(/^(\S+)\s+(v[\w.+-]+)(\s*\/\/\s*indirect)?/);
+  const out = []; let block = false;
+  for (const raw of text.split('\n')) {
+    const line = raw.trim();
+    if (/^require\s*\(/.test(line)) { block = true; continue; }
+    if (block && line.startsWith(')')) { block = false; continue; }
+    if (!block && !/^require\s/.test(line)) continue;
+    const match = (block ? line : line.slice(7).trim()).match(/^(\S+)\s+(v[\w.+-]+)(\s*\/\/\s*indirect)?/);
     if (match) out.push(lock('Go', match[1], match[2], !match[3], file));
   }
   return out;

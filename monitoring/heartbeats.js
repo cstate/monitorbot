@@ -14,6 +14,8 @@ export class Heartbeats {
       const previous = saved || {};
       const stamp = this.now();
       const entry = { ...previous, lastSignal: stamp, action };
+      // A new start after a failure proves nothing yet. The job is healthy again when it reports success.
+      entry.failed = action === 'fail' || action === 'start' && (previous.failed ?? previous.action === 'fail');
       if (action === 'start') entry.startedAt = stamp;
       else {
         if (previous.startedAt != null) entry.durationMs = stamp - previous.startedAt;
@@ -36,7 +38,7 @@ export class Heartbeats {
     // A new start does not move the second deadline, so a job that starts again and again but never finishes goes down.
     const due = running ? Math.min(entry.startedAt + runtime + grace, next + runtime + grace) : next + grace;
     return publishProbe(site, 'heartbeat', async () => {
-      if (entry.action === 'fail') throw new Error('Job reported a failure');
+      if (entry.failed ?? entry.action === 'fail') throw new Error('Job reported a failure');
       if (this.now() > due) throw new Error(entry.startedAt != null ? 'Job exceeded its completion window' : 'Expected heartbeat was not received');
     }, dependencies);
   }

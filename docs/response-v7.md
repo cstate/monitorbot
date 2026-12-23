@@ -55,23 +55,33 @@ A local account works too: `node bin/monitorbot.mjs user set claude --name "Clau
 | `POST /v1/asks/{id}/answer` `{decision: "approve"\|"deny", note?}` | responder and above | `{ask}`; 409 when the ask is not pending. `note` up to 1000 characters. Written to the audit log as `ask.answered`. |
 | `POST /v1/pages` `{title, detail?, agent?}` | agent, responder and above | 201 `{page}`: the same on-call page object as `POST /v1/oncall/pages`. 409 when no route accepts it. |
 
-Ask object: `{id, title, detail, agent, device, kind, state, createdAt, expiresAt, answeredAt, answeredBy, note}`. `state` is `pending`, `approved`, `denied` or `expired`. Dates are ISO 8601; absent values are `null`. A pending ask expires on the next read or scheduler tick after `expiresAt`. The service keeps the newest 500 asks. A viewer cannot read asks because `detail` can hold commands.
+Ask object: `{id, title, detail, agent, device, kind, state, createdAt, expiresAt, answeredAt, answeredBy, note, requires, canApprove}`. `requires` is `null`, or `respond` or `admin` for a pending ask of cState Security ([who approves](security-v7.md#responses-agents-and-actions-that-do-the-work)). `canApprove` says if the caller can approve it now; if not, an approval gets 403 with the code `approval_not_allowed`, and a denial still works. `state` is `pending`, `approved`, `denied` or `expired`. Dates are ISO 8601; absent values are `null`. A pending ask expires on the next read or scheduler tick after `expiresAt`. The service keeps the newest 500 asks. A viewer cannot read asks because `detail` can hold commands.
 
 `POST /v1/pages` uses the existing on-call routes, schedules, escalations and delivery. It pages the first route that matches a page without a monitor: no `monitors` filter, and `kinds` either empty or containing `agent`. Acknowledge and resolve it with the existing `/v1/oncall/pages/{id}/acknowledge|resolve` endpoints.
 
 ### Hosted-backend webhook
 
-Set `MONITORBOT_CLOUD_WEBHOOK_URL` and `MONITORBOT_CLOUD_WEBHOOK_SECRET` to send ask and page events to the hosted backend that delivers native-app push. The body is JSON:
+Set `MONITORBOT_CLOUD_WEBHOOK_URL` and `MONITORBOT_CLOUD_WEBHOOK_SECRET` to send ask, page, incident and check events to the hosted backend that delivers native-app push. The body is JSON:
 
 ```json
 {"event":"ask.created","id":"<ask or page id>","title":"Push to main","detail":"git push origin main","target":"all","user_emails":["alice@example.test"]}
 ```
 
-`event` is `ask.created`, `ask.answered`, `page.triggered` or `page.resolved`. Ask events use `target: "all"` with the email of every on-call member. Page events use `target: "oncall"` with the emails of the page recipients; an escalation sends `page.triggered` again for the added members. `detail` is an empty string when absent. The header `X-CState-Signature: sha256=<hex>` is the HMAC-SHA256 of the exact body with the secret. Delivery never delays the API response: one attempt with a 5-second limit, then two retries, then the event is dropped and logged. No event is sent in dry-run mode. Page events come from the on-call service, so monitor pages, Slack pages and agent pages all emit them.
+`event` is `ask.created`, `ask.answered`, `page.triggered`, `page.resolved`, `incident.opened`, `incident.updated`, `incident.resolved`, `monitor.down` or `monitor.recovered`. The events `alert.created`, `alert.acknowledged` and `alert.resolved` have more fields, see [alerts-v7.md](alerts-v7.md#events-for-cstate-cloud). Ask events use `target: "all"` with the email of every on-call member. Page events use `target: "oncall"` with the emails of the page recipients; an escalation sends `page.triggered` again for the added members. Incident and monitor events use `target: "all"` without emails, so the backend tells every responder. An incident event has `recordId`, `severity` and `affected`, and `detail` is its public summary. An incident that a check opened sends only `monitor.down`. Maintenance sends nothing. Update the hosted backend first, because an older one refuses the new events. `detail` is an empty string when absent. The header `X-CState-Signature: sha256=<hex>` is the HMAC-SHA256 of the exact body with the secret. Delivery never delays the API response: one attempt with a 5-second limit, then two retries, then the event is dropped and logged. No event is sent in dry-run mode. Page events come from the on-call service, so monitor pages, Slack pages and agent pages all emit them.
 
 ### Chat channels and webhooks
 
 Asks and pages also go to [chat alerts](../README.md#chat-alerts). The group `pages` posts `page.triggered`, `page.acknowledged` and `page.resolved`. The group `asks` posts `ask.created` and `ask.answered`. Leave a group out with `-asks`. A signed webhook gets these events when its `events` list names them. The payload has the title, agent, device and state, the names of the paged people, and `hasDetail`. It never has the detail or an email address. `page.acknowledged` does not go to the hosted backend.
+
+## Alerts from scripts and agents
+
+`POST /v1/alerts` sends an alert to the cState inbox. Nobody has to answer it, and it needs no schedule. See [alerts-v7.md](alerts-v7.md).
+
+| Use | When |
+| --- | --- |
+| Alert | People must know something. The sender chooses how loud it is |
+| Page | The person on call must act. Schedules and escalations decide who that is |
+| Ask | An agent waits for a yes or a no |
 
 ## Device alerts
 

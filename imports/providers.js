@@ -91,7 +91,10 @@ function convert(source, row, notes) {
       const assertions=r.type==='keyword' ? [{type:'body',operator:r.invertKeyword?'notContains':'contains',value:r.keyword}] : [];
       if (r.type==='json-query') {
         if (!/^(?:\$\.)?[\w.\[\]\d]+$/.test(r.jsonPath || '')) throw new Error('JSONata expressions need a manual assertion mapping.');
-        assertions.push({type:'json',path:r.jsonPath,value:r.expectedValue});
+        // Uptime Kuma compares the answer as text: 200 and "200", true and "true" are the same to it.
+        const operator={'==':'equals','!=':'notEquals','>':'greaterThan','<':'lessThan',contains:'contains'}[r.jsonPathOperator || '=='];
+        if (!operator) throw new Error('This comparison requires a manual assertion mapping.');
+        assertions.push({type:'json',path:r.jsonPath,...(operator==='equals'?{}:{operator}),value:r.expectedValue,...(['equals','notEquals'].includes(operator)?{asText:true}:{})});
       }
       if (r.headers || r.authMethod && r.authMethod!=='none') notes.push('Review request authentication and headers before enabling.');
       if(r.authMethod && !['none','basic'].includes(r.authMethod))throw new Error('This authentication method requires a manual mapping.');

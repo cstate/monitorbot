@@ -61,6 +61,7 @@ export default {
     vapidPublicKey: process.env.MONITORBOT_VAPID_PUBLIC_KEY,
     pushHosts: json('MONITORBOT_PUSH_HOSTS', ['fcm.googleapis.com', 'updates.push.services.mozilla.com', 'push.apple.com', 'notify.windows.com']),
     targets: json('MONITORBOT_OUTBOUND_HOOKS', []),
+    batch: Number(process.env.MONITORBOT_SUBSCRIBER_BATCH || 10), // messages to subscribers each second
   },
   maxBodyBytes: 131072,
   maxImportBytes: 10 * 1024 * 1024,

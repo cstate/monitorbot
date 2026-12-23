@@ -6,13 +6,20 @@ import { chatWants, defaultGroups, defaultSeverity, describeEvent, expandEvents,
 export function sign(secret, timestamp, id, body) {
   return 'sha256=' + createHmac('sha256', secret).update(`${timestamp}.${id}.`).update(body).digest('hex');
 }
+// One signed POST, as every generic webhook gets it.
+export function signedRequest(fetchImpl, target, { id, type, data }, timeout = 5000) {
+  const body = JSON.stringify({ id, type, data }), timestamp = String(Math.floor(Date.now() / 1000));
+  return fetchImpl(target.url, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeout), headers: { 'Content-Type': 'application/json',
+    'X-CState-Delivery': id, 'X-CState-Timestamp': timestamp, 'X-CState-Signature': sign(target.secret, timestamp, id, body) }, body });
+}
 // Events that a signed webhook gets only when its settings name them. A receiver without a list keeps the others.
-const named = /^(security|ask|page|device)\./;
+const named = /^(security|ask|page|device|alert)\./;
 const logId = value => String(value ?? '').replace(/[^\w-]/g, '').slice(0, 80);
 const maxQueued = 1000;
 export class EventDispatcher {
-  constructor({ store, targets = [], fetchImpl = fetch, dryRun = true, subscribers, env=process.env, siteURL, dashboardURL, logger = console }) {
-    Object.assign(this, { store, fetchImpl, dryRun, subscribers, env, siteURL, dashboardURL, logger });
+  constructor({ store, targets = [], fetchImpl = fetch, dryRun = true, subscribers, env=process.env, siteURL, dashboardURL, cloud, logger = console }) {
+    Object.assign(this, { store, fetchImpl, dryRun, subscribers, env, siteURL, dashboardURL, cloud, logger });
+    this.managed = [];
     this.running = false;
     this.overflowed = new Set();
     if (!Array.isArray(targets) || new Set(targets.map(target => target.id)).size !== targets.length) throw new Error('Outbound hooks need unique ids.');
@@ -39,6 +46,13 @@ export class EventDispatcher {
       if (target.events) this.select(target, target.events);
     }
   }
+  // Channels that people add in the apps (api/connectors.js). They change while MonitorBot runs.
+  setManaged(targets) {
+    for (const target of this.managed) this.selected.delete(target.id);
+    this.managed = targets.filter(target => !this.targets.some(other => other.id === target.id));
+    for (const target of this.managed) this.select(target, target.events);
+  }
+  get all() { return [...this.targets, ...this.managed]; }
   select(target, list) {
     const { events, unknown } = expandEvents(list);
     if (unknown.length) this.logger.error(`Alerts for "${logId(target.id)}" name unknown events: ${unknown.map(logId).join(', ')}. The other events still work.`);
@@ -52,7 +66,8 @@ export class EventDispatcher {
   async enqueue(type, data) {
     if (this.dryRun) return;
     this.subscribers?.enqueueEvent(type, data);
-    for (const target of this.targets.filter(target => this.wants(target, type, data))) {
+    this.cloud?.(type, data);
+    for (const target of this.all.filter(target => this.wants(target, type, data))) {
       this.store.data.events.push({ id: randomUUID(), type, data, target: target.id, attempts: 0, nextAttempt: 0, at: Date.now() });
     }
     this.trim();
@@ -78,11 +93,11 @@ export class EventDispatcher {
       // Bound each batch so shutdown cannot wait behind the entire outbox.
       // Chat alerts keep their order: one message a second for each channel (the limit of Slack and Google Chat),
       // and a waiting retry holds the later alerts for the same channel.
-      const now = Date.now(), held = new Set(), batch = new Map();
+      const now = Date.now(), held = new Set(), batch = new Map(), targets = this.all;
       let size = 0;
       for (const event of this.store.data.events) {
         if (size >= 8) break;
-        const target = this.targets.find(target => target.id === event.target);
+        const target = targets.find(target => target.id === event.target);
         if (!target) continue;
         if (isChat(target)) {
           if (held.has(target.id)) continue;
@@ -96,22 +111,18 @@ export class EventDispatcher {
     } finally { this.running = false; }
   }
   async deliver(target, item) {
-    const chat = isChat(target);
+    const chat = isChat(target), fetchImpl = target.fetchImpl || this.fetchImpl;
     let delivered = false, failure, dropped = false;
     try {
       if (chat) {
         const message = chatMessage(target, item.type, item.data, { at: item.at, siteURL: this.siteURL, dashboardURL: this.dashboardURL });
-        if (message) await sendChatMessage(target, message, { fetchImpl: this.fetchImpl, env: this.env });
+        if (message) await sendChatMessage(target, message, { fetchImpl, env: target.env || this.env });
         delivered = true;
       } else if (target.kind === 'x') {
         await sendX(target, { id: item.id, type: item.type, data: item.data, title: item.data.title }, this.fetchImpl, this.env); delivered = true;
       } else {
-        const body = JSON.stringify({ id: item.id, type: item.type, data: item.data }), timestamp = String(Math.floor(Date.now() / 1000));
-        const response = await this.fetchImpl(target.url, { method: 'POST', redirect: 'error',
-          signal: AbortSignal.timeout(5000), headers: { 'Content-Type': 'application/json',
-            'X-CState-Delivery': item.id, 'X-CState-Timestamp': timestamp,
-            'X-CState-Signature': sign(target.secret, timestamp, item.id, body) }, body });
-        delivered = response.ok;
+        const response = await signedRequest(fetchImpl, target, item);
+        delivered = response.ok; if (!delivered) failure = new ChatDeliveryError(`HTTP ${response.status}`);
         await response.body?.cancel();
       }
     } catch (error) { failure = error; /* Keep the durable event; destination details/credentials never enter logs. */ }
@@ -121,15 +132,17 @@ export class EventDispatcher {
       else {
         item.attempts++;
         // Drop a dead chat alert: it must not hold the later alerts or fill the queue.
-        if (chat && (failure?.permanent || item.attempts >= chatMaxAttempts)) { dropped = true; remove(); }
+        // A webhook that a person added in an app has no operator who reads the queue, so its last failure drops the event too.
+        if (chat && (failure?.permanent || item.attempts >= chatMaxAttempts) || target.managed && !chat && item.attempts >= 5) { dropped = true; remove(); }
         else item.nextAttempt = Date.now() + Math.max(Math.min(3600000, 1000 * 2 ** item.attempts), chat ? failure?.retryAfter || 0 : 0);
       }
+      target.settled?.({ ok: delivered, detail: failure instanceof ChatDeliveryError ? failure.message : 'network error' });
       this.store.save();
     });
     if (!chat || delivered) return;
     const detail = failure instanceof ChatDeliveryError ? failure.message : 'internal error', name = `${providerName(target)} alert to "${target.id}"`;
     // A log can have more readers than the channel, so the text of an ask or a finding stays out of it.
-    const what = /^(ask|security|page)\./.test(item.type) ? item.type : (describeEvent(item.type, item.data)?.headline || item.type).slice(0, 120).replace(/[\r\n]+/g, ' ');
+    const what = /^(ask|security|page|alert)\./.test(item.type) ? item.type : (describeEvent(item.type, item.data)?.headline || item.type).slice(0, 120).replace(/[\r\n]+/g, ' ');
     if (!dropped) this.logger.error(`${name} failed (${detail}); retry ${item.attempts + 1} of ${chatMaxAttempts} in ${Math.round((item.nextAttempt - Date.now()) / 1000)} s: ${what}`);
     else if (failure?.permanent) this.logger.error(`${name} was dropped (${detail}). Check ${providerFix(target)}: ${what}`);
     else this.logger.error(`${name} was dropped after ${chatMaxAttempts} attempts (${detail}): ${what}`);

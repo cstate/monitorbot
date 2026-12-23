@@ -4,7 +4,27 @@ import { newId, nowISO, sha } from './util.js';
 export class Assets {
   constructor(service) { this.s = service; }
   get data() { return this.s.store.main.asset_findings; }
-  all(ref) { return Object.values(this.data).filter(finding => !ref || finding.repo_id === ref); }
+  // The findings of each asset and each finding by its id, so a list of servers or hosts does not read all findings for each row.
+  // Only this class adds and removes findings, so add() and forget() keep the index right.
+  get index() {
+    if (this.indexed?.data !== this.data) {
+      this.indexed = { data: this.data, refs: new Map(), ids: new Map() };
+      for (const finding of Object.values(this.data)) this.enter(finding);
+    }
+    return this.indexed;
+  }
+  enter(finding) {
+    const { refs, ids } = this.indexed;
+    if (!refs.has(finding.repo_id)) refs.set(finding.repo_id, new Set());
+    refs.get(finding.repo_id).add(finding); if (!ids.has(finding.id)) ids.set(finding.id, finding);
+  }
+  add(finding) { void this.index; this.data[finding.fingerprint] = finding; this.enter(finding); }
+  forget(finding) {
+    const { refs, ids } = this.index, own = refs.get(finding.repo_id);
+    delete this.data[finding.fingerprint]; own?.delete(finding); if (own && !own.size) refs.delete(finding.repo_id);
+    if (ids.get(finding.id) === finding) ids.delete(finding.id);
+  }
+  all(ref) { return ref ? [...this.index.refs.get(ref) || []] : Object.values(this.data); }
   static ref(type, id) { return `${type}:${id}`; }
 
   // Bring the findings of one asset up to date. entries: [{ rule, key, severity, title, detail, fix, exploited, package, advisories }].
@@ -17,7 +37,7 @@ export class Assets {
       const known = this.data[fingerprint];
       if (!known) {
         const finding = { id: 'fnd-' + fingerprint.slice(0, 12), repo_id: ref, asset: { type, id, name }, fingerprint, kind, rule: entry.rule, verdict: entry.verdict || 'confirmed', state: 'open', state_reason: null, state_by: null, snoozed_until: null, file: null, first_seen: at, first_scan_id: null, events: [{ at, kind: 'opened', by: 'scan', note: null }], ...shown };
-        this.data[fingerprint] = finding; opened.push(finding); continue;
+        this.add(finding); opened.push(finding); continue;
       }
       const worse = shown.exploited && !known.exploited;
       Object.assign(known, shown);
@@ -28,9 +48,9 @@ export class Assets {
     this.prune();
     return { opened, fixed, now: [...seen].map(fingerprint => this.data[fingerprint]).filter(Boolean) };
   }
-  find(id) { return Object.values(this.data).find(finding => finding.id === id) || null; }
+  find(id) { return this.index.ids.get(id) || null; }
   counts(ref) { return this.s.openCounts(this.all(ref)).open; }
-  drop(ref) { for (const finding of this.all(ref)) delete this.data[finding.fingerprint]; }
-  prune() { const old = this.s.now() - 90 * 86400000; for (const finding of Object.values(this.data)) if (finding.state === 'fixed' && Date.parse(finding.last_seen) < old) delete this.data[finding.fingerprint]; }
+  drop(ref) { for (const finding of this.all(ref)) this.forget(finding); }
+  prune() { const old = this.s.now() - 90 * 86400000; for (const finding of Object.values(this.data)) if (finding.state === 'fixed' && Date.parse(finding.last_seen) < old) this.forget(finding); }
 }
 export { newId };

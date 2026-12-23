@@ -31,7 +31,7 @@ export const templates = [
 
 export class Responses {
   constructor(service) {
-    this.s = service; this.lastTick = 0; this.polled = 0; this.busy = new Set();
+    this.s = service; this.lastTick = 0; this.polled = 0; this.busy = new Set(); this.lowering = new Set();
     const main = service.store.main;
     if (!main.rules) main.rules = templates.map(entry => ({ id: newId('rule'), ...structuredClone(entry), steps: entry.steps.map(step => this.parseStep(step, { trusted: true })), fired: 0, last_fired_at: null }));
   }
@@ -46,7 +46,7 @@ export class Responses {
   summary(response, { detail = false } = {}) {
     const runners = this.s.store.main.runners, connections = this.s.store.main.connections;
     const step = entry => {
-      const { log, result, runner_id, connection, job_id, undo, ...rest } = entry, { diff, ...shown } = result || {};
+      const { log, result, runner_id, connection, job_id, undo, approved: _, ...rest } = entry, { diff, ...shown } = result || {};
       return { ...rest, runner: runner_id ? { id: runner_id, name: runners[runner_id]?.name || 'Removed runner' } : null, connection: connection ? { id: connection, name: connections[connection]?.name || 'Removed connection' } : null,
         result: result ? { ...shown, has_diff: !!diff, ...(detail ? { diff: diff || null } : {}) } : null, ...(detail ? { log: log || '' } : {}) };
     };
@@ -201,7 +201,7 @@ export class Responses {
 
   // ---------- the engine ----------
   mode() { return this.s.store.main.settings.autonomy.mode; }
-  needsAsk(response, step) { return !response.approved && step.action !== 'page' && (this.mode() !== 'auto' || step.approval === 'ask'); }
+  needsAsk(response, step) { return !response.approved && !step.approved && step.action !== 'page' && (this.mode() !== 'auto' || step.approval === 'ask'); }
   advance(response) {
     if (ended.has(response.state) || response.state === 'watching') return;
     const steps = response.steps.filter(step => step.phase !== 'undo'), early = step => ['tell', 'contain'].includes(step.phase);
@@ -238,6 +238,8 @@ export class Responses {
     try {
       const ask = await this.s.asks.create({ title, detail: one && steps[0].action !== 'command' ? null : steps.map((step, index) => `${index + 1}. ${step.title}`).join('\n'), agent: 'cState Security', kind: 'approval', expiresIn: 86400 }, { id: 'cstate-security', scopes: ['agent'] });
       for (const step of steps) step.ask_id = ask.id;
+      // The response was stopped while the ask was on its way.
+      if (!steps.some(step => step.state === 'asking')) return void await this.s.asks.withdraw([ask.id]);
       this.event(response, 'Asked for approval'); this.s.store.save();
     } catch (error) { this.s.logger.error('Ask for a response failed: ' + error.message); }
   }
@@ -251,9 +253,28 @@ export class Responses {
   decide(response, yes, by, note, how) {
     const text = yes ? 'Approved' : how === 'expired' ? 'Nobody answered in 24 hours' : 'Denied';
     this.event(response, note ? `${text}: ${note}` : text, by); this.s.log(text.toLowerCase(), response.title, { id: by }, note);
-    for (const step of response.steps) if (step.state === 'asking') step.state = yes ? 'waiting' : 'skipped';
-    if (yes) response.approved = true;
+    // The answer counts for the steps that were in the question, and for no other.
+    for (const step of response.steps) if (step.state === 'asking') { step.state = yes ? 'waiting' : 'skipped'; if (yes) step.approved = true; }
     response.state = 'running'; this.advance(response);
+  }
+  // Who may approve an ask of cState Security (settings.approvals):
+  // "smart": an admin for a step that nobody can take back or review first, a responder for the rest. "admin" or "responder": always that.
+  approver(ask) {
+    const mode = this.s.store.main.settings.approvals || 'smart';
+    if (mode !== 'smart') return mode === 'admin' ? 'admin' : 'respond';
+    for (const response of this.open()) {
+      if (response.undo_ask === ask.id) return 'respond';
+      const steps = response.steps.filter(step => step.ask_id === ask.id && step.state === 'asking');
+      if (steps.length) return steps.some(step => this.final(step, response.signal)) ? 'admin' : 'respond';
+    }
+    return this.s.guide.data.breaks.some(entry => entry.ask_id === ask.id) ? 'respond' : 'admin';
+  }
+  // A push lands without a review, a shield without an end stays up, and a command without an undo cannot be taken back.
+  final(step, signal) {
+    if (step.action === 'shield') return step.minutes === null;
+    if (step.action !== 'command') return step.deliver === 'push';
+    const offers = Object.values(this.s.store.main.runners).flatMap(runner => runner.commands).filter(item => item.name === step.command && (!signal.server_id || !item.server || item.server === signal.server_id));
+    return !offers.length || offers.some(item => !item.undo);
   }
   async answer(id, yes, { note } = {}, principal) {
     const response = this.find(id), pending = response.steps.find(step => step.state === 'asking');
@@ -307,14 +328,18 @@ export class Responses {
     }
     const connection = this.s.store.main.connections[step.connection];
     if (!connection) { step.state = 'blocked'; step.note = 'The connection was removed. Choose another one in the rule.'; return; }
-    if (step.action === 'shield') return this.remote(response, step, () => this.s.connections.raise(connection, step, response.signal).then(answer => { this.retest(response, step); return answer; }));
+    if (step.action === 'shield') return this.remote(response, step, () => this.s.connections.raise(connection, step, response.signal, (undo, undo_at) => { Object.assign(step, { undo, undo_at, lowered: false }); this.all.touch(response.id); this.s.store.save(); }).then(answer => { this.retest(response, step); return answer; }));
     if (step.action === 'webhook') return this.remote(response, step, () => this.s.connections.call(connection, this.summary(response)));
     return this.remote(response, step, () => this.s.connections.startAgent(connection, this.jobFor(response, { ...step, action: 'agent', deliver: 'pr' })));
   }
   // Work that MonitorBot does itself through an API. The result is { state, note, result?, undo?, handle? }.
   remote(response, step, work) {
     step.state = 'running'; this.stamp(response, step);
-    Promise.resolve().then(work).then(answer => { Object.assign(step, answer); if (settled.has(step.state)) step.ended_at = this.now(); }, error => { step.state = 'failed'; step.note = clean(error.message, 300); step.ended_at = this.now(); })
+    Promise.resolve().then(work).then(answer => { Object.assign(step, answer); if (settled.has(step.state)) step.ended_at = this.now(); }, error => {
+      step.state = 'failed'; step.note = clean(error.message, 300); step.ended_at = this.now();
+      // Nobody knows if the shield went up. The next tick takes it down.
+      if (step.undo && !step.lowered) step.undo_at = this.now();
+    })
       .then(() => { this.event(response, `${step.title}: ${step.note || step.state}`); this.advance(response); this.s.store.save(); }).catch(error => this.s.logger.error('Response step failed: ' + error.message));
   }
   stamp(response, step) {
@@ -402,15 +427,16 @@ export class Responses {
       return this.end(response, 'done', 'Shipped. No later check confirmed it.');
     }
   }
-  canUndo(response) { return !['asking', 'undoing', 'undone'].includes(response.state) && response.steps.some(step => step.state === 'done' && this.undoable(step)); }
-  undoable(step) { return !!(step.undo && !step.lowered) || (step.deliver === 'push' && !!step.result?.commit) || (step.action === 'command' && step.can_undo && (!step.undo_at || Date.parse(step.undo_at) > this.s.now())); }
+  canUndo(response) { return !['asking', 'undoing', 'undone'].includes(response.state) && response.steps.some(step => step.state === 'done' && this.undoable(step, response)); }
+  // A pushed commit is taken back in its repository, so that must still be here.
+  undoable(step, response) { return !!(step.undo && !step.lowered) || (step.deliver === 'push' && !!step.result?.commit && !!this.s.store.main.repos[response.signal.repo_id]) || (step.action === 'command' && step.can_undo && (!step.undo_at || Date.parse(step.undo_at) > this.s.now())); }
   undo(id, principal) {
     const response = this.find(id); need(this.canUndo(response), 'There is nothing to undo.', 409);
     this.event(response, 'Undo started', this.s.who(principal)); this.s.log('undo started', response.title, principal);
     response.state = 'undoing'; response.ended_at = null; response.watch = null;
     const repo = response.signal.repo_id ? this.s.store.main.repos[response.signal.repo_id] : null;
     let jobs = 0;
-    for (const step of response.steps.filter(entry => entry.state === 'done' && this.undoable(entry)).reverse()) {
+    for (const step of response.steps.filter(entry => entry.state === 'done' && this.undoable(entry, response)).reverse()) {
       if (step.undo) { this.lower(response, step); continue; }
       const base = { response_id: response.id, step_id: step.id, undoing: true, kind: 'undo', title: `Undo: ${response.title}`, want_runner: step.runner_id || 'any', of: step.job_id, minutes: 15 };
       this.s.runners.add(step.action === 'command' ? { ...base, command: step.command, params: this.s.store.main.jobs[step.job_id]?.params || step.params, server: response.signal.server_id }
@@ -422,24 +448,89 @@ export class Responses {
   }
   // Take a shield down: at its end, or when a person presses Undo.
   lower(response, step) {
-    const connection = this.s.store.main.connections[step.connection]; step.lowered = true; this.all.touch(response.id);
+    const connection = this.s.store.main.connections[step.connection], key = `${response.id}:${step.id}`; if (this.lowering.has(key)) return;
+    // Saved as lowered only when the provider said so. A restart in between tries again.
+    this.lowering.add(key);
     Promise.resolve().then(() => { need(connection, 'The connection was removed. Take the shield down at the provider.'); return this.s.connections.lower(connection, step.undo); })
-      .then(() => { this.retest(response, step); step.state = 'undone'; step.note = 'Ended'; this.event(response, `Ended: ${step.title}`); }, error => { step.lowered = false; step.tries = (step.tries || 0) + 1; step.undo_at = new Date(this.s.now() + 2 * MINUTE).toISOString(); step.note = 'Could not end: ' + clean(error.message, 200); if (step.tries === 3) this.tell(response, `Could not end: ${step.title}`, 'high'); })
-      .then(() => { this.all.touch(response.id); this.s.store.save(); }).catch(() => {});
+      .then(() => { step.lowered = true; this.retest(response, step); if (step.state !== 'failed') { step.state = 'undone'; step.note = 'Ended'; } this.event(response, `${step.state === 'failed' ? 'Not up any more' : 'Ended'}: ${step.title}`); }, error => { step.tries = (step.tries || 0) + 1; step.undo_at = new Date(this.s.now() + 2 * MINUTE).toISOString(); step.note = 'Could not end: ' + clean(error.message, 200); if (step.tries === 3) this.tell(response, `Could not end: ${step.title}`, 'high'); })
+      .then(() => { this.lowering.delete(key); this.all.touch(response.id); this.s.store.save(); }).catch(() => {});
   }
   // A gate counts only after cState tried the page from outside. Cloudflare needs a few seconds for a new rule.
   retest(response, step) { if (step.shield === 'ip_gate' && response.signal.host) setTimeout(() => this.s.surface.visit(response.signal.host).catch(() => {}), 8000).unref(); }
   stop(id, principal) {
     const response = this.find(id); need(!ended.has(response.state), 'This response has ended.', 409);
-    for (const job of Object.values(this.s.store.main.jobs)) if (job.response_id === id && ['queued', 'running'].includes(job.state)) { job.state = 'stopped'; job.ended_at = this.now(); }
-    for (const step of response.steps) if (!settled.has(step.state)) { step.state = 'skipped'; step.ended_at = this.now(); }
-    this.end(response, 'stopped', 'Stopped by a person', principal); this.s.store.save();
+    this.cancel(response, 'Stopped by a person', principal); this.s.store.save();
     return this.get(id);
+  }
+  cancel(response, text, principal) {
+    for (const job of Object.values(this.s.store.main.jobs)) if (job.response_id === response.id && ['queued', 'running'].includes(job.state)) this.stopJob(job);
+    this.withdraw(response);
+    for (const step of response.steps) if (!settled.has(step.state)) { step.state = 'skipped'; step.ended_at = this.now(); }
+    this.end(response, 'stopped', text, principal);
+  }
+  // The runner hears it at its next report, and stops.
+  stopJob(job) { job.state = 'stopped'; job.ended_at = this.now(); delete job.task; }
+  // Take open questions off the phones. steps: only the asks of these steps.
+  withdraw(response, steps = response.steps) {
+    const ids = steps.filter(step => step.state === 'asking' && step.ask_id).map(step => step.ask_id);
+    if (steps === response.steps && response.undo_ask) { ids.push(response.undo_ask); response.undo_ask = null; }
+    if (ids.length) this.s.asks?.withdraw?.(ids).catch(error => this.s.logger.error('An ask was not closed: ' + error.message));
+  }
+  // Autonomy went off. Work that cState started by itself ends, except a command that runs on a server now and a call that is on its way.
+  // What a person started or approved goes on.
+  halt() {
+    for (const response of this.open()) {
+      if (response.approved || ['watching', 'undoing'].includes(response.state)) continue;
+      const open = response.steps.filter(step => !step.approved && !settled.has(step.state) && step.action !== 'page').filter(step => {
+        const job = this.s.store.main.jobs[step.job_id], active = job && ['queued', 'running'].includes(job.state);
+        return active ? job.state === 'queued' || job.kind !== 'command' : step.state !== 'running';
+      });
+      if (!open.length) continue;
+      this.withdraw(response, open);
+      for (const step of open) { const job = this.s.store.main.jobs[step.job_id]; if (job && ['queued', 'running'].includes(job.state)) this.stopJob(job); Object.assign(step, { state: 'skipped', note: 'Autonomy was turned off', ended_at: this.now() }); }
+      if (response.steps.every(step => settled.has(step.state)) && !response.steps.some(step => step.state === 'done' && step.action !== 'page')) this.end(response, 'stopped', 'Autonomy was turned off'); else this.settle(response);
+    }
+  }
+  // cState has to ask first again. Work that no runner has taken yet goes back and asks.
+  hold() {
+    for (const response of this.open()) {
+      if (response.approved) continue;
+      const back = response.steps.filter(step => !step.approved && step.state === 'queued' && this.s.store.main.jobs[step.job_id]?.state === 'queued');
+      for (const step of back) { this.stopJob(this.s.store.main.jobs[step.job_id]); Object.assign(step, { state: 'waiting', note: null, job_id: null }); }
+      if (back.length) this.advance(response);
+    }
+  }
+  // The repository was removed, so nothing may work on it any more.
+  dropRepo(id, principal) {
+    for (const response of this.open()) if (response.signal.repo_id === id) this.cancel(response, 'The repository was removed', principal);
+    for (const job of Object.values(this.s.store.main.jobs)) if (job.repo?.id === id && ['queued', 'running'].includes(job.state)) this.stopJob(job);
+  }
+  // After a restart. Calls that MonitorBot made itself were cut off, and their steps would stay open for good.
+  resume() {
+    for (const response of this.all.all()) {
+      let cut = false;
+      if (response.undo_ask === 'none') { response.undo_ask = null; this.all.touch(response.id); }
+      for (const step of response.steps) {
+        // An older version marked a shield as lowered before the provider agreed.
+        if (step.undo && step.lowered && step.state === 'done') { step.lowered = false; step.undo_at = this.now(); this.all.touch(response.id); }
+        if (step.state === 'asking' && this.s.asks?.data && !this.s.asks.data.some(ask => ask.id === step.ask_id)) { step.state = 'waiting'; step.ask_id = null; cut = true; continue; }
+        if (step.state !== 'running' || step.handle || this.s.store.main.jobs[step.job_id]?.state === 'running') continue;
+        cut = true;
+        // A second page is better than none.
+        if (step.action === 'page') { step.state = 'waiting'; continue; }
+        Object.assign(step, { state: 'failed', ended_at: this.now(), note: step.action === 'shield' ? 'MonitorBot restarted before the shield was confirmed. cState takes it down.' : 'MonitorBot restarted. It is not known if this finished.' });
+        if (step.undo) step.undo_at = this.now();
+        this.event(response, `${step.title}: ${step.note}`);
+      }
+      if (cut && !ended.has(response.state)) { this.all.touch(response.id); this.advance(response); }
+    }
   }
   retry(id, principal) {
     this.s.assertWritable();
     const response = this.find(id); need(['failed', 'blocked', 'stopped'].includes(response.state), 'Only a failed, blocked or stopped response can start again.', 409);
-    for (const step of response.steps) if (['failed', 'blocked', 'skipped'].includes(step.state)) Object.assign(step, { state: 'waiting', note: null, ended_at: null, started_at: null, result: null });
+    const again = response.steps.filter(step => ['failed', 'blocked', 'skipped'].includes(step.state));
+    need(!again.some(step => step.undo && !step.lowered), 'cState is still taking a shield down. Try again in a minute.', 409);
+    for (const step of again) Object.assign(step, { state: 'waiting', note: null, ended_at: null, started_at: null, result: null, undo: undefined, undo_at: null, lowered: undefined, tries: undefined });
     Object.assign(response, { state: 'running', approved: true, ended_at: null, watch: null, seen: false }); this.event(response, 'Started again', this.s.who(principal)); this.s.log('response retried', response.title, principal);
     this.advance(response); this.s.store.save();
     return this.get(id);

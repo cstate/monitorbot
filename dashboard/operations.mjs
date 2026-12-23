@@ -21,14 +21,14 @@ export function createOperations({ request, node, table, action, show, monitors,
     table('#archived-list',['Monitor','Archived',''],data.archived.map(m=>[m.name,new Date(m.archivedAt).toLocaleString(),action('Restore paused',async()=>{await request(`monitors/${m.id}/restore`,{method:'POST',body:{}});show('Monitor restored and paused.');await monitors();await loadArchived();})]));
   }
   async function openMonitor(id) {
-    const [history, definition] = await Promise.all([request(`monitors/${id}/metrics`),can('control')?request(`monitors/${id}`):Promise.resolve({monitor:{id,name:id}})]);
+    const [history, definition] = await Promise.all([request(`monitors/${id}/metrics`),can('monitors')?request(`monitors/${id}`):Promise.resolve({monitor:{id,name:id}})]);
     selectedMonitor=definition.monitor;$('#monitor-inspector').hidden=false;$('#selected-monitor-name').textContent=selectedMonitor.name;
     const measures=$('#monitor-measures');measures.replaceChildren();
     for(const [name,value]of [['Observed availability',history.availability===null?'No observations':history.availability.toFixed(2)+'%'],['Observed duration',history.observedMs>0&&history.observedMs<1000?'<1 sec':Math.round(history.observedMs/1000)+' sec'],['Samples',history.samples.length]]){
       const group=node('div');group.append(node('dt',name),node('dd',String(value)));measures.append(group);
     }
-    const controls=$('#monitor-actions');controls.replaceChildren();$('#monitor-editor').hidden=!can('control');
-    if(can('control')){
+    const controls=$('#monitor-actions');controls.replaceChildren();$('#monitor-editor').hidden=!can('monitors');
+    if(can('monitors')){
       populateMonitor(editForm,selectedMonitor);
       controls.append(action('Edit',()=>{$('#monitor-editor').open=true;editForm.elements.name.focus();}),action('Clone',()=>{
         const form=$('#clone-monitor');form.hidden=false;form.elements.id.value=(id.slice(0,70)+'-copy');form.elements.name.value=selectedMonitor.name+' copy';form.elements.id.focus();

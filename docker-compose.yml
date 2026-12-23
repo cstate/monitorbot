@@ -11,6 +11,8 @@ services:
       MONITORBOT_STATE_DIR: /data
       MONITORBOT_API_HOST: 0.0.0.0
       MONITORBOT_API_PORT: 8081
+      # The port below is open to this machine only. A reverse proxy on it reaches the container through Docker's private network.
+      MONITORBOT_TRUSTED_PROXIES: ${MONITORBOT_TRUSTED_PROXIES:-private}
     ports:
       - "127.0.0.1:8081:8081"
     volumes:

@@ -43,6 +43,9 @@ export class AlertReceiver{
  async receive(id,payload,digest){
   const binding=this.bindings.find(b=>b.id===id);requireValue(binding,'Integration not found.',404);
   const alerts=normalizeAlerts(binding.kind,payload);requireValue(alerts.length<=100,'Send at most 100 alerts per request.');
+  // A recovery needs its incident. When that incident is not published yet, publish it first.
+  const waiting=()=>this.records.store.data.pending?.result.record.id.startsWith(`alert-${id}-`);
+  if(waiting()){await this.records.retry();requireValue(!waiting()||!alerts.some(a=>a.ok),'The status site cannot be reached now. Send this alert again.',503);}
   const results=[];
   for(const [index,alert] of alerts.entries()){
    let privateSource,correlated;
@@ -66,13 +69,13 @@ export class AlertReceiver{
     results.push({id:recordId,ignored:true});continue;
    }
    // A status site that cannot be reached must not keep the page from the person on call.
-   const page=result=>this.records.dryRun?null:this.oncall?.result({id:recordId,site:{name:binding.component}},{ok:alert.ok,...(result?{publications:[result.record]}:{})});
+   const page=result=>this.records.dryRun?null:this.oncall?.result({id:recordId,site:{name:binding.component,severity:binding.severity}},{ok:alert.ok,...(result?{publications:[result.record]}:{})});
    let result;
    try{result=await this.records.write({id:recordId,recordType:'incident',title:String(alert.title).slice(0,300),
     affected:[binding.component],severity:binding.severity || 'disrupted',state:alert.ok?'completed':'active',
     ...(!previous&&alert.date?{date:alert.date}:{})},
     {id:previous?.id,expectedRevision:previous?.revision,requestKey:`alert:${binding.id}:${digest}:${index}`,fingerprint:digest,privateSource});}
-   catch(error){if(!(error.status<500))await page();throw error;}
+   catch(error){await page();throw error;}
    await page(result);
    results.push({id:recordId,state:result.record.state,dryRun:result.dryRun,replayed:!!result.replayed});
   }

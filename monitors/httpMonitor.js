@@ -26,15 +26,17 @@ export function assertResponse(response, assertions = [], latencyMs = 0) {
       }
       default: throw new Error(`Unsupported assertion: ${rule.type}`);
     }
-    const operator = rule.operator || (rule.type === 'responseTime' ? 'lessThan' : 'equals');
+    // asText: compare the text of the value, so 200 equals "200". Imported checks use it.
+    if (rule.asText && value !== undefined) value = typeof value === 'string' ? value : JSON.stringify(value);
+    const expected = rule.asText ? String(rule.value) : rule.value, operator = rule.operator || (rule.type === 'responseTime' ? 'lessThan' : 'equals');
     const test = value => operator === 'exists' ? value !== undefined && value !== null
       : operator === 'notExists' ? value === undefined || value === null
       : operator === 'contains' ? (rule.caseSensitive===false?String(value ?? '').toLowerCase().includes(String(rule.value).toLowerCase()):String(value ?? '').includes(String(rule.value)))
       : operator === 'notContains' ? !(rule.caseSensitive===false?String(value ?? '').toLowerCase().includes(String(rule.value).toLowerCase()):String(value ?? '').includes(String(rule.value)))
       : operator === 'lessThan' ? Number(value) < Number(rule.value)
       : operator === 'greaterThan' ? Number(value) > Number(rule.value)
-      : operator === 'notEquals' ? JSON.stringify(value) !== JSON.stringify(rule.value)
-      : operator === 'equals' ? (rule.type === 'status' ? matchesStatus(value, rule.value) : JSON.stringify(value) === JSON.stringify(rule.value))
+      : operator === 'notEquals' ? JSON.stringify(value) !== JSON.stringify(expected)
+      : operator === 'equals' ? (rule.type === 'status' ? matchesStatus(value, rule.value) : JSON.stringify(value) === JSON.stringify(expected))
       : false;
     // A body rule sees the text as the server sent it. A rule written for the compact form of a JSON body still works.
     const forms = rule.type === 'body' ? [value, compact(value)] : [value];

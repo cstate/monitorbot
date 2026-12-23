@@ -7,10 +7,21 @@ import config from '../config/config.js';
 import { RepositoryPublisher, validateContentPath } from '../integrations/repository.js';
 
 let publishing = Promise.resolve();
+// Publications wait in line, so a server that stops answering must not hold the line for ever.
+const publishTimeout = 60000;
+// A Git address can hold a token: https://user:token@host. It must not reach a log, a state file or an API answer.
+export const hideCredentials = text => String(text).replace(/(\w:\/\/)[^/@\s'"]+@/g, '$1***@');
+function withoutCredentials(error) {
+	const clean = new Error(hideCredentials(error?.message ?? error));
+	if (error?.status) clean.status = error.status;
+	if (error?.code) clean.code = error.code;
+	return clean;
+}
 
 class Deployer {
 	constructor(options = {}) {
-		this.gitFactory = options.gitFactory || simpleGit;
+		this.gitFactory = options.gitFactory || (directory => simpleGit(directory, { timeout: { block: publishTimeout } }));
+		this.publishTimeout = options.publishTimeout || publishTimeout;
 		this.fetchImpl = options.fetchImpl || fetch;
 		this.ftpFactory = options.ftpFactory || (() => new ftp());
 		// Determine the deployment method from config
@@ -84,7 +95,7 @@ class Deployer {
 			// Use the selected deployment method
 			await this.deployMethod(content, filePath, options);
 		} catch (err) {
-			console.error('Deployment error:', err);
+			console.error('Deployment error:', hideCredentials(err.message));
 			throw err;
 		}
 	}
@@ -109,49 +120,49 @@ class Deployer {
 			throw new Error(`Invalid FTP deployment path: ${remotePath}`);
 		}
 		const targetPath = path.posix.join(process.env.FTP_REMOTE_PATH, normalizedPath);
-		try {
-			await new Promise((resolve, reject) => {
-				client.on('ready', resolve);
-				client.on('error', reject);
-				client.connect({
-					host: process.env.FTP_HOST,
-					user: process.env.FTP_USER,
-					password: process.env.FTP_PASSWORD,
-				});
-			});
+		let timer;
+		const expired = new Promise((_, reject) => { timer = setTimeout(() => { reject(new Error(`The FTP server did not finish within ${this.publishTimeout / 1000} seconds.`)); client.destroy?.(); }, this.publishTimeout); });
+		try { await Promise.race([this.ftpUpload(client, content, targetPath, options), expired]); }
+		finally { clearTimeout(timer); client.end(); }
+	}
 
-			if (options.create) {
-				const existing = await new Promise((resolve, reject) => client.get(targetPath, (error, stream) => {
-					if (error) return error.code === 550 ? resolve(null) : reject(new Error('FTP lookup failed.'));
-					const chunks = []; let size = 0;
-					stream.on('data', chunk => { size += chunk.length; if (size > 150000) { stream.destroy(); reject(new Error('FTP content exceeds managed size limit.')); } else chunks.push(chunk); });
-					stream.on('error', reject); stream.on('end', () => resolve(Buffer.concat(chunks).toString()));
-				}));
-				if (existing === content) return;
-				if (existing !== null) throw Object.assign(new Error('An unmanaged content file already exists.'), { status: 409 });
-			}
-			await new Promise((resolve, reject) => {
-				client.mkdir(path.posix.dirname(targetPath), true, error => error ? reject(error) : resolve());
+	async ftpUpload(client, content, targetPath, options) {
+		await new Promise((resolve, reject) => {
+			client.on('ready', resolve);
+			client.on('error', reject);
+			client.connect({
+				host: process.env.FTP_HOST,
+				user: process.env.FTP_USER,
+				password: process.env.FTP_PASSWORD,
 			});
-			await new Promise((resolve, reject) => {
-				const contentStream = new PassThrough();
-				contentStream.end(content);
-				client.put(contentStream, targetPath, (err) => {
-					if (err) {
-						reject(err);
-					} else {
-						resolve();
-					}
-				});
-			});
+		});
 
-			console.log(`Successfully deployed to ${targetPath} via FTP`);
-		} catch (err) {
-			console.error('FTP deployment error:', err);
-			throw err;
-		} finally {
-			client.end();
+		if (options.create) {
+			const existing = await new Promise((resolve, reject) => client.get(targetPath, (error, stream) => {
+				if (error) return error.code === 550 ? resolve(null) : reject(new Error('FTP lookup failed.'));
+				const chunks = []; let size = 0;
+				stream.on('data', chunk => { size += chunk.length; if (size > 150000) { stream.destroy(); reject(new Error('FTP content exceeds managed size limit.')); } else chunks.push(chunk); });
+				stream.on('error', reject); stream.on('end', () => resolve(Buffer.concat(chunks).toString()));
+			}));
+			if (existing === content) return;
+			if (existing !== null) throw Object.assign(new Error('An unmanaged content file already exists.'), { status: 409 });
 		}
+		await new Promise((resolve, reject) => {
+			client.mkdir(path.posix.dirname(targetPath), true, error => error ? reject(error) : resolve());
+		});
+		await new Promise((resolve, reject) => {
+			const contentStream = new PassThrough();
+			contentStream.end(content);
+			client.put(contentStream, targetPath, (err) => {
+				if (err) {
+					reject(err);
+				} else {
+					resolve();
+				}
+			});
+		});
+
+		console.log(`Successfully deployed to ${targetPath} via FTP`);
 	}
 
 	// Git Deployment
@@ -173,10 +184,9 @@ class Deployer {
 			await git.add(fullPath);
 			if ((await git.diff(['--cached', '--', fullPath])).trim()) await git.commit('Automated incident update', [fullPath]);
 			await this.gitPush(git, process.env.GIT_REMOTE, process.env.GIT_BRANCH);
-			console.log(`Successfully deployed via Git to ${process.env.GIT_REMOTE}`);
+			console.log(`Successfully deployed via Git to ${hideCredentials(process.env.GIT_REMOTE)}`);
 		} catch (err) {
-			console.error('Git deployment error:', err);
-			throw err;
+			throw withoutCredentials(err);
 		}
 	}
 

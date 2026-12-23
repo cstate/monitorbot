@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { chooseUnits } from './ai.js';
-import { inventory } from './inventory.js';
+import { inventory, isSource } from './inventory.js';
 import { isLockfile } from './lockfiles.js';
 import { BudgetError, StoppedError } from './scanner.js';
 import { nowISO, severityRank } from './util.js';
@@ -18,8 +18,11 @@ const SEVERITY_LABEL = { critical: 'Critical', high: 'High', medium: 'Medium', l
 const clean = (text, max = 200) => String(text ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 
 // success: nothing new. failure: a new finding at or above fail_on. neutral: new findings below that level, or fail_on none.
-export function conclusionFor(failOn, findings) {
-  if (!findings.length) return 'success';
+// gap: what the check could not read. "change" means that the change itself caused it, for example a broken lockfile or too many files.
+// That fails the check, or such a change would be a way past it. "tool" means that a service or a scanner did not work.
+export function conclusionFor(failOn, findings, gap = null) {
+  if (gap === 'change' && failOn !== 'none') return 'failure';
+  if (!findings.length) return gap ? 'neutral' : 'success';
   if (failOn === 'none') return 'neutral';
   const blocking = failOn === 'critical' ? ['critical'] : ['critical', 'high'];
   return findings.some(finding => blocking.includes(finding.severity)) ? 'failure' : 'neutral';
@@ -39,11 +42,11 @@ function annotationFor(finding) {
 }
 
 // The text of the completed check. It never says the code is safe.
-export function renderResult({ findings, unconfirmed, files, ran, problems, extra }) {
+export function renderResult({ findings, unconfirmed, files, ran, problems, extra, gap = null }) {
   const shown = findings.slice(0, MAX_ANNOTATIONS), annotations = shown.filter(finding => finding.file).map(annotationFor);
-  const title = findings.length ? `${findings.length} new finding${findings.length === 1 ? '' : 's'}: ${countText(findings)}` : 'No new findings in this change';
-  const lines = [findings.length ? `**${title}.**` : '**No new findings in this change.**', ''];
-  lines.push(`cState Security checked ${files.checked} changed file${files.checked === 1 ? '' : 's'}${files.truncated ? ` (the first ${MAX_FILES} of ${files.total})` : ''} for known package advisories, secrets and code patterns${ran.ai ? ' and ran an AI review' : ''}. Only findings that are new in this change count.`);
+  const counted = findings.length ? `${findings.length} new finding${findings.length === 1 ? '' : 's'}: ${countText(findings)}` : 'No new findings in this change', title = !gap ? counted : findings.length ? `${counted}. Not checked completely` : 'Not checked completely';
+  const lines = [`**${gap && !findings.length ? 'cState could not check all of this change.' : counted + '.'}**`, ''];
+  lines.push(`cState Security checked ${files.checked} changed file${files.checked === 1 ? '' : 's'}${files.truncated ? ` (GitHub names only the first ${MAX_FILES})` : ''} for known package advisories, secrets and code patterns${ran.ai ? ' and ran an AI review' : ''}. Only findings that are new in this change count.`);
   if (findings.length > MAX_ANNOTATIONS) lines.push('', `GitHub shows the first ${MAX_ANNOTATIONS} of ${findings.length} findings. The rest are in cState.`);
   if (unconfirmed) lines.push('', `${unconfirmed} AI finding${unconfirmed === 1 ? ' was' : 's were'} not confirmed and ${unconfirmed === 1 ? 'is' : 'are'} not listed.`);
   if (problems.length) lines.push('', '**Not checked:**', ...problems.map(problem => `- ${problem}`));
@@ -94,6 +97,8 @@ export class PrChecks {
     const check = () => { if (signal.aborted) throw new StoppedError(); };
     const ctx = { scan, repo, data, signal, check, found: [], covered: new Set(), refuted: 0, notes: {}, batch: false, cut: false, readOnly: true, secretValues: [], hits: [] };
     scan.progress ||= { hunted: {}, verified: {}, units: [], rounds: {} };
+    // Reasons why this is not a complete check: from the change itself, or from a tool or service.
+    const gaps = { change: [], tool: [] };
     const problems = [], extra = [], ran = { ai: false, notes: [] }, files = { checked: 0, total: 0, truncated: false };
     const row = name => scan.steps.find(entry => entry.step === name) || scan.steps[scan.steps.push({ step: name, state: 'pending', ms: 0, note: null }) - 1];
     const step = async (name, work, { soft = false } = {}) => {
@@ -133,7 +138,9 @@ export class PrChecks {
           if (batch.length < 100) break;
         }
         const kept = listed.filter(file => file.status !== 'removed');
-        files.total = kept.length; files.truncated = kept.length > MAX_FILES;
+        // GitHub names at most 300 files, so 300 can mean more.
+        files.total = kept.length; files.truncated = listed.length >= MAX_FILES;
+        if (files.truncated) gaps.change.push(`The change has ${MAX_FILES} files or more. Only the first ${MAX_FILES} were checked.`);
         changed = kept.slice(0, MAX_FILES);
         await s.git.fetchCommits(repo, token, objects, [pr.head_sha, baseSha], { signal });
         return { note: `${pr.head_sha.slice(0, 7)}, ${changed.length} changed file${changed.length === 1 ? '' : 's'}` };
@@ -154,22 +161,40 @@ export class PrChecks {
         await s.git.materialize(objects, baseSha, baseEntries, baseDir, { maxBytes: s.limits.max_file_bytes, bigNames: big, signal });
         ctx.inv = inventory(headDir, s.limits); ctx.directory = headDir;
         baseCtx.inv = inventory(baseDir, s.limits); baseCtx.directory = baseDir;
-        files.checked = ctx.inv.files.filter(file => changed.some(entry => entry.filename === file.path)).length;
+        const read = new Set(ctx.inv.files.map(file => file.path)), missed = changed.map(file => file.filename).filter(name => !read.has(name)), list = names => names.slice(0, 5).map(name => clean(name, 120)).join(', ') + (names.length > 5 ? ` and ${names.length - 5} more` : '');
+        const locks = missed.filter(name => isLockfile(path.posix.basename(name))), sources = missed.filter(name => isSource(name) && !/\.min\.js$/.test(name));
+        if (locks.length) gaps.change.push(`Lockfile not read (too large or not a regular file): ${list(locks)}.`);
+        if (sources.length) gaps.tool.push(`Code not read (too large or not a regular file): ${list(sources)}.`);
+        if (ctx.inv.limit) gaps.change.push('The change is larger than a scan may read.');
+        files.checked = changed.filter(file => read.has(file.filename)).length;
         return { note: `${files.checked} of ${changed.length} changed files read${head.skipped ? `, ${head.skipped} skipped (binary, large or not a regular file)` : ''}` };
       });
 
       // Each static step runs on the change and on the same files at the starting commit. If either side fails, that kind of finding is dropped, so nothing old is reported as new.
       const both = (kind, work) => async () => {
+        let base = false;
         try {
-          const outcome = await work(baseCtx), headOutcome = await work(ctx);
-          if (!baseCtx.covered.has(kind) || !ctx.covered.has(kind)) throw new Error('The tool did not finish, so these findings are left out.');
+          const outcome = await work(baseCtx); base = baseCtx.covered.has(kind);
+          const headOutcome = await work(ctx);
+          if (!base || !ctx.covered.has(kind)) throw new Error('The tool did not finish, so these findings are left out.');
           return headOutcome ?? outcome;
         }
-        catch (error) { ctx.found = ctx.found.filter(finding => finding.kind !== kind); baseCtx.found = baseCtx.found.filter(finding => finding.kind !== kind); throw error; }
+        catch (error) {
+          // A local tool that reads the old files but not the new ones stopped because of the change. Advisories need a service on the internet.
+          if (!(error instanceof StoppedError)) (base && kind !== 'advisory' ? gaps.change : gaps.tool).push(null); ctx.found = ctx.found.filter(finding => finding.kind !== kind); baseCtx.found = baseCtx.found.filter(finding => finding.kind !== kind); throw error; }
       };
       await step('dependencies', both('advisory', context => s.scanner.dependencies(context)), { soft: true });
       await step('secrets', both('secret', context => s.scanner.secrets(context)), { soft: true });
       await step('patterns', both('pattern', context => s.scanner.patterns(context)), { soft: true });
+      // A lockfile that cannot be read after the change, but could be before it, hides its packages.
+      const broken = new Set((baseCtx.parseProblems || []).map(problem => problem.file));
+      for (const { file } of ctx.parseProblems || []) (broken.has(file) ? gaps.tool : gaps.change).push(`Lockfile that cannot be read: ${clean(file, 120)}.`);
+      // Opengrep must work on both sides, or an old finding looks new.
+      if (baseCtx.patternsShort || ctx.patternsShort) {
+        for (const context of [baseCtx, ctx]) context.found = context.found.filter(finding => finding.engine !== 'opengrep');
+        gaps.tool.push('Opengrep did not finish. Only the built-in patterns were used.');
+      }
+      problems.push(...[...gaps.change, ...gaps.tool].filter(Boolean));
       check();
 
       // AI review: only when the repository allows it, a provider exists and the scan budget has room. It always runs live.
@@ -197,8 +222,9 @@ export class PrChecks {
       for (const finding of ctx.found) if (!known.has(finding.fingerprint) && finding.file && !unique.has(finding.fingerprint)) unique.set(finding.fingerprint, finding);
       const fresh = [...unique.values()].sort((a, b) => severityRank[a.severity] - severityRank[b.severity] || String(a.file).localeCompare(b.file) || (a.start_line || 0) - (b.start_line || 0));
       const confirmed = fresh.filter(finding => (finding.verdict || 'confirmed') === 'confirmed'), unconfirmed = fresh.length - confirmed.length;
-      conclusion = conclusionFor(repo.pr_check.fail_on, confirmed);
-      report = renderResult({ findings: confirmed, unconfirmed, files, ran, problems, extra });
+      const gap = gaps.change.length ? 'change' : gaps.tool.length ? 'tool' : null;
+      conclusion = conclusionFor(repo.pr_check.fail_on, confirmed, gap);
+      report = renderResult({ findings: confirmed, unconfirmed, files, ran, problems, extra, gap });
       Object.assign(pr, { conclusion, new_findings: confirmed.length, unconfirmed, files_checked: files.checked,
         findings: confirmed.slice(0, MAX_ANNOTATIONS).map(finding => ({ kind: finding.kind, severity: finding.severity, title: clean(finding.title), file: finding.file, start_line: finding.start_line ?? null })) });
       scan.counts = { opened: confirmed.length, fixed: 0, refuted: ctx.refuted };

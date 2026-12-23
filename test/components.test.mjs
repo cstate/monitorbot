@@ -20,7 +20,7 @@ test('component sync publishes only the generated inventory, respects dry runs, 
  await assert.rejects(service.sync([{name:'Duplicate'},{name:'Duplicate'}]),/unique/);
  const hugo=spawnSync('hugo',['version'],{encoding:'utf8'});
  if(hugo.status!==0){if(process.env.CSTATE_REQUIRE_HUGO==='1')assert.fail('Hugo is required.');t.diagnostic('Hugo unavailable: real build skipped.');return;}
- const theme=process.env.CSTATE_THEME_DIR || fileURLToPath(new URL('../../../cstate',import.meta.url));
+ const theme=process.env.CSTATE_THEME_DIR || fileURLToPath(new URL('../../cstate-pages',import.meta.url));
  const site=path.join(root,'site');fs.cpSync(path.join(theme,'exampleSite'),site,{recursive:true,filter:s=>!['public','themes','.hugo_build.lock'].includes(path.basename(s))});
  fs.mkdirSync(path.join(site,'data/monitorbot'),{recursive:true});fs.writeFileSync(path.join(site,componentsPath),writes[0].content);
  const destination=path.join(root,'public'),config=path.join(site,'config.yml'),override=path.join(site,'override.yml');

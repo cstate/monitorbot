@@ -5,6 +5,10 @@ import { chatKinds } from '../integrations/chat-alerts.js';
 const hash = value => createHash('sha256').update(String(value)).digest('hex');
 const DAY = 86400000;
 const maxMessages = 10000, maxAttempts = 5, keepFailed = 7 * DAY, warnEvery = 60000;
+// An address that is not confirmed is forgotten after two days; its link works for one day.
+const parallelSends = 5, copies = map => Object.fromEntries(Object.entries(map).map(([key, entry]) => [key, { ...entry }]));
+const maxSubscribers = 10000, keepPending = 2 * DAY, maxLinksPerDay = 3;
+const unconfirmed = entry => entry.channel === 'email' && entry.status === 'pending' && !entry.importedAt;
 const isFailed = message => message.attempts >= maxAttempts;
 // Messages stored before `failedAt` existed failed at their last retry time.
 const failedAt = message => message.failedAt ?? message.nextAttempt ?? 0;
@@ -45,6 +49,7 @@ export class Subscribers {
     this.dropped = { failed: 0, queued: 0 }; this.lastWarning = -Infinity;
     store.data.subscribers ||= {}; store.data.subscriberTokens ||= {}; store.data.subscriberMessages ||= [];
     this.targets = config.targets || [];
+    this.batch = Math.min(100, Math.max(1, Math.floor(config.batch) || 10));
     if (config.enabled) {
       const url = new URL(config.siteURL);
       requireValue(['http:', 'https:'].includes(url.protocol) && !url.username && !url.password, 'Subscriptions need a public siteURL.');
@@ -57,20 +62,29 @@ export class Subscribers {
   async change(action) {
     return this.store.exclusive(async () => {
       const before = this.store.data;
-      this.store.data = { ...before, subscribers: structuredClone(before.subscribers), subscriberTokens: structuredClone(before.subscriberTokens), subscriberMessages: structuredClone(before.subscriberMessages) };
+      // An action changes the fields of an entry or replaces it, so a copy of each entry is enough to go back.
+      this.store.data = { ...before, subscribers: copies(before.subscribers), subscriberTokens: { ...before.subscriberTokens }, subscriberMessages: before.subscriberMessages.map(message => ({ ...message })) };
       try { const result = await action(); this.store.save(); return result; }
       catch (error) { this.store.data = before; throw error; }
     });
   }
-  token(entry, purpose) {
-    const tokens = Object.fromEntries(Object.entries(this.store.data.subscriberTokens).filter(([, value]) => value.expires > this.now()));
-    const old = Object.entries(tokens).filter(([, value]) => value.subscriberId === entry.id).sort((a,b) => b[1].expires - a[1].expires);
-    for (const [key] of old.slice(4)) delete tokens[key];
-    const token = randomBytes(32).toString('base64url');
-    tokens[hash(token)] = { subscriberId: entry.id, purpose, expires: this.now() + (purpose === 'confirm' ? DAY : 30 * DAY) };
-    this.store.data.subscriberTokens = tokens;
-    return token;
+  // One new link for each entry, next to its four newest ones. The stored links are read once for all entries,
+  // because a notice for 10,000 people would otherwise read them 10,000 times. Replaces the list, never changes it in place.
+  tokens(entries, purpose) {
+    const now = this.now(), own = new Map(entries.map(entry => [entry.id, []])), out = new Map();
+    const live = Object.entries(this.store.data.subscriberTokens).filter(([, value]) => value.expires > now), drop = new Set();
+    for (const row of live) own.get(row[1].subscriberId)?.push(row);
+    for (const rows of own.values()) if (rows.length > 4) for (const [key] of rows.sort((a, b) => b[1].expires - a[1].expires).slice(4)) drop.add(key);
+    const kept = Object.fromEntries(drop.size ? live.filter(([key]) => !drop.has(key)) : live);
+    for (const entry of entries) {
+      const token = randomBytes(32).toString('base64url');
+      kept[hash(token)] = { subscriberId: entry.id, purpose, expires: now + (purpose === 'confirm' ? DAY : 30 * DAY) };
+      out.set(entry.id, token);
+    }
+    this.store.data.subscriberTokens = kept;
+    return out;
   }
+  token(entry, purpose) { return this.tokens([entry], purpose).get(entry.id); }
   link(token) { const url = new URL(this.config.siteURL); url.hash = `cstate-subscription=${token}`; return url.href; }
   // Failed messages (all retries used) are kept for 7 days, then removed.
   expireFailed() {
@@ -94,9 +108,28 @@ export class Subscribers {
     }
     return true;
   }
-  queue(entry, { type, title, body, event, token }) {
-    this.store.data.subscriberMessages = [...this.store.data.subscriberMessages, { id: randomUUID(), subscriberId: entry.id,
-      type, title, body, event, ...(token ? { manageURL: this.link(token) } : {}), createdAt: this.now(), attempts: 0, nextAttempt: 0, status: 'queued' }];
+  message(entry, { type, title, body, event, token }) {
+    return { id: randomUUID(), subscriberId: entry.id,
+      type, title, body, event, ...(token ? { manageURL: this.link(token) } : {}), createdAt: this.now(), attempts: 0, nextAttempt: 0, status: 'queued' };
+  }
+  queue(messages) { this.store.data.subscriberMessages = [...this.store.data.subscriberMessages, ...messages]; }
+  forget(entries) {
+    if (!entries.length) return;
+    const ids = new Set(entries.map(entry => entry.id)), data = this.store.data;
+    for (const id of ids) delete data.subscribers[id];
+    data.subscriberTokens = Object.fromEntries(Object.entries(data.subscriberTokens).filter(([, token]) => !ids.has(token.subscriberId)));
+    data.subscriberMessages = data.subscriberMessages.filter(message => !ids.has(message.subscriberId));
+  }
+  expirePending() { this.forget(this.expiredPending()); }
+  expiredPending() { return Object.values(this.store.data.subscribers).filter(entry => unconfirmed(entry) && this.now() - (entry.lastRequested ?? entry.createdAt ?? 0) > keepPending); }
+  // Addresses that nobody confirmed must not keep others out. The oldest ones make room.
+  assertRoom(count = 1) {
+    this.expirePending();
+    const all = Object.values(this.store.data.subscribers), over = all.length + count - maxSubscribers;
+    if (over <= 0) return;
+    const oldest = all.filter(unconfirmed).sort((a, b) => (a.lastRequested ?? a.createdAt) - (b.lastRequested ?? b.createdAt)).slice(0, over);
+    requireValue(oldest.length === over, 'Subscriber capacity reached.', 503);
+    this.forget(oldest);
   }
   async signup(input) {
     this.assertEnabled();
@@ -106,20 +139,23 @@ export class Subscribers {
     return this.change(() => {
       let entry = Object.values(this.store.data.subscribers).find(s => s.channel === 'email' && s.email === email);
       if (entry && this.now() - (entry.lastRequested ?? -Infinity) < 60000) return accepted;
+      // Anybody can type any address, so one address gets a few messages a day at most. The answer stays the same.
+      const links = (entry?.links || []).filter(at => this.now() - at < DAY);
+      if (links.length >= maxLinksPerDay) return accepted;
       if (!entry) {
-        requireValue(Object.keys(this.store.data.subscribers).length < 10000, 'Subscriber capacity reached.', 503);
+        this.assertRoom();
         entry = { id: randomUUID(), channel: 'email', email, status: 'pending', preferences: selected, createdAt: this.now() };
         this.store.data.subscribers[entry.id] = entry;
       }
-      entry.lastRequested = this.now();
+      entry.lastRequested = this.now(); entry.links = [...links, this.now()];
       // A public request cannot replace a confirmed person's preferences or undo suppression.
       if (entry.status === 'suppressed') return accepted;
       const purpose = entry.status === 'active' ? 'manage' : 'confirm', token = this.token(entry, purpose);
       // A signup may drop failed messages but never queued notices; with only queued ones left it is refused.
       this.expireFailed();
       requireValue(this.makeRoom(1, { evictQueued: false }), 'Subscriber delivery queue is full.', 503);
-      this.queue(entry, { type: `subscription.${purpose}`, title: purpose === 'confirm' ? 'Confirm your status updates' : 'Manage your status updates',
-        body: purpose === 'confirm' ? 'Confirm your subscription using the link below.' : 'Review your preferences or unsubscribe using the link below.', token });
+      this.queue([this.message(entry, { type: `subscription.${purpose}`, title: purpose === 'confirm' ? 'Confirm your status updates' : 'Manage your status updates',
+        body: purpose === 'confirm' ? 'Confirm your subscription using the link below.' : 'Review your preferences or unsubscribe using the link below.', token })]);
       return accepted;
     });
   }
@@ -161,7 +197,7 @@ export class Subscribers {
     const selected = preferences(input.preferences);
     return this.change(() => {
       let entry = Object.values(this.store.data.subscribers).find(s => s.channel === 'web-push' && s.subscription.endpoint === url.href);
-      if (!entry) { requireValue(Object.keys(this.store.data.subscribers).length < 10000, 'Subscriber capacity reached.', 503); entry = { id: randomUUID(), channel: 'web-push', createdAt: this.now() }; }
+      if (!entry) { this.assertRoom(); entry = { id: randomUUID(), channel: 'web-push', createdAt: this.now() }; }
       Object.assign(entry, { subscription: { endpoint: url.href, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth } }, status: 'active', preferences: selected, confirmedAt: this.now() });
       this.store.data.subscribers[entry.id] = entry;
       return { subscriber: this.publicEntry(entry), token: this.token(entry, 'manage') };
@@ -178,10 +214,10 @@ export class Subscribers {
     if (!this.config.enabled || this.dryRun) return;
     const entries = Object.values(this.store.data.subscribers).filter(s => this.matches(s, type, data)).slice(0, maxMessages);
     this.expireFailed(); this.makeRoom(entries.length);
-    for (const entry of entries) {
-      const token = entry.channel === 'email' ? this.token(entry, 'manage') : undefined;
-      this.queue(entry, { type, title: data.title, body: `${data.title}\n${data.state === 'completed' ? (data.recordType==='incident'&&data.kind!=='maintenance'?'Resolved':'Completed') : data.state}\n${data.summary || ''}`.trim(), event: data, token });
-    }
+    if (!entries.length) return;
+    const tokens = this.tokens(entries.filter(entry => entry.channel === 'email'), 'manage');
+    const body = `${data.title}\n${data.state === 'completed' ? (data.recordType==='incident'&&data.kind!=='maintenance'?'Resolved':'Completed') : data.state}\n${data.summary || ''}`.trim();
+    this.queue(entries.map(entry => this.message(entry, { type, title: data.title, body, event: data, token: tokens.get(entry.id) })));
   }
   list({ q = '', status } = {}) { return Object.values(this.store.data.subscribers).filter(s => (!status || s.status === status) && `${s.email || s.phone || s.targetId || s.id}`.toLowerCase().includes(q.toLowerCase())); }
   exportCSV() {
@@ -199,13 +235,11 @@ export class Subscribers {
       return { email: row.email.trim().toLowerCase(), preferences: preferences(row.preferences || { components: parse('components'), events: parse('events'), recordTypes: parse('recordTypes') }), status };
     });
     return this.change(() => {
-      let added = 0, skipped = 0;
-      for (const row of normalized) {
-        if (Object.values(this.store.data.subscribers).some(s => s.email === row.email)) { skipped++; continue; }
-        requireValue(Object.keys(this.store.data.subscribers).length < 10000, 'Subscriber capacity reached.', 503);
-        const id = randomUUID(); this.store.data.subscribers[id] = { id, channel: 'email', ...row, createdAt: this.now(), importedAt: this.now() }; added++;
-      }
-      return { added, skipped, sent: 0 };
+      const known = new Set(Object.values(this.store.data.subscribers).map(entry => entry.email));
+      const rows = normalized.filter(row => !known.has(row.email) && known.add(row.email));
+      if (rows.length) this.assertRoom(rows.length);
+      for (const row of rows) { const id = randomUUID(); this.store.data.subscribers[id] = { id, channel: 'email', ...row, createdAt: this.now(), importedAt: this.now() }; }
+      return { added: rows.length, skipped: normalized.length - rows.length, sent: 0 };
     });
   }
   async managed(input) {
@@ -218,7 +252,7 @@ export class Subscribers {
     return this.change(() => {
       const destination=input.channel==='email'?input.email.toLowerCase():input.channel==='sms'?input.phone:input.targetId;
       requireValue(!this.list().some(s=>s.channel===input.channel&&(s.email || s.phone || s.targetId)===destination),'Subscriber already exists; update its consent/preferences explicitly.',409);
-      requireValue(Object.keys(this.store.data.subscribers).length < 10000, 'Subscriber capacity reached.', 503);
+      this.assertRoom();
       const entry = { id: randomUUID(), channel: input.channel, preferences: preferences(input.preferences), status: 'active', createdAt: this.now(), confirmedAt: this.now(),
         ...(input.channel === 'email' ? { email: input.email.toLowerCase() } : input.channel === 'sms' ? { phone: input.phone } : { targetId: input.targetId }) };
       this.store.data.subscribers[entry.id] = entry; return this.publicEntry(entry);
@@ -240,23 +274,34 @@ export class Subscribers {
     if (this.running || this.stopping || !this.config.enabled) return; this.running = true;
     try {
       if (this.store.data.subscriberMessages.some(m => isFailed(m) && this.now() - failedAt(m) > keepFailed)) await this.change(() => this.expireFailed());
-      for (const candidate of this.store.data.subscriberMessages.filter(m => m.nextAttempt <= this.now() && m.attempts < maxAttempts).slice(0, 5)) {
-        if (this.stopping) break;
-        if (!this.store.data.subscriberMessages.some(m => m.id === candidate.id)) continue;
-        const entry = this.store.data.subscribers[candidate.subscriberId];
-        if (!entry || (!candidate.type.startsWith('subscription.') && entry.status !== 'active') || entry.status === 'suppressed') {
-          await this.change(() => { this.store.data.subscriberMessages = this.store.data.subscriberMessages.filter(m => m.id !== candidate.id); }); continue;
-        }
-        let error;
-        try { if (!this.dryRun) await this.deliver(candidate, entry); } catch (failure) { error = failure; }
-        await this.change(() => {
-          const current = this.store.data.subscriberMessages.find(m => m.id === candidate.id); if (!current) return;
-          if (!error) this.store.data.subscriberMessages = this.store.data.subscriberMessages.filter(m => m.id !== current.id);
-          else if ([404, 410].includes(error.statusCode) && entry.channel === 'web-push') {
-            this.store.data.subscribers[entry.id].status = 'suppressed'; this.store.data.subscriberMessages = this.store.data.subscriberMessages.filter(m => m.subscriberId !== entry.id);
-          } else { current.attempts++; current.nextAttempt = this.now() + Math.min(3600000, 1000 * 2 ** current.attempts); if (isFailed(current)) { current.status = 'failed'; current.failedAt = this.now(); } else current.status = 'queued'; }
-        });
+      if (this.expiredPending().length) await this.change(() => this.expirePending());
+      // One message for each person in a batch, so nobody gets the end of an incident before its start.
+      const due = [], people = new Set();
+      for (const message of this.store.data.subscriberMessages) {
+        if (due.length >= this.batch) break;
+        if (message.nextAttempt > this.now() || message.attempts >= maxAttempts || people.has(message.subscriberId)) continue;
+        people.add(message.subscriberId); due.push(message);
+      }
+      // A few go out at the same time and share one save. A hard stop can repeat only those few.
+      for (let at = 0; at < due.length && !this.stopping; at += parallelSends) {
+        const results = await Promise.all(due.slice(at, at + parallelSends).map(message => this.send(message)));
+        await this.change(() => { for (const result of results) this.settle(result); });
       }
     } finally { this.running = false; }
+  }
+  async send({ id }) {
+    // A person can unsubscribe while the messages before this one go out.
+    const message = this.store.data.subscriberMessages.find(m => m.id === id), entry = message && this.store.data.subscribers[message.subscriberId];
+    if (!entry || (!message.type.startsWith('subscription.') && entry.status !== 'active') || entry.status === 'suppressed') return { id };
+    try { if (!this.dryRun) await this.deliver(message, entry); return { id }; } catch (error) { return { id, entry, error }; }
+  }
+  // Without an error the message is sent, or nobody wants it any more.
+  settle({ id, entry, error }) {
+    const data = this.store.data, current = data.subscriberMessages.find(m => m.id === id); if (!current) return;
+    if (!error) data.subscriberMessages = data.subscriberMessages.filter(m => m.id !== id);
+    else if ([404, 410].includes(error.statusCode) && entry.channel === 'web-push') {
+      if (data.subscribers[entry.id]) data.subscribers[entry.id].status = 'suppressed';
+      data.subscriberMessages = data.subscriberMessages.filter(m => m.subscriberId !== entry.id);
+    } else { current.attempts++; current.nextAttempt = this.now() + Math.min(3600000, 1000 * 2 ** current.attempts); if (isFailed(current)) { current.status = 'failed'; current.failedAt = this.now(); } else current.status = 'queued'; }
   }
 }

@@ -14,11 +14,16 @@ export function mask(value) {
 }
 
 // Compare dotted versions the way package managers do, closely enough to order releases.
-// A pre-release (1.0.0-rc.1) sorts before the release (1.0.0).
+// A pre-release (1.0.0-rc.1, and 1.0rc1 or 1.0.beta2 without a dash) sorts before the release (1.0.0). 1.0.post1 sorts after 1.0.
+const joinedPre = /^(\d+(?:\.\d+)*)[._]?(?:(a|b|c|rc|alpha|beta|pre|preview|dev)[._]?(\d+)|(alpha|beta|pre|preview|dev))((?:\.[\w.]*)?)$/i;
+const preRank = { dev: '0', a: '1', alpha: '1', b: '2', beta: '2', c: '3', rc: '3', pre: '3', preview: '3' };
 export function compareVersions(a, b) {
   const split = value => {
-    const [core, pre = ''] = String(value).replace(/^[vV=]/, '').replace(/\+.*$/, '').split(/-(.+)/);
-    return { core: core.split(/[.]/).map(part => (/^\d+$/.test(part) ? Number(part) : part)), pre: pre ? pre.split(/[.-]/) : [] };
+    let [core, pre = ''] = String(value).replace(/^[vV=]/, '').replace(/\+.*$/, '').split(/-(.+)/), post = 0;
+    core = core.replace(/\.post(\d+)/i, (_, number) => { post = Number(number); return ''; });
+    const joined = pre ? null : core.match(joinedPre);
+    if (joined) { core = joined[1]; pre = `${preRank[(joined[2] || joined[4]).toLowerCase()]}.${joined[3] || 0}`; }
+    return { post, core: core.split(/[.]/).map(part => (/^\d+$/.test(part) ? Number(part) : part)), pre: pre ? pre.split(/[.-]/) : [] };
   };
   const x = split(a), y = split(b);
   const length = Math.max(x.core.length, y.core.length);
@@ -28,7 +33,7 @@ export function compareVersions(a, b) {
     if (typeof left === 'number' && typeof right === 'number') return left < right ? -1 : 1;
     return String(left) < String(right) ? -1 : 1;
   }
-  if (!x.pre.length && !y.pre.length) return 0;
+  if (!x.pre.length && !y.pre.length) return Math.sign(x.post - y.post);
   if (!x.pre.length) return 1;
   if (!y.pre.length) return -1;
   for (let index = 0; index < Math.max(x.pre.length, y.pre.length); index++) {
@@ -39,9 +44,9 @@ export function compareVersions(a, b) {
     const numbers = /^\d+$/.test(left) && /^\d+$/.test(right);
     return (numbers ? Number(left) < Number(right) : left < right) ? -1 : 1;
   }
-  return 0;
+  return Math.sign(x.post - y.post);
 }
-export const isPrerelease = version => /[-](?:alpha|beta|rc|pre|dev|canary|next|snapshot)/i.test(String(version)) || /\d(?:a|b|rc)\d*$/i.test(String(version));
+export const isPrerelease = version => /[.-](?:alpha|beta|rc|pre|dev|canary|next|snapshot)/i.test(String(version)) || /\d(?:a|b|rc)\d*$/i.test(String(version));
 
 export function age(from, now = Date.now()) {
   return Math.max(0, Math.floor((now - Date.parse(from)) / 86400000));

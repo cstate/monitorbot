@@ -15,7 +15,7 @@ import {OnCall} from '../response/oncall.js';
 import {createCloudWebhook,cloudNotifier} from '../response/delivery.js';
 
 const token=role=>`${role}-fixture-token-`.repeat(3);
-const shape=['id','title','detail','agent','device','kind','state','createdAt','expiresAt','answeredAt','answeredBy','note'];
+const shape=['id','title','detail','agent','device','kind','state','createdAt','expiresAt','answeredAt','answeredBy','note','requires','canApprove'];
 async function fixture(t,{notify,now}={}){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'cstate-asks-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const store=new StateStore(root),oncall=new OnCall({store,dryRun:true,notify,...(now?{now}:{})}),asks=new Asks({store,notify,...(now?{now}:{})});
@@ -31,7 +31,7 @@ test('agent role creates and reads only its own asks; responders answer once; th
  assert.equal((await f.req('auth/capabilities')).data.asks,true);
  const created=await f.req('asks',{as:'agent',method:'POST',body:{title:'Push to main',detail:'git push origin main',agent:'Claude Code',device:'studio'}});
  assert.equal(created.status,201);const ask=created.data.ask;assert.deepEqual(Object.keys(ask),shape);
- assert.deepEqual({...ask,id:0,createdAt:0,expiresAt:0},{id:0,title:'Push to main',detail:'git push origin main',agent:'Claude Code',device:'studio',kind:'approval',state:'pending',createdAt:0,expiresAt:0,answeredAt:null,answeredBy:null,note:null});
+ assert.deepEqual({...ask,id:0,createdAt:0,expiresAt:0},{id:0,title:'Push to main',detail:'git push origin main',agent:'Claude Code',device:'studio',kind:'approval',state:'pending',createdAt:0,expiresAt:0,answeredAt:null,answeredBy:null,note:null,requires:null,canApprove:false});
  assert.equal(Date.parse(ask.expiresAt)-Date.parse(ask.createdAt),3600000);
  const minimal=(await f.req('asks',{as:'agent',method:'POST',body:{title:'Which region?',kind:'question',expiresIn:60}})).data.ask;
  assert.deepEqual([minimal.detail,minimal.agent,minimal.device,minimal.kind],[null,null,null,'question']);

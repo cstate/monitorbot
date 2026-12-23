@@ -8,6 +8,7 @@ import { rules } from './rules.js';
 
 const run = promisify(execFile);
 const rulesFile = fileURLToPath(new URL('./rules/cstate.yaml', import.meta.url));
+const maxHits = 500;
 const levels = { error: 'high', warning: 'medium', note: 'low' };
 
 // Pattern step. The built-in matcher always runs. Opengrep, when installed, adds its hits.
@@ -23,14 +24,17 @@ export class Patterns {
       if (!language) continue;
       const applicable = rules.filter(rule => rule.languages.includes(language));
       if (!applicable.length) continue;
-      const lines = inv.text(file.path).split('\n');
+      const lines = inv.text(file.path).split('\n'), before = hits.length;
       for (let index = 0; index < lines.length; index++) {
+        // A file made of hits only (generated code, or made to slow a scan down) says no more after this many.
+        if (hits.length - before >= maxHits) { inv.cut.add(file.path); break; }
         const line = lines[index];
         if (line.length > 1200) continue;
         for (const rule of applicable) if (rule.regex.test(line)) hits.push({ rule: rule.id, source: 'builtin', file: file.path, line: index + 1, text: line.trim().slice(0, 200) });
       }
     }
-    let note = `${rules.length} built-in rules`;
+    let note = `${rules.length} built-in rules`, failed = false;
+    const place = hit => `${hit.file}\0${hit.line}\0${hit.rule}`, seen = new Set(hits.map(place));
     if (this.installed) {
       const output = path.join(os.tmpdir(), `opengrep-${process.pid}-${Date.now()}.sarif`);
       try {
@@ -41,13 +45,13 @@ export class Patterns {
           if (!location) continue;
           const file = location.artifactLocation.uri.replace(/^file:\/\//, '').replace(directory + '/', '');
           const line = location.region?.startLine || 1;
-          if (!hits.some(hit => hit.file === file && hit.line === line && hit.rule === rule)) hits.push({ rule, source: 'opengrep', file, line, text: (location.region?.snippet?.text || '').trim().slice(0, 200) });
+          if (!seen.has(place({ file, line, rule }))) hits.push({ rule, source: 'opengrep', file, line, text: (location.region?.snippet?.text || '').trim().slice(0, 200) });
         }
         note += ' and Opengrep';
-      } catch (error) { note += `; Opengrep failed: ${String(error.message).slice(0, 100)}`; }
+      } catch (error) { failed = true; note += `; Opengrep failed: ${String(error.message).slice(0, 100)}`; }
       finally { fs.rmSync(output, { force: true }); }
     } else note += '; opengrep not installed';
-    return { hits, note };
+    return { hits, note, failed };
   }
 }
 export const ruleById = id => rules.find(rule => rule.id === id);

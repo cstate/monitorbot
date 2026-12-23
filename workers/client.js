@@ -6,5 +6,5 @@ export async function workOnce({baseURL,token,id,fetchImpl=fetch}){
  const {assignment}=await request('pull');if(!assignment)return {idle:true,pollAfterMs:10000};if(assignment.resume)return request('results',{assignmentId:assignment.id,monitorId:assignment.monitorId,workerId:id});const probe=probes[assignment.type];if(!probe)throw new Error('Unsupported assigned probe type.');
  let failure;const manager={async createOrUpdateIncident(type,title,description){failure=description;},async resolveIncidentIfExisting(){},takePublications(){return [];}};
  const result=await probe(assignment.site,{dryRun:true,incidentManager:manager});
- return request('results',{assignmentId:assignment.id,monitorId:assignment.monitorId,workerId:id,sampledAt:new Date().toISOString(),ok:result.ok,latencyMs:result.latencyMs ?? null,...(result.reason||failure?{reason:result.reason||failure}:{}),...(result.diagnostics?{diagnostics:result.diagnostics}:{})});
+ return request('results',{assignmentId:assignment.id,monitorId:assignment.monitorId,workerId:id,sampledAt:new Date().toISOString(),ok:result.ok,latencyMs:result.latencyMs ?? null,...(result.reason||failure?{reason:result.reason||failure}:{}),...(result.severity==='notice'?{severity:'notice'}:{}),...(result.diagnostics?{diagnostics:result.diagnostics}:{})});
 }

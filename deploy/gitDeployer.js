@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { simpleGit } from 'simple-git';
+import { hideCredentials } from '../utils/deployer.js';
 
 class GitDeployer {
 	constructor() {
@@ -26,10 +27,10 @@ class GitDeployer {
 			await this.git.add(fullPath);
 			if ((await this.git.diff(['--cached', '--', fullPath])).trim()) await this.git.commit('Automated incident update', [fullPath]);
 			await this.git.push(process.env.GIT_REMOTE, process.env.GIT_BRANCH);
-			console.log(`Successfully deployed via Git to ${process.env.GIT_REMOTE}`);
+			console.log(`Successfully deployed via Git to ${hideCredentials(process.env.GIT_REMOTE)}`);
 		} catch (err) {
-			console.error('Git deployment error:', err);
-			throw err;
+			console.error('Git deployment error:', hideCredentials(err.message));
+			throw new Error(hideCredentials(err.message));
 		}
 	}
 }

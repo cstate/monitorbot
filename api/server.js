@@ -8,9 +8,11 @@ import { sign } from './events.js';
 import {validateSchedule,shifts} from '../response/schedule.js';
 import {TeamAccess} from './team.js';
 import {Asks} from './asks.js';
+import {Alerts} from './alerts.js';
 import {Skills} from './skills.js';
 import path from 'node:path';
 import {roles,allowed,authorize} from './access.js';
+import {personFrom,asPerson} from './person.js';
 import {MigrationService} from '../migrations/service.js';
 import {MailIntake} from '../integrations/mail.js';
 import { AlertReceiver } from '../integrations/alerts.js';
@@ -42,13 +44,14 @@ async function body(req, max, parse = true, contentType = /^application\/json(?:
   const raw = Buffer.concat(chunks);
   return { raw, parsed: parse ? parseJson(raw) : null };
 }
-export function createApiServer({ config, records, runtime, store, oncall, components, subscribers, publicMetrics, coordination, maintenance, slack, upstreams, team, workers, asks, skills, security, devices, limits }) {
+export function createApiServer({ config, records, runtime, store, oncall, components, subscribers, publicMetrics, coordination, maintenance, slack, upstreams, team, workers, asks, skills, security, devices, connectors, limits, alerts }) {
   requireValue(Array.isArray(config.tokens || []),'API tokens must be an array.');
   const tokens = (config.tokens || []).map((t,i)=>({...t,id:t.id || `token-${i+1}`,scopes:t.role?roles[t.role]:t.scopes}));
   requireValue((tokens.length || config.team?.enabled || config.team?.proxy?.enabled) && tokens.every(t => typeof t.token === 'string' && t.token.length >= 32 &&
-    Array.isArray(t.scopes) && t.scopes.every(s => ['read', 'write', 'control','respond','admin','agent','security','ci'].includes(s))), 'API tokens require at least 32 characters and explicit read/write/control scopes.');
+    Array.isArray(t.scopes) && t.scopes.every(s => ['read', 'write', 'monitors', 'control','respond','admin','agent','security','ci'].includes(s))), 'API tokens require at least 32 characters and explicit read/write/control scopes.');
   team ||= new TeamAccess({store,config:config.team});
   asks ||= new Asks({store});
+  alerts ||= new Alerts({store});
   // Plan limits sent by cState Cloud. With none stored, the workspace has no limits.
   limits ||= new PlanLimits({directory:store.directory});
   if(security&&!security.plan)security.plan=limits;
@@ -70,14 +73,15 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
   const server = http.createServer({ maxHeaderSize: 16384 }, async (req, res) => {
     try {
       const pathname = new URL(req.url, 'http://localhost').pathname;
-      let actor;res.once('finish',()=>{if(actor&&['POST','PATCH','DELETE','PUT'].includes(req.method))team.audit({principal:actor.id,action:req.method+' '+pathname,status:res.statusCode}).catch(()=>console.error('Private audit checkpoint failed.'));});
+      let actor;res.once('finish',()=>{if(actor&&['POST','PATCH','DELETE','PUT'].includes(req.method))team.audit({principal:actor.id,...(actor.viaCloud?{name:actor.name}:{}),action:req.method+' '+pathname,status:res.statusCode}).catch(()=>console.error('Private audit checkpoint failed.'));});
       const ip = clientAddress(req, trustedProxy);
       const workerClient=pathname.startsWith('/v1/workers/')&&workers?.authenticate(req.headers.authorization);
       // A runner or a server that sends reports has its own token and its own rate limit.
       const machine=security&&/^\/v1\/security\/(?:runner(?:\/|$)|servers\/report$)/.test(pathname),machineClient=machine&&(security.runners.authenticate(req.headers.authorization)||security.servers.authenticate(req.headers.authorization));
       // Who calls comes first, so requests without a valid token can never use up the limit of a person, a token or a job.
       const authorization = req.headers.authorization || '';
-      const principal = authorization?tokens.find(t => equal(authorization, `Bearer ${t.token}`)):await team.principal(req) || team.proxy(req);
+      const holder = authorization?tokens.find(t => equal(authorization, `Bearer ${t.token}`)):await team.principal(req) || team.proxy(req);
+      const principal = authorization&&holder?asPerson(holder,personFrom(req,cloudSecret()),oncall?.data.members):holder;
       const heartbeat = pathname.match(/^\/v1\/heartbeats\/([a-z0-9-]+)\/([^/]+)(?:\/(start|success|fail))?$/), beat = heartbeat && runtime.monitors.find(m => m.id === heartbeat[1] && m.type === 'heartbeat');
       const signed = pathname.match(/^\/v1\/(?:hooks\/[a-z0-9-]+|slack\/commands|auth\/login)$/);
       const known=machineClient?'machine:'+machineClient.id:workerClient?'worker:'+workerClient.id+':'+ip:principal?'principal:'+principal.id:beat&&equal(beat.site.secret,heartbeat[2])?'heartbeat:'+beat.id:null;
@@ -98,7 +102,9 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
         res.writeHead(204, { 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Max-Age': '600' }); return res.end();
       }
       // A stopped workspace (set by cState Cloud) answers reads only. Sign-in, sign-out, the limits update and the GitHub relay still work.
-      if (limits.state() === 'stopped' && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !['/api/limits', '/v1/auth/login', '/v1/auth/logout', '/v1/security/github/events'].includes(pathname))
+      // Reports about work that is already under way count too: the beat of a job, and the result or the undo of a runner.
+      const report = known?.startsWith('heartbeat:') || machineClient && /^\/v1\/security\/runner\/(?:undone|jobs\/[^/]+)$/.test(pathname);
+      if (limits.state() === 'stopped' && !report && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !['/api/limits', '/v1/auth/login', '/v1/auth/logout', '/v1/security/github/events'].includes(pathname))
         requireValue(false, 'This workspace is stopped. Renew the plan in cState Cloud to use it again.', 403, 'limit_stopped');
       if (req.method === 'GET' && pathname === '/v1/public/capabilities') return send(res, 200, { subscriptions: subscribers?.capabilities() || { enabled: false } });
       if (publicSubscription) {
@@ -182,7 +188,7 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
       if(req.method==='POST'&&pathname==='/v1/slack/commands'){
         requireValue(slack,'Slack is not enabled.',404);const {raw}=await body(req,config.maxBodyBytes || 131072,false,/^application\/x-www-form-urlencoded(?:;|$)/i);return send(res,200,await slack.receive(raw,req.headers));
       }
-      if(pathname==='/v1/auth/capabilities'&&req.method==='GET')return send(res,200,{localSignIn:!!team.config.enabled,identityProxy:!!team.config.proxy?.enabled,asks:true,skills:skills.enabled,security:!!security});
+      if(pathname==='/v1/auth/capabilities'&&req.method==='GET')return send(res,200,{localSignIn:!!team.config.enabled,identityProxy:!!team.config.proxy?.enabled,asks:true,alerts:true,skills:skills.enabled,security:!!security});
       if(pathname==='/v1/auth/login'&&req.method==='POST'){
         const {parsed}=await body(req,8192);const result=await team.login(parsed,{client:ip});actor=result.user;return send(res,200,{user:result.user},{'Set-Cookie':result.cookie});
       }
@@ -209,7 +215,7 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
       }
       if (req.method === 'GET' && pathname === '/v1/limits') return send(res, 200, { limits: limits.get(), usage: { monitors: runtime.monitors.length, security_repos: security ? security.repoCount() : 0 } });
       // Security routes check their own scopes: reading needs "security", changes also need "admin".
-      const scope = /^\/v1\/security(?:\/|$)/.test(pathname)?null:pathname==='/v1/auth/logout'?'read':/^\/v1\/skills(?:\/[^/]+)?$/.test(pathname)?(req.method==='GET'?null:'control'):/^\/v1\/(?:asks|pages|devices)(?:\/|$)/.test(pathname)?(pathname.endsWith('/answer')?'respond':'agent'):pathname==='/v1/status'&&req.method==='GET'&&!allowed(principal,'read')?'agent':/^\/v1\/(?:responses|oncall\/(?:pages|covers))(?:\/|$)/.test(pathname)&&req.method!=='GET'?'respond':/^\/v1\/(?:subscribers|migrations|upstreams)(?:\/|$)/.test(pathname) || /^\/v1\/monitors\/(?:export|[a-z0-9-]+)$/.test(pathname) || pathname.endsWith('/heartbeat') ? 'control' : req.method === 'GET' ? 'read' : /^\/v1\/(monitors|imports|oncall|metrics)/.test(pathname) ? 'control' : 'write';
+      const scope = /^\/v1\/security(?:\/|$)/.test(pathname)?null:pathname==='/v1/auth/logout'?'read':/^\/v1\/skills(?:\/[^/]+)?$/.test(pathname)?(req.method==='GET'?null:'control'):/^\/v1\/(?:asks|pages|devices|alerts)(?:\/|$)/.test(pathname)?(/\/(?:answer|acknowledge)$/.test(pathname)?'respond':'agent'):pathname==='/v1/status'&&req.method==='GET'&&!allowed(principal,'read')?'agent':/^\/v1\/(?:responses|oncall\/(?:pages|covers))(?:\/|$)/.test(pathname)&&req.method!=='GET'?'respond':/^\/v1\/(?:monitors|imports)(?:\/|$)/.test(pathname) && pathname!=='/v1/monitors/export' && (req.method!=='GET' || /^\/v1\/monitors\/[a-z0-9-]+(?:\/heartbeat)?$/.test(pathname)) ? 'monitors' : /^\/v1\/(?:subscribers|migrations|upstreams)(?:\/|$)/.test(pathname) || /^\/v1\/connectors\//.test(pathname) || pathname==='/v1/connectors'&&req.method!=='GET' || /^\/v1\/monitors\/(?:export|[a-z0-9-]+)$/.test(pathname) || pathname.endsWith('/heartbeat') ? 'control' : req.method === 'GET' ? 'read' : /^\/v1\/(monitors|imports|oncall|metrics)/.test(pathname) ? 'control' : 'write';
       if(scope)authorize(principal,scope);
       if(/^\/v1\/security(?:\/|$)/.test(pathname)){
         // An admin can still learn why the Security view is empty.
@@ -283,7 +289,7 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
       if(req.method==='POST'&&integration){const {raw}=await body(req,config.maxBodyBytes || 131072,false);let parsed;try{parsed=JSON.parse(raw);}catch{throw new ApiError(400,'Invalid JSON.');}return send(res,200,await alertReceiver.receive(integration[1],parsed,createHash('sha256').update(raw).digest('hex')));}
       if (req.method === 'GET' && pathname === '/v1/openapi.json') return send(res, 200, apiSchema);
       if (req.method === 'GET' && pathname === '/v1/status') return send(res, 200, { apiVersion: '1.1', dryRun: records.dryRun, running: runtime.running, lastRun: runtime.lastRun,
-        scopes: principal.scopes, principal:{id:principal.id,name:principal.name || principal.id,role:principal.role || null,memberId:principal.memberId || null}, recordTypes: Object.keys(recordSections), capabilities: { subscriptions: !!subscribers?.config.enabled, metrics: !!publicMetrics,team:!!team.config.enabled,asks:true,skills:skills.enabled,security:!!security,deviceAlerts:!!devices } });
+        scopes: principal.scopes, principal:{id:principal.id,name:principal.name || principal.id,role:principal.role || null,memberId:principal.memberId || null}, recordTypes: Object.keys(recordSections), capabilities: { subscriptions: !!subscribers?.config.enabled, metrics: !!publicMetrics,team:!!team.config.enabled,asks:true,alerts:true,skills:skills.enabled,security:!!security,deviceAlerts:!!devices,connectors:!!connectors,personPass:!!cloudSecret() } });
       if(req.method==='GET'&&pathname==='/v1/components'){
         requireValue(components,'Component synchronization is unavailable.',503);return send(res,200,{systems:components.list()});
       }
@@ -328,9 +334,39 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
         const page=await oncall.pageOnCall(parsed,principal);
         await team.audit({principal:principal.id,action:'page.triggered',subject:page.id});return send(res,201,{page});
       }
+      // Alerts for people: a script or an agent sends one, and it lands in their cState inbox.
+      const alertPath=pathname.match(/^\/v1\/alerts(?:\/([a-z0-9-]+)(?:\/(acknowledge|resolve))?)?$/);
+      if(alertPath){
+        const [,alertId,action]=alertPath,byKey=alertId==='resolve'&&!action;
+        if(req.method==='GET'&&!action&&!byKey){
+          if(alertId)return send(res,200,{alert:alerts.get(alertId,principal)});
+          return send(res,200,{alerts:alerts.list({state:new URL(req.url,'http://localhost').searchParams.get('state') || 'open'},principal)});
+        }
+        requireValue(req.method==='POST'&&(!alertId||action||byKey),'Method not allowed.',405);
+        if(action==='resolve')return send(res,200,{alert:await alerts.resolve(alertId,principal)});
+        if(action){
+          const parsed=Number(req.headers['content-length'])||req.headers['transfer-encoding']?(await body(req,config.maxBodyBytes || 131072)).parsed:{};
+          return send(res,200,{alert:await alerts.acknowledge(alertId,parsed,principal)});
+        }
+        const {parsed}=await body(req,config.maxBodyBytes || 131072);
+        if(byKey)return send(res,200,{alert:await alerts.resolveKey(parsed.key,principal)});
+        const {created,...result}=await alerts.send(parsed,principal);return send(res,created?201:200,result);
+      }
       if(pathname==='/v1/devices/alerts'){
         requireValue(devices,'Device alerts are unavailable.',503);requireValue(req.method==='POST','Method not allowed.',405);
         const {parsed}=await body(req,config.maxBodyBytes || 131072);return send(res,202,await devices.report(parsed,principal));
+      }
+      // Notification channels. A reader sees which ones exist; only control scope adds, tests, changes or removes them.
+      const connectorPath=pathname.match(/^\/v1\/connectors(?:\/([a-z0-9-]+)(?:\/(test))?)?$/);
+      if(connectorPath){
+        requireValue(connectors,'Notification channels are unavailable.',503);
+        const [,connectorId,test]=connectorPath;
+        if(req.method==='GET'&&!connectorId)return send(res,200,connectors.list());
+        if(req.method==='DELETE'&&connectorId&&!test)return send(res,200,await connectors.remove(connectorId,principal));
+        requireValue(req.method==='POST'&&(!connectorId||test)||req.method==='PATCH'&&connectorId&&!test,'Method not allowed.',405);
+        if(test)return send(res,200,await connectors.test(connectorId,principal));
+        const {parsed}=await body(req,16384);
+        return connectorId?send(res,200,await connectors.update(connectorId,parsed,principal)):send(res,201,await connectors.create(parsed,principal));
       }
       // Agent skills: every signed-in principal reads them. Only control scope (the owner role) writes.
       const skillPath=pathname.match(/^\/v1\/skills(?:\/([^/]+))?$/);
@@ -366,7 +402,7 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
       }
       const monitorDefinition = pathname.match(/^\/v1\/monitors\/([a-z0-9-]+)$/);
       if (monitorDefinition && ['GET', 'PATCH', 'DELETE'].includes(req.method)) {
-        requireValue(principal.scopes.includes('control'), 'Monitor definitions require control scope.', 403);
+        authorize(principal, 'monitors');
         if (req.method === 'GET') return send(res, 200, { monitor: runtime.definition(monitorDefinition[1]) });
         if (req.method === 'DELETE') return send(res, 200, await runtime.archive(monitorDefinition[1]));
         const { parsed } = await body(req, config.maxBodyBytes || 131072); return send(res, 200, await runtime.update(monitorDefinition[1], parsed, principal));

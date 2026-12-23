@@ -20,7 +20,7 @@ export class StateStore {
       // Older versions kept the samples in api-state.json. The next save moves them.
       const stored = this.sampleFiles.load();
       this.moving = !!this.data.samples;
-      if (this.data.samples || Object.keys(stored).length) this.data.samples = { ...this.data.samples, ...stored };
+      this.data.samples = { ...this.data.samples, ...stored };
     }
     this.tail = Promise.resolve();
     this.queued = 0;
@@ -51,6 +51,11 @@ export class StateStore {
       this.written = text;
     }
     this.sampleFiles?.save(samples);
+  }
+  // For a check that added only a sample. It does not write the rest of the state, which did not change.
+  saveSamples() {
+    if (!this.sampleFiles || this.moving) return this.save();
+    this.sampleFiles.save(this.data.samples);
   }
   async exclusive(action) {
     if (this.queued >= 100) throw Object.assign(new Error('Write queue is full.'), { status: 503 });

@@ -22,6 +22,7 @@ const defaults = {
 	testMode: testMode(true), // Dry-run by default; explicitly opt into writes
 	runningMethod: process.env.RUNNING_METHOD || 'cron', // cron, single, or API-only server
 	checkInterval: Number(process.env.CHECK_INTERVAL || 5 * 1000), // milliseconds, only for cron running method
+	parallelChecks: Number(process.env.PARALLEL_CHECKS || 10), // how many checks may run at the same time
 	httpMonitor: {
 		urls: [
 			{

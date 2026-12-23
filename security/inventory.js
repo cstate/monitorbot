@@ -68,6 +68,12 @@ export function inventory(directory, limits = {}, { now = Date.now } = {}) {
   const known = new Set(result.files.map(file => file.path));
   // Only files the walk found can be read, so a name from an AI answer never leaves the checkout.
   result.text = file => result.texts.get(file) ?? (known.has(file) ? (() => { try { return fs.readFileSync(path.join(directory, file), 'utf8'); } catch { return ''; } })() : '');
+  // True for a file that is in the checkout but was not read (too large, binary, a link, past a limit) or not read to its end.
+  // Nobody knows what such a file holds now, so nothing in it may be called fixed.
+  result.cut = new Set();
+  result.unread = file => result.cut.has(file) || !known.has(file) && (() => {
+    try { fs.lstatSync(path.join(directory, file)); return true; } catch (error) { return !['ENOENT', 'ENOTDIR'].includes(error.code); }
+  })();
   result.frameworks = [...hints].sort();
   result.structure = createHash('sha1').update(result.manifests.concat(result.lockfiles).sort().join('|') + '#' + [...new Set(result.entry_points.map(point => point.file))].sort().join('|')).digest('hex');
   return result;

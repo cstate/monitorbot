@@ -7,6 +7,7 @@ export const alertGroups = Object.freeze({
   pages: ['page.triggered', 'page.acknowledged', 'page.resolved'],
   devices: ['device.alert'],
   asks: ['ask.created', 'ask.answered'],
+  alerts: ['alert.created', 'alert.acknowledged', 'alert.resolved'],
   security: ['security.finding', 'security.response', 'security.scan', 'security.digest', 'security.fix_pr.opened'],
 });
 // A channel without a choice gets every group. Messages never hold the detail of an ask, a page or a finding.
@@ -112,6 +113,15 @@ function describeDevice(data) {
   return { icon: ok ? '🟢' : icon, level: ok ? 'good' : 'warn', headline: data.title, fields: [['Device', plain(data.device) || '—'], ['State', ok ? 'OK' : 'Needs attention'], ['Check', label]], summary: data.detail, link: 'dashboard' };
 }
 
+// Text that a script or an agent sent to people with POST /v1/alerts. Unlike an ask, its message is written to be read.
+function describeSent(type, data) {
+  const source = plain(data.source) ? [['From', plain(data.source)]] : [], summary = plain(data.message).slice(0, 1000), link = data.url ? { url: data.url, label: 'Open link' } : 'dashboard';
+  if (type === 'alert.resolved') return { icon: '✅', level: 'good', headline: `Alert resolved: ${data.title}`, fields: [['State', 'Resolved'], ...source], link };
+  if (type === 'alert.acknowledged') return { icon: '👀', level: 'info', headline: `Alert acknowledged: ${data.title}`, fields: [['State', 'Acknowledged'], ...(plain(data.by) ? [['By', plain(data.by)]] : [])], link };
+  const urgent = ['critical', 'alarm'].includes(data.level);
+  return { icon: urgent ? '🚨' : '🔔', level: urgent ? 'bad' : data.level === 'time-sensitive' ? 'warn' : 'info', ...(urgent ? { urgent } : {}), headline: data.title, fields: source, ...(summary ? { summary } : {}), link };
+}
+
 // Maps an outbox event to a provider-neutral alert, or null when chat has nothing to say about it.
 export function describeEvent(type, data = {}) {
   if (type === 'monitor.state.changed') {
@@ -124,6 +134,7 @@ export function describeEvent(type, data = {}) {
   if (!plain(data.title)) return null;
   if (alertGroups.pages.includes(type)) return describePage(type, data);
   if (alertGroups.asks.includes(type)) return describeAsk(type, data);
+  if (alertGroups.alerts.includes(type)) return describeSent(type, data);
   if (alertGroups.security.includes(type)) return describeSecurity(type, data);
   if (type === 'device.alert') return describeDevice(data);
   return null;

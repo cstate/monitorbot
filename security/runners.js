@@ -118,11 +118,13 @@ export class Runners {
   take(runner) {
     this.expire();
     if (runner.paused) return null;
+    // A stopped plan starts nothing new. It may still take back what is in place.
+    const only = this.s.planState() === 'stopped' ? job => job.undoing : () => true;
     // One long job and one short job run side by side, so an agent at work never holds up a containment command or an undo.
     const short = job => ['command', 'undo', 'open'].includes(job.kind), busy = Object.values(this.jobs).filter(job => job.runner_id === runner.id && job.state === 'running'), full = kind => busy.some(job => short(job) === kind);
     if (full(true) && full(false)) return null;
     const rank = { command: 0, undo: 0, agent: 1, update: 1, open: 1, pentest: 2 };
-    const job = Object.values(this.jobs).filter(entry => entry.state === 'queued' && !full(short(entry)) && !this.why(runner, entry)).sort((a, b) => rank[a.kind] - rank[b.kind] || a.created_at.localeCompare(b.created_at))[0];
+    const job = Object.values(this.jobs).filter(entry => entry.state === 'queued' && only(entry) && !full(short(entry)) && !this.why(runner, entry)).sort((a, b) => rank[a.kind] - rank[b.kind] || a.created_at.localeCompare(b.created_at))[0];
     if (!job) return null;
     Object.assign(job, { state: 'running', runner_id: runner.id, attempts: job.attempts + 1, started_at: nowISO(this.s.now), lease_until: this.s.now() + LEASE });
     this.s.responses.started(job, runner); this.s.store.save();

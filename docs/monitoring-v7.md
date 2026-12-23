@@ -56,14 +56,14 @@ Every imported heartbeat gets a new secret. Replace the old job ping URL; jobs a
 
 ## Monitor types
 
-Monitor definitions use stable ids and millisecond `interval`/`timeout` values. Heartbeat `period`, `grace`, and optional `maxRuntime` are seconds. Website is `http`; API uses the same HTTP transport with a separate identity. Existing SSL, DNS, port and ping configuration groups remain supported. An SSL monitor warns when its certificate expires within its own `expirationThresholdDays`; without one it uses the global `sslMonitor.expirationThresholdDays`, then 14.
+Monitor definitions use stable ids and millisecond `interval`/`timeout` values. Heartbeat `period`, `grace`, and optional `maxRuntime` are seconds. Website is `http`; API uses the same HTTP transport with a separate identity. Existing SSL, DNS, port and ping configuration groups remain supported. An SSL monitor warns when its certificate expires within its own `expirationThresholdDays`; without one it uses the global `sslMonitor.expirationThresholdDays`, then 14. This warning is a `notice` and never becomes an outage. An expired certificate or a failed connection is an outage.
 
 ```json
 {
   "id": "orders-api", "name": "Orders API", "type": "api",
   "url": "https://api.example.com/health", "method": "POST",
   "query": {"region": "eu"}, "headers": {"Content-Type": "application/json"},
-  "body": {"probe": true}, "auth": {"type": "bearer", "tokenEnv": "ORDERS_TOKEN"},
+  "body": {"probe": true}, "auth": {"type": "bearer", "tokenEnv": "CHECK_ORDERS_TOKEN"},
   "expectStatus": "200-299", "interval": 30000,
   "assertions": [
     {"type":"json","path":"data.ready","value":true},
@@ -73,9 +73,11 @@ Monitor definitions use stable ids and millisecond `interval`/`timeout` values. 
 }
 ```
 
-HTTP supports GET, HEAD, POST, PUT, PATCH, DELETE and OPTIONS, JSON/form/plain bodies through headers/body, basic/bearer/API-key authentication, status ranges, body/header assertions and dot/index JSON paths. JSONata/JavaScript evaluation is not supported. UDP requires a reply and can match an expected payload; an open UDP socket alone is not proof of health. TCP checks connection establishment. DNS supports custom resolvers and expected values, including MX/TXT responses. The scheduler checks due monitors every second and respects each monitor interval (or the default checkInterval). A monitor runs from the machine hosting MonitorBot; importing a provider's regions does not deploy a global probe fleet.
+`tokenEnv` and `passwordEnv` name an environment variable. With a `control` token, the name must start with `CHECK_` or be in `MONITORBOT_CHECK_ENV` ([configuration](configuration-v7.md)). A redirect to another host does not receive the credentials. `timeout` limits the whole answer, not only the silence in it.
 
-Heartbeats support start/success/fail plus missed-deadline/grace handling. Crontab schedules use the configured IANA timezone. Retrieve a heartbeat URL with a control-scoped token; pinging that URL uses its secret instead of a bearer token:
+HTTP supports GET, HEAD, POST, PUT, PATCH, DELETE and OPTIONS, JSON/form/plain bodies through headers/body, basic/bearer/API-key authentication, status ranges, body/header assertions and dot/index JSON paths. JSONata/JavaScript evaluation is not supported. UDP requires a reply and can match an expected payload; an open UDP socket alone is not proof of health. TCP checks connection establishment. DNS supports custom resolvers and expected values, including MX/TXT responses. The scheduler checks due monitors every second and respects each monitor interval (or the default checkInterval). It runs up to `PARALLEL_CHECKS` checks at the same time (default 10). When a result cannot be published, it still counts for the history and on-call, and the next check comes after at most 5 minutes. A monitor runs from the machine hosting MonitorBot; importing a provider's regions does not deploy a global probe fleet.
+
+Heartbeats support start/success/fail plus missed-deadline/grace handling. After a `fail`, only a `success` ends the incident; a new `start` does not. Crontab schedules use the configured IANA timezone. Retrieve a heartbeat URL with a control-scoped token; pinging that URL uses its secret instead of a bearer token:
 
 ```sh
 curl --fail-with-body -H "Authorization: Bearer $MONITORBOT_API_TOKEN" \
@@ -119,9 +121,9 @@ This publishes `data/monitorbot/components.json` through the normal publisher. E
 
 The dashboard creates members, rotations, paging routes, escalation steps, pages and cover requests. The API is under `/v1/oncall`; mutations require control scope. Members need email and an ntfy push topic. Page notifications always queue both channels; optional phone calls use the configured voice provider. Self-hosted MonitorBot has no Business-plan gate. Your providers determine delivery availability and costs.
 
-Configure `MONITORBOT_SMTP_URL` and `MONITORBOT_EMAIL_FROM` for email. Subscribe the responder's ntfy app to their topic; private ntfy authorization can use the member's `push.tokenEnv`. Configure `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_FROM` for optional calls. No credentials belong in the public cState site.
+Configure `MONITORBOT_SMTP_URL` and `MONITORBOT_EMAIL_FROM` for email. Subscribe the responder's ntfy app to their topic; private ntfy authorization can use the member's `push.tokenEnv`. The rule for names of environment variables in [checks](#monitor-types) counts here too. Configure `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN` and `TWILIO_FROM` for optional calls. No credentials belong in the public cState site.
 
-Rotations use an explicit start timestamp and rotation length. Overrides/accepted cover requests replace the selected member for their window. Unacknowledged pages escalate after configured delays; acknowledgement stops further paging escalation and queued page calls. Resolution closes the page. Shift start/end, configurable reminder times, cover/rotation changes, always-on gaps/unrouted schedules and per-member long-running thresholds create email/push notifications. Inspect failed delivery state in Notifications; retries survive restart. Provider delivery is at least once, not an exactly-once promise. Dry-run notifications are recorded as `dry-run` and never sent. The first live start closes pages opened in dry run, so a check that still fails pages again.
+Rotations use an explicit start timestamp and rotation length. Overrides/accepted cover requests replace the selected member for their window. Unacknowledged pages escalate after configured delays; acknowledgement stops further paging escalation and queued page calls. Resolution closes the page. Shift start/end, configurable reminder times, cover/rotation changes, always-on gaps/unrouted schedules and per-member long-running thresholds create email/push notifications. Inspect failed delivery state in Notifications; retries survive restart. Email, push and calls go out independently, and pages go first, so one slow provider does not hold a page. MonitorBot keeps the newest 500 notifications and drops shift news that waited longer than a day. Provider delivery is at least once, not an exactly-once promise. Dry-run notifications are recorded as `dry-run` and never sent. The first live start closes pages opened in dry run, so a check that still fails pages again.
 
 Monitoring failures route through configured rules to one open page per monitor; a passing probe resolves it. An API-authored incident is published through the record API; create an on-call page explicitly when you want to page responders from CI. On-call pages remain private and do not automatically disclose internal response notes to the public status page.
 

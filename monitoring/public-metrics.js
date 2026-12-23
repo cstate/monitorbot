@@ -19,11 +19,11 @@ export function normalizeMetric(input) {
   return { id: input.id, title: input.title.trim(), unit: input.unit || '', public: input.public === true,
     intervalSeconds, staleAfterSeconds, source: input.source || 'manual', points: sorted, updatedAt: sorted.at(-1)?.at || null };
 }
-export function availabilityPoints(samples, { from, to, intervalSeconds }) {
+export function availabilityPoints(samples, { from, to, intervalSeconds, maxGapMs = 3600000 }) {
   const interval = intervalSeconds * 1000, buckets = new Map();
   for (let i = 0; i < samples.length - 1; i++) {
     const sample = samples[i], end = Math.min(to, samples[i + 1].at);
-    if (samples[i + 1].at - sample.at > (sample.maxGapMs || 3600000)) continue;
+    if (samples[i + 1].at - sample.at > (sample.maxGapMs || maxGapMs)) continue;
     for (let cursor = Math.max(from, sample.at); cursor < end;) {
       const start = Math.floor(cursor / interval) * interval, until = Math.min(end, start + interval), prior = buckets.get(start) || { known: 0, up: 0 };
       prior.known += until - cursor; if (sample.ok) prior.up += until - cursor; buckets.set(start, prior); cursor = until;
@@ -86,7 +86,7 @@ export class PublicMetrics {
       requireValue(intervalSeconds > 0 && (to - from) / (intervalSeconds * 1000) <= 5000, 'Choose a bounded aggregate interval.');
       const samples = this.store.data.samples[definition.monitorId] || [];
       const points = definition.kind === 'latency' ? samples.filter(s => s.at >= from && s.at <= to).slice(-5000).map(s => ({ at: s.at, value: s.ok && Number.isFinite(s.latencyMs) ? s.latencyMs : null }))
-        : availabilityPoints(samples, { from, to, intervalSeconds });
+        : availabilityPoints(samples, { from, to, intervalSeconds, maxGapMs: this.runtime.maxGap?.(definition.monitorId) });
       return { ...definition, unit: definition.kind === 'latency' ? 'ms' : '%', source: 'monitorbot', points, intervalSeconds };
     });
     return this.ingest({ series });

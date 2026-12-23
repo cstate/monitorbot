@@ -4,6 +4,7 @@ import {SEVERITIES,SEVERITY_NAME,STEP_NAME,canBatch,query,longDate,ageEl,mono,pl
 import {stepEditor,confirmBox,ACTION_NAME,SIGNAL_NAME,SHIELD_NAME} from './security-responses.mjs';
 
 const MODES=[['learning','Learn first','cState asks before it changes anything. After seven days it acts by itself.'],['auto','Act by itself','cState runs the steps of a rule at once. A step marked “ask first” still waits for you.'],['ask','Always ask','cState prepares the work and waits for your approval.'],['off','Rules off','Rules start nothing. Findings and alerts still arrive.']];
+const APPROVERS=[['smart','It depends on the step','An admin approves what nobody can take back: a commit to the branch, a command without an undo, a shield without an end. A responder approves the rest.'],['responder','Any responder','Everyone who can answer an ask approves every step.'],['admin','Only an admin','A responder can still deny a step.']];
 const WAY={patch:'show a diff',pr:'open a pull request',push:'commit to the branch'};
 const TOPIC={software:'has software with a known bug',intrusion:'shows signs of a break-in',exposure:'has an open port or a weak setting'};
 const SCOPE={package:'repo',finding:'repo',secret:'repo',update:'repo',server:'server',supplier:'supplier'};
@@ -29,7 +30,7 @@ export function createView(ctx){
  /* ----- Who decides, and the rules ----- */
  async function rulesPart(){
   const [settings,{rules,templates}]=await Promise.all([api('/settings'),api('/rules')]);state.settings=settings;
-  return h('div',{class:'sec-setup'},autonomyBlock(settings.autonomy),rulesBlock(rules,templates));
+  return h('div',{class:'sec-setup'},autonomyBlock(settings.autonomy),settings.approvals?approvalsBlock(settings.approvals):null,rulesBlock(rules,templates));
  }
  function autonomyBlock(a){
   const status=Status(),confirmHost=h('div'),may=admin();
@@ -48,6 +49,15 @@ export function createView(ctx){
   });
   const set=h('fieldset',{class:'sec-choices'},h('legend',{class:'ui-sr'},'Who decides'),...options);
   return block('Who decides',may?null:adminOnly('this'),set,confirmHost,status);
+ }
+ function approvalsBlock(value){
+  const status=Status(),may=admin();
+  const set=h('fieldset',{class:'sec-choices'},h('legend',{class:'ui-sr'},'Who approves a step'),...APPROVERS.map(([id,name,text])=>{
+   const input=h('input',{type:'radio',name:'approvals',value:id,checked:value===id?'':null,disabled:!may});
+   input.addEventListener('change',()=>api('/settings',{method:'PATCH',body:{approvals:id}}).then(()=>{value=id;status.say('');toast({text:'Saved.'});},error=>{set.querySelector(`input[value="${value}"]`).checked=true;status.say(error.message,'error');}));
+   return h('label',{class:'sec-choice'},input,h('span',{},h('strong',{},name),h('span',{class:'ui-hint'},text)));
+  }));
+  return block('Who approves a step',may?null:adminOnly('this'),set,status);
  }
  function whenText(w){
   const what={package:'a package has a known bug',server:`a server ${TOPIC[w.topic]||'has a finding'}`,surface:'a host has a finding',finding:'the code has a confirmed finding',secret:'a secret is in the code',supplier:'a supplier has a confirmed breach',update:'ordinary updates are ready'}[w.signal]||w.signal;

@@ -82,7 +82,7 @@ export class Llm {
         const blocks = (data.content || []).filter(block => block.type === 'tool_use');
         reported = blocks.find(block => block.name === reportName)?.input || null;
         calledTools = blocks.filter(block => block.name !== reportName);
-        if (!reported && !calledTools.length) throw new SecurityError(502, 'The model did not call the report tool.');
+        if (!reported && !calledTools.length) throw Object.assign(new SecurityError(502, 'The model did not call the report tool.'), { usage });
         if (reported) return { json: reported, usage, tool_calls: calls };
         history.push({ role: 'assistant', content: data.content });
         const results = [];
@@ -100,13 +100,13 @@ export class Llm {
         const parsed = (message.tool_calls || []).map(call => { let input = {}; try { input = JSON.parse(call.function?.arguments || '{}'); } catch { /* bad arguments are reported below */ } return { id: call.id, name: call.function?.name, input }; });
         reported = parsed.find(call => call.name === reportName)?.input || null;
         calledTools = parsed.filter(call => call.name !== reportName);
-        if (!reported && !calledTools.length) throw new SecurityError(502, 'The model did not call the report tool.');
+        if (!reported && !calledTools.length) throw Object.assign(new SecurityError(502, 'The model did not call the report tool.'), { usage });
         if (reported) return { json: reported, usage, tool_calls: calls };
         history.push({ role: 'assistant', content: message.content || null, tool_calls: message.tool_calls });
         for (const call of calledTools) { calls++; history.push({ role: 'tool', tool_call_id: call.id, content: await run(call.name, call.input) }); }
       }
     }
-    throw new SecurityError(502, 'The model did not finish within the tool limit.');
+    throw Object.assign(new SecurityError(502, 'The model did not finish within the tool limit.'), { usage });
   }
 
   // ---------- batch mode ----------

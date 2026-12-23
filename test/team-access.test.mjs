@@ -26,7 +26,7 @@ test('team HTTP roles, bearer compatibility, request replay and service permissi
  for(const role of ['owner','editor','responder','viewer']){const l=await req('auth/login',{method:'POST',body:{username:role,password}});assert.equal(l.status,200);const cookie=l.headers.get('set-cookie').split(';')[0];assert.equal((await req('status',{cookie})).data.principal.role,role);
  const write=await req('records',{method:'POST',body:{id:role,title:role},cookie,key:role});assert.equal(write.status,['owner','editor'].includes(role)?201:403);
  const team=await req('team',{cookie});assert.equal(team.status,role==='owner'?200:403);
- if(role==='editor'){assert.equal((await req('records',{method:'POST',body:{id:role,title:role},cookie,key:role})).data.replayed,true);assert.equal((await req('monitors',{method:'POST',body:{},cookie})).status,403);}
+ if(role==='editor'){assert.equal((await req('records',{method:'POST',body:{id:role,title:role},cookie,key:role})).data.replayed,true);assert.equal((await req('monitors',{method:'POST',body:{id:'by-editor',type:'http',name:'By editor',url:'https://example.test',enabled:false},cookie})).status,201);assert.equal((await req('monitors/export',{cookie})).status,403);}else if(role!=='owner')assert.equal((await req('monitors',{method:'POST',body:{},cookie})).status,403);
  assert.equal((await req('auth/logout',{method:'POST',body:{},cookie,origin:'https://other.invalid'})).status,403);
  assert.equal((await req('auth/logout',{method:'POST',body:{},cookie})).status,200);assert.equal((await req('status',{cookie})).status,401);
  }

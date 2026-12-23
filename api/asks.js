@@ -1,6 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import {requireValue} from './errors.js';
-import {allowed,serviceAccess} from './access.js';
+import {allowed,capabilities,serviceAccess} from './access.js';
 
 const text=(value,max)=>typeof value==='string'&&value.length<=max;
 const iso=value=>value?new Date(value).toISOString():null;
@@ -27,6 +27,20 @@ export class Asks{
   // The service that created an ask can act on the answer. A failure there never fails the answer.
   changed(ask){try{if(ask)this.onChange?.(ask);}catch(error){console.error('Ask follow-up failed: '+error.message);}}
   wake(id){for(const done of this.waiters.get(id) || [])done();}
+  // Who has to approve a pending ask: null (anyone who may answer), 'respond' (a person with that permission) or 'admin'.
+  // Only the service that made the ask sets this (see security/responses.js). It is worked out at each call, so a new setting counts at once.
+  needed(ask){return ask.kind==='approval'&&ask.state==='pending'?this.requires?.(ask) ?? null:null;}
+  mayApprove(ask,principal){
+    if(!principal||typeof principal!=='object')return true;
+    const need=this.needed(ask),held=capabilities(principal);
+    return need==='admin'?held.includes('admin'):need==='respond'?held.includes('respond')||held.includes('admin'):allowed(principal,'respond');
+  }
+  public(ask,principal){return {...publicAsk(ask),requires:this.needed(ask),canApprove:ask.state==='pending'&&this.mayApprove(ask,principal)};}
+  // The service that made these asks does not need an answer any more.
+  async withdraw(ids){
+    const due=()=>this.data.filter(a=>ids.includes(a.id)&&a.state==='pending');if(!due().length)return;
+    await this.change(()=>{for(const ask of due())ask.state='expired';});for(const id of ids)this.wake(id);
+  }
   // Responders and above see every ask. An agent sees only the asks it created.
   visible(principal){
     if(!principal||typeof principal!=='object'||allowed(principal,'respond'))return ()=>true;
@@ -57,12 +71,12 @@ export class Asks{
       while(this.data.length>this.limit){const closed=this.data.findIndex(a=>a.state!=='pending');this.data.splice(closed<0?0:closed,1);}
       this.audit(principal,'ask.created',ask.id);return ask;
     });
-    this.emit('ask.created',ask);return publicAsk(ask);
+    this.emit('ask.created',ask);return this.public(ask,principal);
   }
   async list({state='pending'}={},principal){
     requireValue(['pending','all'].includes(state),'state is pending or all.');
     const visible=this.visible(principal);await this.expire();
-    return this.data.filter(a=>visible(a)&&(state==='all'||a.state==='pending')).map(publicAsk).reverse();
+    return this.data.filter(a=>visible(a)&&(state==='all'||a.state==='pending')).map(a=>this.public(a,principal)).reverse();
   }
   // With wait, the caller is held until the ask leaves pending, the wait ends or the caller disconnects.
   async get(id,principal,{wait=0,signal}={}){
@@ -75,7 +89,7 @@ export class Asks{
       const timer=setTimeout(done,Math.max(0,Math.min(wait*1000,ask.expiresAt-this.now())));
       waiters.add(done);signal?.addEventListener('abort',done,{once:true});
     });
-    await this.expire();return publicAsk(this.find(id,principal));
+    await this.expire();return this.public(this.find(id,principal),principal);
   }
   async answer(id,input,principal){
     serviceAccess(principal,'respond');
@@ -84,10 +98,12 @@ export class Asks{
     await this.expire();
     const ask=await this.change(()=>{
       const ask=this.find(id,principal);requireValue(ask.state==='pending',`Ask is already ${ask.state}.`,409);
+      // Anyone who may answer can say no.
+      requireValue(input.decision==='deny'||this.mayApprove(ask,principal),this.needed(ask)==='admin'?'An admin approves this. You can still deny it.':'This token cannot approve security steps. Sign in as a person who can respond.',403,'approval_not_allowed');
       Object.assign(ask,{state:input.decision==='approve'?'approved':'denied',answeredAt:this.now(),answeredBy:principal?.name || principal?.id || 'local-service',note:input.note || null});
       this.audit(principal,'ask.answered',ask.id,{decision:input.decision});return ask;
     });
-    this.wake(id);this.emit('ask.answered',ask);this.changed(ask);return publicAsk(ask);
+    this.wake(id);this.emit('ask.answered',ask);this.changed(ask);return this.public(ask,principal);
   }
   // Shutdown releases every held request.
   stop(){this.stopping=true;for(const id of [...this.waiters.keys()])this.wake(id);}

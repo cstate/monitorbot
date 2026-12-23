@@ -157,7 +157,7 @@ export async function routeSecurity(service, { method, segments, query, body, pr
     if (b === 'gate') { only('GET'); write(); return ok(await service.guide.gate(a)); }
     if (!a) { only('GET'); return ok(service.surface.listHosts({ domain: query.get('domain'), state: query.get('state'), q: query.get('q') })); }
     if (b === 'monitor') { only('POST'); write(); return ok(await service.surface.monitor(a, principal), 201); }
-    if (b === 'check') { only('POST'); write(); return ok({ host: await service.surface.check(a) }); }
+    if (b === 'check') { only('POST'); write(); return ok({ host: await service.surface.checkNow(a) }); }
     only('GET', 'PATCH'); if (method === 'GET') return ok({ host: service.surface.hostSummary(service.surface.host(a)) });
     write(); return ok({ host: service.surface.updateHost(a, body, principal) });
   }

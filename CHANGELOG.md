@@ -1,5 +1,77 @@
 # Changelog
 
+## Unreleased monitors for editors — 2026-12-23
+
+- New scope `monitors`: add, change, run, pause and archive checks. The `editor` role has it now. A `control` token includes it. Exports with secrets, on-call and channels still need `control`.
+- cState Cloud can name the person behind a request with a signed header, `X-CState-Person`. MonitorBot then shows that name in timelines and pages. The person never gets more rights than the token.
+
+## Unreleased alerts API — 2026-12-23
+
+- `POST /v1/alerts` sends an alert from a script, a server or an agent to your cState inbox. An `agent` token is enough. See [docs/alerts-v7.md](docs/alerts-v7.md).
+- Five levels: `quiet`, `normal`, `time-sensitive`, `critical` and `alarm`. The last three can repeat until somebody acknowledges the alert.
+- A `key` keeps one problem in one alert. `POST /v1/alerts/resolve` with that key ends it.
+- Chat channels and signed webhooks get the new group `alerts`. An alert for named people and a quiet alert stay out of chat.
+- With `MONITORBOT_ALERT_EVENTS=all`, chat channels get these alerts too. Add `-alerts` to leave them out.
+- Update cState Cloud before MonitorBot. An older Cloud refuses the new events.
+
+## Unreleased notification channels in the apps — 2026-12-23
+
+- You can add Slack, Discord, Teams, Google Chat, Telegram, Mattermost, ntfy and signed webhooks in the iPhone and Mac apps. The API is `/v1/connectors`. See [Chat alerts](README.md#chat-alerts).
+- MonitorBot sends a test message before it saves an address. Addresses and tokens are encrypted and never returned. It refuses private addresses, unless `MONITORBOT_CONNECTORS_PRIVATE=true`.
+- With cState Cloud connected, incidents and checks that fail or recover also become notifications on your devices. Update cState Cloud before MonitorBot.
+- **Back up** the new file `connectors.key` in the state directory, together with `api-state.json`.
+
+## Unreleased safety review — 2026-12-23
+
+**Changed behavior. Read these before you update:**
+
+- A check or push topic that a `control` token saves can name only environment variables that start with `CHECK_` or are in `MONITORBOT_CHECK_ENV`. Before, such a token could send any variable, also the admin token, to any address. Checks that exist now keep working.
+- `X-Forwarded-For` counts only from a trusted proxy. If your proxy runs on another machine or container, set `MONITORBOT_TRUSTED_PROXIES`. `docker-compose.yml` sets `private`.
+- New security setting `approvals`: `smart` (default), `responder` or `admin`. In `smart`, an admin approves what nobody can take back, and a responder approves the rest. A token with only `write` or `control` cannot approve a security step. An approval counts only for the steps in that ask. Asks carry `requires` and `canApprove`.
+- A pull request check that did not read a part of the change fails with the title "Not checked completely". Before, it passed. An outage of a tool stays `neutral`.
+- Check results moved from `api-state.json` to one file for each monitor in `samples/`. MonitorBot moves them at the first save. Back up both.
+- A certificate that ends soon stays a `notice`. Before, it became `down` after some checks. Update the server before the remote workers.
+- After a heartbeat `fail`, only a `success` ends the incident. Before, the next `start` ended it.
+- A repository that moves to another host needs a new token. The stored one is never sent there.
+- A repository above 5000 MB is refused. `MONITORBOT_SECURITY_MAX_CHECKOUT_MB` changes the limit.
+- The `.gitleaks.toml`, `.gitleaksignore` and `gitleaks:allow` comments of a repository no longer hide secrets. Use `MONITORBOT_GITLEAKS_CONFIG` for your own rules.
+
+**Fixed:**
+
+- Anonymous requests cannot use up the rate limit of heartbeats, runners and signed-in people.
+- A hard stop during a write no longer blocks the next start or the publishing of incidents. Saving stays fast with many monitors.
+- An unfinished publication is repeated by MonitorBot itself and no longer blocks all later ones. An alert pages on-call also when the status site cannot be reached. A Git push that was rejected fetches, rebases and tries once more.
+- On-call email, push and calls go out independently, and pages go first. One slow provider does not hold a page.
+- `autonomy: off` stops work that started by itself, and closes its asks. A removed repository gets no more commits. A stopped plan starts no jobs, but still takes heartbeats and results.
+- A Cloudflare shield comes down also when the answer of Cloudflare got lost or MonitorBot restarted. Webhook and cloud agent steps no longer stay `running` for good after a restart.
+- A finding becomes `fixed` only when its file was read again or is gone. A failed scan runs again after 15 minutes, then later each time, and sends one alert.
+- Secrets are masked before code goes to an AI provider, also private keys, `.env` values and imported SARIF. A fix pull request cannot add a file that the review did not show.
+- Large or hostile lockfiles and `.env` files no longer stop the server.
+- A redirect to another host does not receive the credentials of a check. `timeout` limits the whole answer. A UDP name that does not resolve no longer stops the process. Heartbeat schedules follow their own timezone.
+- Checks run at the same time (`PARALLEL_CHECKS`, default 10), so one slow site does not delay the others.
+- When the status site cannot be reached, the result is saved and on-call is paged. A check with a long interval tries again after 5 minutes.
+- Monitors with an interval of an hour or more show their availability.
+- Remote workers publish only when an outage starts, gets worse or ends, and never publish internal addresses. A monitor that is removed or paused no longer blocks its worker.
+- Versions such as `1.0rc1` and `1.0.post1` sort correctly. A suggested fix is never a commit or a lower version. Python package names match in every spelling.
+- A batch scan ends when its provider is gone, or after 26 hours. An advisory check no longer closes findings of a newer scan.
+- An address that nobody confirms gets at most 3 mails a day, and is removed after 2 days. A list full of such addresses no longer stops new people.
+- The Git token no longer appears in logs and errors. An FTP server that does not answer stops after 60 seconds.
+- An incident notice to thousands of subscribers no longer stops the server. Before, 2,000 subscribers stopped it for 9 seconds, and the time grew with the square.
+- A healthy check writes only its own result, so many subscribers do not slow the checks. The server and host lists in Security read each finding once.
+- Mail to subscribers goes out at 10 a second (`MONITORBOT_SUBSCRIBER_BATCH`). Before, it was 5.
+- JSON checks from Uptime Kuma compare as text, as Uptime Kuma does, and keep their comparison.
+
+## Unreleased AI threats — 2026-12-23
+
+- New **Threats** tab in Security. It lists 26 threats, most of them easier for attackers with AI. It says which are open here, and shows at most three things to do first. Each threat has steps with the time they take, what they stop and how to check them. Routes: [docs/security-v7.md](docs/security-v7.md#threats).
+- **Who can reach it** sorts websites, open ports and devices into Everyone, Only you and Off. cState tries the ports of each server from outside, because Docker opens ports past ufw. What it cannot prove stands apart.
+- **Let only us in** closes a site for everyone except your addresses, through Cloudflare, until you end it. cState tests the gate from outside after it goes up.
+- **Close for a break** does this for several sites. On the day you are back, cState asks before it opens anything.
+- **Decoys**: a note with an address that nobody needs. Opening the address makes a critical finding and one alert.
+- New checks: post-quantum key exchange for websites and SSH, MCP servers without a sign-in, AI servers on open ports, admin keys of Supabase in a web page, commands and keys in the settings of AI coding tools.
+- `ip_gate` takes `minutes: null` (a person ends it). Rules cannot use it. A finding carries `threat`, and `GET /v1/security/findings` takes `threat`.
+- `collector.sh` also reports the key exchanges of SSH. Copy it to your servers again to get this check there.
+
 ## Unreleased chat alerts — 2026-12-23
 
 - Chat alerts now go to Discord, Telegram, Microsoft Teams, Google Chat, Mattermost and ntfy as well as Slack, with the same content, order and retry rules. Each has a short setting, for example `MONITORBOT_DISCORD_WEBHOOK_URL`. See [Chat alerts](README.md#chat-alerts).

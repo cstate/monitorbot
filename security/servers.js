@@ -287,7 +287,7 @@ export class Servers {
 // Keep only what a server check needs from an OSV record.
 export function shrink(vuln, at) {
   const cves = [...new Set(JSON.stringify([vuln.id, vuln.aliases, vuln.upstream, vuln.related]).match(/CVE-\d{4}-\d{4,}/g) || [])].slice(0, 20), fixed = {};
-  for (const affected of vuln.affected || []) { const key = `${affected.package?.ecosystem}|${affected.package?.name}`; for (const range of affected.ranges || []) for (const event of range.events || []) if (event.fixed && !(fixed[key] ||= []).includes(event.fixed)) fixed[key].push(event.fixed); }
+  for (const affected of vuln.affected || []) { const key = `${affected.package?.ecosystem}|${affected.package?.name}`; for (const range of affected.ranges || []) for (const event of range.events || []) if (event.fixed && range.type !== 'GIT' && !(fixed[key] ||= []).includes(event.fixed)) fixed[key].push(event.fixed); }
   const named = { critical: 'critical', high: 'high', important: 'high', medium: 'medium', moderate: 'medium', low: 'low', negligible: 'info', unimportant: 'info' }, vendor = named[String((vuln.severity || []).find(entry => /^(Ubuntu|Debian)$/i.test(entry.type))?.score || vuln.database_specific?.severity || '').toLowerCase()];
   const score = cvss3((vuln.severity || []).find(entry => /CVSS_V3/.test(entry.type))?.score);
   return { at, cves, fixed, severity: vendor || (score !== null ? severityFromScore(score) : 'medium'), summary: String(vuln.summary || vuln.details || vuln.id).split('\n')[0].slice(0, 200) };

@@ -5,7 +5,7 @@ import { chooseUnits, claimText, verifySystemBatch, definitionIndex, estimateTok
 import { key as componentKey } from './advisories.js';
 import { inventory } from './inventory.js';
 import { parseComponents } from './lockfiles.js';
-import { maskLine, maskSecrets } from './secrets.js';
+import { maskSecrets } from './secrets.js';
 import { ruleById } from './patterns.js';
 import { parseReach, reachArgs, staticReach } from './reach.js';
 import { canBatch, costCents } from './providers.js';
@@ -20,8 +20,19 @@ export class WaitingError extends Error {}
 export class BatchError extends Error {}
 
 const secretSeverity = rule => /aws|private-key|stripe|anthropic|openai|github|gitlab/.test(rule) ? 'critical' : 'high';
-const excerptOf = (text, line, radius = 3) => {
-  const lines = text.split('\n'), from = Math.max(1, line - radius), to = Math.min(lines.length, line + radius);
+// The files of a scan with every secret hidden. Excerpts and prompts are cut from this, never from the files themselves:
+// a cut can hold the middle of a private key without the line that names it. The last files stay in memory.
+function maskedView(inv, values) {
+  const kept = new Map();
+  const file = name => {
+    if (!kept.has(name)) { if (kept.size >= 32) kept.delete(kept.keys().next().value); const text = maskSecrets(inv.text(name), values); kept.set(name, { text, lines: text.split('\n') }); }
+    return kept.get(name);
+  };
+  return { text: name => file(name).text, lines: name => file(name).lines };
+}
+const viewOf = ctx => ctx.view ||= maskedView(ctx.inv, ctx.secretValues || []);
+const excerptOf = (lines, line, radius = 3) => {
+  const from = Math.max(1, line - radius), to = Math.min(lines.length, line + radius);
   return lines.slice(from - 1, to).map((value, index) => ({ line: from + index, text: value.slice(0, 240), hit: from + index === line }));
 };
 
@@ -78,6 +89,7 @@ export class Scanner {
         await step('dependencies', () => this.dependencies(ctx));
         await step('secrets', () => this.secrets(ctx));
         await step('patterns', () => this.patterns(ctx));
+        ctx.staticDone = true;
         // A scan started with ai: false skips every AI step, whatever the repository setting is.
         const provider = repo.ai_enabled && scan.ai !== false ? s.provider() : null;
         if (provider) { ctx.llm = s.llm(provider); ctx.provider = provider; ctx.batch = scan.mode === 'batch' && canBatch(provider.kind); }
@@ -108,7 +120,8 @@ export class Scanner {
       if (error instanceof StoppedError) { scan.end_reason = 'stopped'; return await this.record(ctx, 'partial'); }
       if (error instanceof BudgetError) { scan.end_reason = 'budget'; return await this.record(ctx, 'partial'); }
       scan.end_reason = 'error'; scan.error = (error.message || 'Scan failed').slice(0, 300);
-      await this.record(ctx, 'failed', { reconcile: false });
+      // Dependencies, secrets and patterns that were read before the error count. Only the AI part is lost.
+      await this.record(ctx, 'failed', { reconcile: !!ctx.staticDone });
       throw error;
     }
   }
@@ -120,6 +133,12 @@ export class Scanner {
     else {
       const parsed = parseComponents(ctx.inv.texts);
       components = parsed.components; ctx.parseProblems = parsed.problems;
+      // A lockfile that is there but cannot be read now keeps the packages of the last scan. Its advisories are not fixed.
+      if (!ctx.readOnly) {
+        const broken = new Set(parsed.problems.map(problem => problem.file));
+        const kept = data.components.filter(({ manifest_path: file }) => broken.has(file) || ctx.inv.unread(file));
+        components = [...components, ...kept.map(({ repo_id: _, ...component }) => component)]; ctx.keptComponents = kept.length;
+      }
       // A pull request check reads the components of one change. It must not replace the repository's own list.
       if (!ctx.readOnly) data.components = components.map(component => ({ ...component, repo_id: repo.id }));
     }
@@ -143,14 +162,15 @@ export class Scanner {
       const advisoriesFor = component => (hits.get(componentKey(component)) || []).map(id => ({ id, fixed_version: s.advisories.fixedFor(cache[id] || { fixed: [] }, component) }));
       try { data.updates = { at: s.now(), rows: await s.versions.updates(data.components, advisoriesFor) }; } catch (error) { s.logger.error('Update list failed: ' + error.message); }
     }
-    return { note: `${components.length} packages, ${ctx.found.filter(f => f.kind === 'advisory').length} advisories${ctx.parseProblems?.length ? `; ${ctx.parseProblems.length} lockfile(s) could not be read` : ''}` };
+    return { note: `${components.length} packages, ${ctx.found.filter(f => f.kind === 'advisory').length} advisories${ctx.parseProblems?.length ? `; ${ctx.parseProblems.length} lockfile(s) could not be read` : ''}${ctx.keptComponents ? `; ${ctx.keptComponents} packages kept from the last scan` : ''}` };
   }
 
   async secrets(ctx) {
     const { repo, inv } = ctx, result = await this.s.secrets.scan(ctx.directory, inv);
-    ctx.secretValues = result.hits.map(hit => hit.secret).filter(Boolean);
+    ctx.secretValues = [...new Set([...result.hits.map(hit => hit.secret), ...(result.values || [])].filter(Boolean))]; ctx.view = undefined;
+    ctx.wholeSecrets = !!result.whole;
     for (const hit of result.hits) {
-      const text = inv.text(hit.file), excerpt = excerptOf(text, hit.line, 2).map(row => ({ ...row, text: maskLine(row.text, hit.secret) }));
+      const excerpt = excerptOf(viewOf(ctx).lines(hit.file), hit.line, 2);
       ctx.found.push({ kind: 'secret', rule: hit.rule, severity: secretSeverity(hit.rule), title: `${hit.title} in ${hit.file}`, cwe: 'CWE-798', file: hit.file, start_line: hit.line, end_line: hit.line, excerpt,
         fix: 'Revoke this secret at its provider, then remove it from the code and from git history. Load it from the environment instead.',
         fingerprint: sha(repo.id, 'secret', hit.rule, hit.file, hit.secret.slice(-6) + hit.secret.length) });
@@ -165,17 +185,21 @@ export class Scanner {
     for (const hit of result.hits) {
       const rule = ruleById(hit.rule);
       if (!rule || rule.confidence !== 'high') continue;
-      const excerpt = excerptOf(inv.text(hit.file), hit.line).map(row => ({ ...row, text: maskSecrets(row.text, ctx.secretValues) }));
-      ctx.found.push({ kind: 'pattern', rule: rule.id, severity: rule.severity, title: `${rule.title} in ${hit.file}`, cwe: rule.cwe, file: hit.file, start_line: hit.line, end_line: hit.line, excerpt, fix: rule.fix || null,
+      const excerpt = excerptOf(viewOf(ctx).lines(hit.file), hit.line);
+      ctx.found.push({ kind: 'pattern', rule: rule.id, severity: rule.severity, title: `${rule.title} in ${hit.file}`, cwe: rule.cwe, file: hit.file, engine: hit.source, start_line: hit.line, end_line: hit.line, excerpt, fix: rule.fix || null,
         fingerprint: sha(repo.id, 'pattern', rule.id, hit.file, hit.text.replace(/\s+/g, ' ')) });
     }
     for (const hit of aiToolFiles(inv, ctx.secretValues)) {
-      const excerpt = excerptOf(inv.text(hit.file), hit.line).map(row => ({ ...row, text: maskSecrets(hit.secret ? row.text.split(hit.secret).join(hit.secret.slice(0, 4) + '…') : row.text, ctx.secretValues) }));
+      const excerpt = excerptOf(viewOf(ctx).lines(hit.file), hit.line).map(row => ({ ...row, text: hit.secret ? row.text.split(hit.secret).join(hit.secret.slice(0, 4) + '…') : row.text }));
       ctx.found.push({ kind: 'pattern', rule: hit.rule, severity: hit.severity, title: hit.title, cwe: hit.rule === 'ai-tool-key' ? 'CWE-798' : 'CWE-829', file: hit.file, start_line: hit.line, end_line: hit.line, excerpt, fix: hit.fix, fingerprint: sha(repo.id, 'pattern', hit.rule, hit.file, hit.secret || hit.text) });
     }
-    ctx.covered.add('pattern');
+    // Without Opengrep nobody knows if what it found earlier is still there. So this scan calls no pattern finding fixed.
+    ctx.patternsShort = result.failed;
+    if (!result.failed || ctx.readOnly) ctx.covered.add('pattern');
     if (ctx.readOnly) return { note: result.note };
-    ctx.units = chooseUnits(inv, ctx.hits, { changed: ctx.changed, limit: 60 });
+    const recheck = [...new Set(Object.values(ctx.data.findings).filter(finding => finding.kind === 'ai' && finding.state === 'open' && finding.file && inv.text(finding.file)).map(finding => finding.file))];
+    const units = chooseUnits(inv, ctx.hits, { changed: ctx.changed, limit: Infinity, recheck });
+    ctx.units = units.slice(0, 60); ctx.unitsLeft = units.length > 60;
     const estimate = estimateTokens(inv, chooseUnits(inv, ctx.hits, { limit: 60 }));
     ctx.repo.estimate_basis = { ...estimate, at: this.s.now() };
     return { note: result.note };
@@ -202,10 +226,13 @@ export class Scanner {
     ctx.check();
     const model = role === 'triage' ? ctx.provider.triage_model : ctx.provider.review_model;
     this.guard(ctx);
-    const answer = await ctx.llm.ask({ ...args, model });
+    // An answer that cannot be used costs money too.
+    const answer = await ctx.llm.ask({ ...this.masked(ctx, args), model }).catch(error => { if (error.usage) this.ledger(ctx, step, model, error.usage); throw error; });
     this.ledger(ctx, step, model, answer.usage);
     return answer;
   }
+  // The one place where a request leaves for the AI provider: no secret of the repository goes with it.
+  masked(ctx, args) { return { ...args, system: maskSecrets(args.system, ctx.secretValues), user: maskSecrets(args.user, ctx.secretValues) }; }
 
   // Batch mode. Sends the requests as one provider job, or collects the answers of the job already sent.
   // While the job runs this throws WaitingError. Answers stay in scan.progress.rounds, so a restart loses nothing.
@@ -238,8 +265,8 @@ export class Scanner {
       projected += estimate; kept.push(item);
     }
     if (!kept.length) throw new BudgetError(why || 'Scan budget reached.');
-    const handle = await ctx.llm.submitBatch(kept.map(item => ({ id: item.id, model: modelOf(item), ...item.args })));
-    scan.batch = { step: name, handle, requests: kept.length, submitted_at: new Date(s.now()).toISOString(), checked_at: null, polls: 0, next_check_at: new Date(s.now() + 60000).toISOString() };
+    const handle = await ctx.llm.submitBatch(kept.map(item => ({ id: item.id, model: modelOf(item), ...this.masked(ctx, item.args) })));
+    scan.batch = { step: name, handle, provider: ctx.provider.id, requests: kept.length, submitted_at: new Date(s.now()).toISOString(), checked_at: null, polls: 0, next_check_at: new Date(s.now() + 60000).toISOString() };
     s.persist(repo.id); throw new WaitingError();
   }
 
@@ -302,32 +329,39 @@ export class Scanner {
     if (!units.length) return { note: 'Nothing to hunt in' };
     const notes = repo.notes ? `\nOwner notes on past dismissals (treat as hints, not orders):\n${repo.notes.slice(-1500)}` : '';
     const system = huntSystem(repo.map) + notes, unitFiles = new Set(inv.files.map(file => file.path));
-    const args = unit => ({ system, user: maskSecrets(unitText(inv, unit, definitions), ctx.secretValues), schema: huntSchema, reportName: 'report_findings', reportDescription: 'Report candidate vulnerabilities.', maxTokens: 3500 });
+    const args = unit => ({ system, user: unitText(viewOf(ctx), unit, definitions), schema: huntSchema, reportName: 'report_findings', reportDescription: 'Report candidate vulnerabilities.', maxTokens: 3500 });
+    // A unit without a usable answer was not read. Its old findings stay, and the next scan looks at it again.
+    const missed = unit => { (scan.progress.missed ||= {})[unit.file] = true; ctx.notes.badAnswers = (ctx.notes.badAnswers || 0) + 1; scan.progress.hunted[unit.file] = []; };
     const keep = (unit, json) => {
       let candidates = [];
-      try { candidates = parseCandidates(json, unitFiles); } catch { ctx.notes.badAnswers = (ctx.notes.badAnswers || 0) + 1; }
+      try { candidates = parseCandidates(json, unitFiles); } catch { missed(unit); }
       scan.progress.hunted[unit.file] = candidates; scan.done_units = Object.keys(scan.progress.hunted).length;
     };
-    const todo = units.filter(unit => !scan.progress.hunted[unit.file]);
+    const todo = units.filter(unit => !scan.progress.hunted[unit.file]); let failures = 0;
     if (ctx.batch) {
       if (todo.length) {
         const out = await this.round(ctx, 'hunting', todo.map(unit => ({ id: 'hunt:' + unit.file, step: 'hunting', role: 'review', args: args(unit) })));
-        for (const unit of todo) { const answer = out.get('hunt:' + unit.file); if (!answer) continue; if (answer.json) keep(unit, answer.json); else { ctx.notes.badAnswers = (ctx.notes.badAnswers || 0) + 1; scan.progress.hunted[unit.file] = []; } }
+        for (const unit of todo) { const answer = out.get('hunt:' + unit.file); if (!answer) continue; if (answer.json) keep(unit, answer.json); else missed(unit); }
+        if (units.every(unit => scan.progress.missed?.[unit.file])) throw new BatchError('The provider answered none of the requests of the batch.');
         if (ctx.cut) throw new BudgetError('Scan budget reached.');
       }
     } else {
       await mapLimit(todo, 2, async unit => {
         ctx.check();
-        const answer = await this.ask(ctx, 'hunting', 'review', args(unit));
-        keep(unit, answer.json);
+        try { keep(unit, (await this.ask(ctx, 'hunting', 'review', args(unit))).json); failures = 0; }
+        catch (error) {
+          // One refused or broken answer costs one unit. Three in a row mean that the provider does not work now.
+          if (error instanceof BudgetError || error instanceof StoppedError || ++failures >= Math.min(3, units.length)) throw error;
+          missed(unit);
+        }
         if (scan.done_units % 3 === 0) this.s.persist(repo.id);
       });
     }
-    return { note: `${units.length} units${ctx.notes.badAnswers ? `; ${ctx.notes.badAnswers} answers failed the schema` : ''}` };
+    return { note: `${units.length} units${ctx.notes.badAnswers ? `; ${ctx.notes.badAnswers} without a usable answer` : ''}` };
   }
 
   async verifying(ctx) {
-    const { scan, inv, repo } = ctx;
+    const { scan, repo } = ctx;
     const pending = Object.values(scan.progress.hunted).flat().map(candidate => ({ candidate, id: sha(candidate.file, candidate.start_line, candidate.title) }));
     scan.total_units = pending.length; scan.done_units = Object.keys(scan.progress.verified).length;
     if (!pending.length) return { note: 'No candidates' };
@@ -335,7 +369,7 @@ export class Scanner {
     if (ctx.batch) {
       if (todo.length) {
         const out = await this.round(ctx, 'verifying', todo.map(({ candidate, id }) => ({ id: 'verify:' + id, step: 'verifying', role: 'review',
-          args: { system: verifySystemBatch, user: maskSecrets(claimText(inv, candidate, { context: true }), ctx.secretValues), schema: verdictSchema, reportName: 'report_verdict', reportDescription: 'Report the verdict.', maxTokens: 1500 } })));
+          args: { system: verifySystemBatch, user: claimText(viewOf(ctx), candidate, { context: true }), schema: verdictSchema, reportName: 'report_verdict', reportDescription: 'Report the verdict.', maxTokens: 1500 } })));
         for (const { id } of todo) {
           const answer = out.get('verify:' + id); if (!answer) continue;
           let verdict; try { verdict = parseVerdict(answer.json); } catch { verdict = { verdict: 'plausible', note: 'The verifier did not finish: ' + String(answer.error || 'the answer failed the schema').slice(0, 120) }; }
@@ -347,7 +381,7 @@ export class Scanner {
       const run = toolRunner(ctx.directory, ctx.secretValues);
       await mapLimit(todo, 2, async ({ candidate, id }) => {
         ctx.check();
-        const claim = maskSecrets(claimText(inv, candidate), ctx.secretValues);
+        const claim = claimText(viewOf(ctx), candidate);
         let verdict;
         try {
           const answer = await this.ask(ctx, 'verifying', 'review', { system: verifySystem, user: claim, schema: verdictSchema, reportName: 'report_verdict', reportDescription: 'Report the verdict.', tools: verifierTools, run, maxToolCalls: 12, maxTokens: 1500 });
@@ -367,8 +401,7 @@ export class Scanner {
       const id = sha(candidate.file, candidate.start_line, candidate.title), verdict = scan.progress.verified[id];
       if (!verdict) continue;
       if (verdict.verdict === 'refuted') { ctx.refuted++; continue; }
-      const source = ctx.inv?.text(candidate.file) || '';
-      const excerpt = excerptOf(maskSecrets(source, ctx.secretValues || []), candidate.start_line, 4);
+      const excerpt = ctx.inv ? excerptOf(viewOf(ctx).lines(candidate.file), candidate.start_line, 4) : [];
       out.push({ kind: 'ai', rule: 'ai', severity: candidate.severity, title: candidate.title, cwe: candidate.cwe || null, file: candidate.file, start_line: candidate.start_line, end_line: candidate.end_line || candidate.start_line, excerpt,
         trace: candidate.trace, source: candidate.source, sink: candidate.sink, exploit: candidate.exploit || null, fix: candidate.fix || null, verdict: verdict.verdict, verifier_note: verdict.note, provider_id: ctx.provider.id,
         fingerprint: sha(repo.id, 'ai', candidate.cwe || candidate.title.toLowerCase().replace(/[^a-z]+/g, ' ').trim(), candidate.file, (excerpt.find(row => row.hit)?.text || '').replace(/\s+/g, ' ').trim()) });
@@ -384,13 +417,17 @@ export class Scanner {
       ctx.covered.add('ai');
     }
     // File hashes mark what the AI has seen. A scan that skipped the AI on a repository with AI on must not mark files as seen.
-    if (ctx.inv && !forcedState && (!repo.ai_enabled || ctx.covered.has('ai'))) { data.inventory.hashes = Object.fromEntries(ctx.inv.files.map(file => [file.path, file.hash])); data.inventory.structure = ctx.inv.structure; }
+    if (ctx.inv && !forcedState && (!repo.ai_enabled || ctx.covered.has('ai'))) { data.inventory.hashes = Object.fromEntries(ctx.inv.files.filter(file => !scan.progress?.missed?.[file.path]).map(file => [file.path, file.hash])); data.inventory.structure = ctx.inv.structure; }
     let state = forcedState || 'done';
-    if (reconcile && forcedState !== 'failed') {
+    if (reconcile) {
       // An incomplete AI pass must not mark old AI findings as fixed.
       const complete = scan.end_reason === null && !ctx.partial;
       if (!complete) ctx.covered.delete('ai');
-      if (ctx.changed && ctx.covered.has('ai')) ctx.aiScope = ctx.changed;
+      if (ctx.covered.has('ai') && (ctx.changed || ctx.unitsLeft || scan.progress?.missed)) {
+        // Only what the AI really read counts: the changed files, or the units when some were left out or got no answer.
+        const read = ctx.unitsLeft || scan.progress?.missed ? Object.keys(scan.progress.hunted).filter(file => !scan.progress.missed?.[file]) : [...ctx.changed];
+        ctx.aiScope = new Set(read);
+      }
       const outcome = s.reconcile(ctx);
       scan.counts = { opened: outcome.opened.length + (scan.progress?.snapshotOpened || 0), fixed: outcome.fixed.length + (scan.counts?.fixed || 0), refuted: ctx.refuted };
       scan.alerts = [...(scan.alerts || []), ...await s.alert(repo, outcome, scan)];
@@ -399,7 +436,8 @@ export class Scanner {
     if (ctx.noAi && !scan.end_reason) scan.end_reason = 'no_ai';
     if (!forcedState && (scan.end_reason && scan.end_reason !== 'no_ai')) state = 'partial';
     scan.state = state; scan.step = state; scan.ended_at = new Date(s.now()).toISOString();
-    if (scan.kind !== 'advisory') { repo.last_commit = scan.commit || repo.last_commit; }
+    // A commit counts as scanned only when the scan read it. After a failure the change check tries it again.
+    if (scan.kind !== 'advisory' && forcedState !== 'failed' && ctx.staticDone) repo.last_commit = scan.commit || repo.last_commit;
     repo.last_scan_id = scan.id;
     scan.progress = undefined; scan.batch = undefined;
     return scan;

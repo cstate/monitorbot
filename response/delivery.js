@@ -86,6 +86,23 @@ const securityFields=subject=>({
   ...(subject.responseId&&typeof subject.state==='string'&&/^[a-z]{1,20}$/.test(subject.state)?{state:subject.state}:{}),
   ...(typeof subject.repo==='string'&&subject.repo&&subject.repo.length<=100?{repo:subject.repo}:{}),
 });
+// Checks and incidents for the hosted backend, which pushes them to the apps and emails the people who turned email on.
+// An incident that a check opened says the same as the check, so only the check goes out. Maintenance is no alert.
+export function cloudEvents(send){
+  if(!send)return ()=>{};
+  const text=(value,max)=>typeof value==='string'?value.trim().slice(0,max):'';
+  return (type,data={})=>{
+    let payload;
+    if(type==='monitor.state.changed'&&typeof data.ok==='boolean')payload={event:data.ok?'monitor.recovered':'monitor.down',id:`${data.id}:${Date.now()}`,title:text(data.name,300) || data.id,monitorId:data.id};
+    else if(type==='record.published'&&data.recordType==='incident'&&['incident','outage',undefined].includes(data.kind)&&!data.automated&&data.state!=='archived'&&text(data.title,300)){
+      const opened=data.state==='active'&&('previousState' in data?data.previousState!=='active':data.revision===1);
+      const resolved=data.state==='completed'&&data.previousState!=='completed';
+      payload={event:opened?'incident.opened':resolved?'incident.resolved':'incident.updated',id:`${data.id}:${data.revision ?? Date.now()}`,title:text(data.title,300),recordId:data.id,detail:text(data.summary,2000),
+        ...(text(data.severity,20)?{severity:text(data.severity,20)}:{}),...(Array.isArray(data.affected)&&data.affected.length?{affected:data.affected.map(name=>text(name,100)).filter(Boolean).slice(0,20)}:{})};
+    }
+    if(payload)send({...payload,target:'all',user_emails:[]}).catch(()=>{});
+  };
+}
 // Maps ask/page changes to the hosted-backend payload. Member emails are the only addresses this service knows.
 export function cloudNotifier({send,members=()=>({})}){
   if(!send)return ()=>{};

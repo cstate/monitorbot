@@ -91,13 +91,15 @@ export class Connections {
   }
 
   // ---------- shields ----------
-  async raise(entry, step, signal) {
+  // keep(undo, undo_at) saves how to take the shield down. It runs before the shield goes up, so a lost answer or a restart never leaves one behind.
+  async raise(entry, step, signal, keep = () => {}) {
     // Only a gate for one host can stay without an end. A person ends it.
     const endless = step.minutes === null; need(!endless || (step.shield === 'ip_gate' && signal.host), 'A shield without an end needs one site.', 409);
     const until = endless ? null : new Date(this.s.now() + step.minutes * 60000).toISOString(), note = endless ? 'Up until you end it' : `Up until ${until.slice(11, 16)} UTC`;
     if (step.shield === 'under_attack') {
       const before = (await this.cloudflare(entry, 'GET', '/settings/security_level')).value;
       if (before === 'under_attack') return { state: 'done', note: 'Under Attack mode was on already' };
+      keep({ level: before }, until);
       await this.cloudflare(entry, 'PATCH', '/settings/security_level', { value: 'under_attack' });
       return { state: 'done', note, undo: { level: before }, undo_at: until };
     }
@@ -110,13 +112,26 @@ export class Connections {
     const ref = newId('cstate'), rule = { action: 'block', expression: parts.map(part => `(${part})`).join(' and '), description: endless ? 'cState Security: ends when you end it in cState' : `cState Security: ends ${until}`, ref, enabled: true }, phase = '/rulesets/phases/http_request_firewall_custom/entrypoint';
     let set = null;
     try { set = await this.cloudflare(entry, 'GET', phase); } catch (error) { if (error.status !== 404) throw error; }
+    keep({ ref }, until);
     const after = set ? await this.cloudflare(entry, 'POST', `/rulesets/${set.id}/rules`, rule) : await this.cloudflare(entry, 'PUT', phase, { rules: [rule] });
     const made = after?.rules?.find(item => item.ref === ref); need(made, 'Cloudflare did not confirm the new rule. Look at the custom rules of the site.', 502);
-    return { state: 'done', note, undo: { ruleset: after.id, rule: made.id }, undo_at: until };
+    return { state: 'done', note, undo: { ruleset: after.id, rule: made.id, ref }, undo_at: until };
   }
   async lower(entry, undo) {
-    if (undo.level) return this.cloudflare(entry, 'PATCH', '/settings/security_level', { value: undo.level });
-    try { return await this.cloudflare(entry, 'DELETE', `/rulesets/${undo.ruleset}/rules/${undo.rule}`); } catch (error) { if (error.status !== 404) throw error; }
+    if (undo.level) {
+      // Somebody may have changed the level by hand in the meantime. Leave that as it is.
+      if ((await this.cloudflare(entry, 'GET', '/settings/security_level')).value !== 'under_attack') return;
+      return this.cloudflare(entry, 'PATCH', '/settings/security_level', { value: undo.level });
+    }
+    try {
+      let { ruleset, rule } = undo;
+      if (!rule) {
+        // The answer to the new rule got lost. Its name says if it is there.
+        const set = await this.cloudflare(entry, 'GET', '/rulesets/phases/http_request_firewall_custom/entrypoint');
+        ruleset = set.id; rule = set.rules?.find(item => item.ref === undo.ref)?.id; if (!rule) return;
+      }
+      return await this.cloudflare(entry, 'DELETE', `/rulesets/${ruleset}/rules/${rule}`);
+    } catch (error) { if (error.status !== 404) throw error; }
   }
 
   // ---------- webhook ----------

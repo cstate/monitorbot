@@ -1,3 +1,4 @@
+import { fixesPackage } from './advisories.js';
 import path from 'node:path';
 import { isLockfile } from './lockfiles.js';
 import { validate } from './schema.js';
@@ -82,7 +83,7 @@ export function staticReach(inv, entries, { ai = false, at = new Date().toISOStr
 }
 
 export function reachArgs(entry, advisory, hits) {
-  const component = entry.component, fixed = (advisory?.fixed || []).filter(item => item.name === component.name).map(item => item.version).slice(0, 3).join(', ');
+  const component = entry.component, fixed = (advisory?.fixed || []).filter(item => fixesPackage(item, component)).map(item => item.version).slice(0, 3).join(', ');
   const user = `Package: ${component.name} ${component.version} (${component.ecosystem})\nAdvisory: ${entry.advisory_id} - ${advisory?.summary || entry.title}\n${advisory?.details ? `Details:\n${advisory.details}\n` : ''}${fixed ? `Fixed in: ${fixed}\n` : ''}\nLines in this repository that name the package:\n${hits.map(hit => `${hit.file}${hit.line ? ':' + hit.line : ''}\n${hit.text}`).join('\n---\n')}`;
   return { system: reachSystem, user: user.slice(0, 12000), schema: reachSchema, reportName: 'report_reachability', reportDescription: 'Report whether the repository uses the affected part of the package.', maxTokens: 400 };
 }

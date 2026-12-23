@@ -29,6 +29,12 @@ export function cvss3(vector) {
 export const severityFromScore = score => score >= 9 ? 'critical' : score >= 7 ? 'high' : score >= 4 ? 'medium' : score > 0 ? 'low' : 'info';
 const named = { CRITICAL: 'critical', HIGH: 'high', MODERATE: 'medium', MEDIUM: 'medium', LOW: 'low' };
 
+// A fix in a Git range is a commit, not a version that a package manager can install.
+export const isCommit = version => /^[0-9a-f]{40}$/i.test(String(version));
+// PyPI reads PyYAML, pyyaml and py_yaml style names as the same package.
+export const packageName = (ecosystem, name) => /^PyPI/i.test(ecosystem || '') ? String(name).toLowerCase().replace(/[-_.]+/g, '-') : name;
+export const fixesPackage = (fix, component) => (!fix.ecosystem || fix.ecosystem === component.ecosystem) && !isCommit(fix.version) && (!fix.name || packageName(component.ecosystem, fix.name) === packageName(component.ecosystem, component.name));
+
 // Reduce an OSV record to what MonitorBot stores.
 export function summarizeVuln(vuln) {
   const vector = (vuln.severity || []).find(entry => /CVSS_V3/.test(entry.type))?.score;
@@ -38,7 +44,7 @@ export function summarizeVuln(vuln) {
   if (/^MAL-/.test(vuln.id)) severity = 'critical';
   const fixed = [];
   for (const affected of vuln.affected || []) for (const range of affected.ranges || []) for (const event of range.events || [])
-    if (event.fixed) fixed.push({ ecosystem: affected.package?.ecosystem, name: affected.package?.name, version: event.fixed });
+    if (event.fixed && range.type !== 'GIT') fixed.push({ ecosystem: affected.package?.ecosystem, name: affected.package?.name, version: event.fixed });
   const cwe = (vuln.database_specific?.cwe_ids || [])[0] || null;
   return { id: vuln.id, aliases: vuln.aliases || [], summary: vuln.summary || String(vuln.details || '').split('\n')[0].slice(0, 200) || vuln.id, details: String(vuln.details || '').slice(0, 1500),
     severity, cvss: score, cwe, fixed, malicious: /^MAL-/.test(vuln.id), published_at: vuln.published || null, fetched_at: Date.now() };
@@ -100,11 +106,10 @@ export class Advisories {
     return new Set(this.store.main.kev.ids);
   }
 
-  // The lowest fixed version above the installed one. Advisories list one fix per release branch.
+  // The lowest fixed version above the installed one, or null. Advisories list one fix per release branch.
   fixedFor(advisory, component) {
-    const options = (advisory.fixed || []).filter(entry => (!entry.name || entry.name === component.name) && (!entry.ecosystem || entry.ecosystem === component.ecosystem)).map(entry => entry.version)
-      .sort(compareVersions);
-    return options.find(version => compareVersions(version, component.version) > 0) || options[0] || null;
+    const options = (advisory.fixed || []).filter(entry => fixesPackage(entry, component)).map(entry => entry.version).sort(compareVersions);
+    return options.find(version => compareVersions(version, component.version) > 0) || null;
   }
 }
 export const key = component => [component.ecosystem, component.name, component.version, component.manifest_path].join('\u0000');

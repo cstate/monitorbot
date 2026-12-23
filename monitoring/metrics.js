@@ -1,5 +1,5 @@
 export class MonitorMetrics {
-  constructor({ store, now = Date.now, retention = 30 * 86400000 }) { Object.assign(this, { store, now, retention }); store.data.samples ||= {}; }
+  constructor({ store, now = Date.now, retention = 30 * 86400000, maxGap = () => 3600000 }) { Object.assign(this, { store, now, retention, maxGap }); store.data.samples ||= {}; }
   append(id, result, policy = {}, metadata = {}) {
     if (typeof result?.ok !== 'boolean') return;
     const stamp = metadata.at ?? this.now();
@@ -14,13 +14,13 @@ export class MonitorMetrics {
   }
   read(id, from = this.now() - 86400000, to = this.now()) {
     const samples = (this.store.data.samples[id] || []).filter(s => s.at <= to);
-    const within = samples.filter(s => s.at >= from);
+    const within = samples.filter(s => s.at >= from), maxGap = this.maxGap(id);
     let knownMs = 0, upMs = 0;
     for (let i = 0; i < samples.length; i++) {
       const end = Math.min(to, samples[i + 1]?.at ?? samples[i].at);
       const duration = Math.max(0, end - Math.max(from, samples[i].at));
       // A stopped worker is an unobserved interval, not proof of uptime.
-      if (samples[i + 1]?.at - samples[i].at > (samples[i].maxGapMs || 3600000)) continue;
+      if (samples[i + 1]?.at - samples[i].at > (samples[i].maxGapMs || maxGap)) continue;
       knownMs += duration; if (samples[i].ok) upMs += duration;
     }
     return { id, from: new Date(from).toISOString(), to: new Date(to).toISOString(),

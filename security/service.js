@@ -14,7 +14,7 @@ import { lookTask } from './tasks.js';
 import { News } from './threats.js';
 import { parseFix, fixSchema } from './ai.js';
 import { hint, loadKey, open, seal } from './crypto.js';
-import { Git, remoteUrl, validateRemote } from './git.js';
+import { Git, remoteHost, remoteUrl, validateRemote } from './git.js';
 import { FixPrs } from './fixpr.js';
 import { fullNamePattern, GitHub } from './github.js';
 import { GitHubEvents } from './github-events.js';
@@ -24,7 +24,7 @@ import { PrChecks, prFailLevels } from './pr.js';
 import { canBatch, costCents, kindList, kinds, Llm } from './providers.js';
 import { exportCycloneDx, exportSarif, importSarif } from './sarif.js';
 import { BudgetError, Scanner, stepLabels, stepOrder, StoppedError } from './scanner.js';
-import { Secrets } from './secrets.js';
+import { maskSecrets, Secrets, secretsIn } from './secrets.js';
 import { SecurityStore } from './store.js';
 import { age, cents, compareVersions, need, newId, nowISO, SecurityError, severities, severityRank, sha } from './util.js';
 import { Versions } from './versions.js';
@@ -34,6 +34,7 @@ const monthOf = (now = Date.now()) => new Date(now).toISOString().slice(0, 7);
 const slug = text => text.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'repo';
 const emptyCounts = () => Object.fromEntries(severities.map(name => [name, 0]));
 const DAY = 86400000;
+const batchLimit = 26 * 3600000;
 const prCheckDefaults = { enabled: false, fail_on: 'high', ai: false };
 
 export class SecurityService {
@@ -59,7 +60,8 @@ export class SecurityService {
     this.assets = new Assets(this); this.runners = new Runners(this); this.connections = new Connections(this); this.responses = new Responses(this);
     this.servers = new Servers(this); this.surface = new Surface(this, surface); this.news = new News(this); this.autopilot = new Autopilot(this); this.tests = new Tests(this); this.guide = new Guide(this);
     if (asks) asks.onChange = ask => { if (ask.createdBy === 'cstate-security') { this.responses.answered(ask); this.guide.answeredAsk(ask); } };
-    this.resume();
+    if (asks) asks.requires = ask => ask.createdBy === 'cstate-security' ? this.responses.approver(ask) : null;
+    this.responses.resume(); this.resume();
   }
 
   seal(text) { return seal(this.key, text); }
@@ -270,6 +272,8 @@ export class SecurityService {
     if (input.ai_enabled === false && next.pr_check?.ai && input.pr_check?.ai !== true) next.pr_check = { ...next.pr_check, ai: false };
     this.checkGithubOptions(next);
     if ('url' in input || 'auth_kind' in input) validateRemote(next);
+    // The stored token or key belongs to the old host. Another host gets it only when a person gives it again.
+    need(!repo.secret || input.secret !== undefined || remoteHost(next) === remoteHost(repo), 'This address is on another host. Give the access token or key for it, or an empty secret.', 400, 'secret_needed');
     if (input.secret !== undefined) { need(typeof input.secret === 'string' && input.secret.length <= 8000, 'The secret is too long.'); next.secret = input.secret ? this.seal(input.secret) : undefined; next.secret_hint = input.secret ? hint(input.secret.trim().split('\n').filter(line => !line.startsWith('-----')).join('')) : null; }
     Object.assign(repo, next);
     this.log('repository changed', repo.name, principal, Object.keys(input).filter(key => key !== 'secret').join(', '));
@@ -301,6 +305,7 @@ export class SecurityService {
     if (run) run.controller.abort();
     if (checkoutOnly) { for (const folder of [this.store.checkout(id), this.store.prObjects(id), this.store.prFiles(id, 'head'), this.store.prFiles(id, 'base')]) fs.rmSync(folder, { recursive: true, force: true }); repo.checkout_bytes = 0; this.persist(id); return this.repoSummary(repo); }
     await run?.promise?.catch(() => {});
+    this.tests.dropRepo(id, principal); this.responses.dropRepo(id, principal);
     for (const finding of Object.values(this.store.repo(id).findings)) this.index.delete(finding.id);
     delete this.store.main.repos[id]; this.store.dropRepo(id); this.log('repository removed', repo.name, principal); this.store.save();
     return { deleted: true };
@@ -468,11 +473,31 @@ export class SecurityService {
         if (!(error instanceof StoppedError) && !(error instanceof BudgetError)) {
           scan.state = scan.step = 'failed'; scan.ended_at ||= nowISO(this.now); scan.error = scan.error || String(error.message).slice(0, 300);
           this.logger.error(`Security scan ${scan.id} failed: ${error.message}`);
-          if (scan.kind !== 'pr') this.alert(this.store.main.repos[repoId], { opened: [], fixed: [], reopened: [] }, scan).catch(() => {});
+          // The change check tries a failed scan again. Tell people about the first failure in a row only.
+          if (scan.kind !== 'pr' && this.failures(repoId).length <= 1) this.alert(this.store.main.repos[repoId], { opened: [], fixed: [], reopened: [] }, scan).catch(() => {});
         }
-      }).finally(() => { this.running.delete(repoId); this.persist(repoId); setImmediate(() => this.pump()); });
+      }).finally(() => {
+        this.running.delete(repoId);
+        // A full disk must not end the process. The next save writes the same state.
+        try { this.persist(repoId); } catch (error) { this.logger.error('Security state was not saved: ' + error.message); }
+        setImmediate(() => this.pump());
+      });
       this.running.set(repoId, run);
     }
+  }
+  // The failed scans at the end of the list, newest last. Empty after a scan that worked.
+  failures(repoId) {
+    const ended = this.store.repo(repoId).scans.filter(scan => !['pr', 'advisory'].includes(scan.kind) && terminal.has(scan.state));
+    return ended.slice(ended.findLastIndex(scan => scan.state !== 'failed') + 1);
+  }
+  // After a failure the next automatic scan waits 15 minutes, then twice as long each time, up to a day.
+  // After a person stopped a scan, the same commit waits a day.
+  resting(repoId, now, head) {
+    const failed = this.failures(repoId), last = this.store.repo(repoId).scans.findLast(scan => !['pr', 'advisory'].includes(scan.kind) && terminal.has(scan.state));
+    if (!last?.ended_at) return false;
+    const since = now - Date.parse(last.ended_at);
+    if (failed.length) return since < Math.min(DAY, 15 * 60000 * 2 ** Math.min(failed.length - 1, 7));
+    return last.end_reason === 'stopped' && since < DAY && (!head || head === last.commit);
   }
   async idle() { this.pump(); while (this.running.size) { await Promise.allSettled([...this.running.values()].map(run => run.promise)); await new Promise(resolve => setImmediate(resolve)); this.pump(); } }
 
@@ -513,7 +538,10 @@ export class SecurityService {
       if (seen.has(finding.fingerprint) || finding.kind === 'import' || !['open', 'snoozed'].includes(finding.state)) continue;
       if (!covered.has(finding.kind === 'ai' ? 'ai' : finding.kind)) continue;
       if (['import', 'pentest'].includes(finding.kind)) continue;
-      if (finding.kind === 'ai' && ctx.aiScope && !ctx.aiScope.has(finding.file)) continue;
+      // A finding is fixed only when its file was read again, or when the file is gone.
+      const there = ctx.inv && finding.file && (ctx.inv.unread(finding.file) || !!ctx.inv.text(finding.file));
+      if (there && ctx.inv.unread(finding.file) && !(finding.kind === 'secret' && ctx.wholeSecrets)) continue;
+      if (finding.kind === 'ai' && ctx.aiScope && !ctx.aiScope.has(finding.file) && there) continue;
       finding.state = 'fixed'; finding.last_scan_id = scan.id; finding.events.push({ at, kind: 'fixed', by: 'scan', note: null }); fixed.push(finding);
     }
     if (ctx.inv) repo.checkout_bytes = ctx.inv.bytes;
@@ -593,7 +621,12 @@ export class SecurityService {
     const directory = this.store.checkout(repo.id);
     const target = finding.file ? path.resolve(directory, finding.file) : '';
     need(target && target.startsWith(path.resolve(directory) + path.sep) && fs.existsSync(target) && !fs.lstatSync(target).isSymbolicLink(), 'The checkout is missing. Run a scan first.', 409);
-    const source = fs.readFileSync(target, 'utf8').split('\n');
+    // A folder on the way can be a link too. The real path decides.
+    need(fs.realpathSync(target).startsWith(fs.realpathSync(directory) + path.sep), 'This file is not in the repository.', 409);
+    const raw = fs.readFileSync(target, 'utf8'), source = maskSecrets(raw, secretsIn(finding.file, raw)).split('\n');
+    // A value that only Gitleaks knows is not kept. The line of its finding stays out of the prompt.
+    for (const known of Object.values(this.store.repo(repo.id).findings)) if (known.kind === 'secret' && known.file === finding.file && known.state !== 'fixed')
+      for (let line = known.start_line; line <= (known.end_line || known.start_line); line++) if (source[line - 1] !== undefined) source[line - 1] = '[cState hid this line. It holds a secret.]';
     const from = Math.max(0, (finding.start_line || 1) - 40), body = source.slice(from, from + 120).map((line, index) => `${from + index + 1}: ${line}`).join('\n');
     const llm = this.llm(provider);
     const ctx = { scan: { cost_cents: 0, tokens_in: 0, tokens_out: 0 }, repo, provider };
@@ -635,10 +668,12 @@ export class SecurityService {
     let imported = 0, updated = 0;
     for (const entry of importSarif(document)) {
       const fingerprint = sha(repo.id, entry.fingerprint), known = data.findings[fingerprint];
-      const excerpt = entry.excerpt_text ? entry.excerpt_text.split('\n').slice(0, 7).map((text, index) => ({ line: (entry.start_line || 1) + index, text: text.slice(0, 240), hit: index === 0 })) : [];
-      if (known) { Object.assign(known, { severity: entry.severity, title: entry.title, last_seen: at }); if (known.state === 'fixed') { known.state = 'open'; known.events.push({ at, kind: 'reopened', by: this.who(principal), note: null }); } updated++; continue; }
+      // A report of a secret scanner quotes the secret. Keep the place and leave the text out.
+      const title = maskSecrets(entry.title), quoted = entry.cwe === 'CWE-798' || /secret|token|password|credential|private.?key|api.?key/i.test(`${entry.rule} ${entry.title}`);
+      const excerpt = entry.excerpt_text && !quoted ? maskSecrets(entry.excerpt_text).split('\n').slice(0, 7).map((text, index) => ({ line: (entry.start_line || 1) + index, text: text.slice(0, 240), hit: index === 0 })) : [];
+      if (known) { Object.assign(known, { severity: entry.severity, title, last_seen: at }); if (known.state === 'fixed') { known.state = 'open'; known.events.push({ at, kind: 'reopened', by: this.who(principal), note: null }); } updated++; continue; }
       const id = 'fnd-' + fingerprint.slice(0, 12);
-      data.findings[fingerprint] = { id, repo_id: repo.id, fingerprint, kind: 'import', rule: entry.rule, severity: entry.severity, title: entry.title, cwe: entry.cwe, file: entry.file, start_line: entry.start_line, end_line: entry.end_line,
+      data.findings[fingerprint] = { id, repo_id: repo.id, fingerprint, kind: 'import', rule: entry.rule, severity: entry.severity, title, cwe: entry.cwe, file: entry.file, start_line: entry.start_line, end_line: entry.end_line,
         excerpt, trace: [], source: null, sink: null, exploit: null, fix: entry.fix, verdict: 'confirmed', verifier_note: null, state: 'open', state_reason: null, state_by: null, snoozed_until: null, component: null, advisory_id: null,
         first_seen: at, last_seen: at, first_scan_id: null, last_scan_id: null, events: [{ at, kind: 'opened', by: this.who(principal), note: 'SARIF import' }] };
       this.index.set(id, repo.id); imported++;
@@ -690,12 +725,17 @@ export class SecurityService {
   async providerModels(id) { return { models: await this.llm(this.provider_(id)).models() }; }
 
   // ---------- settings and usage ----------
-  settings() { const { budgets, alerts, watch_minutes, full_scan, autonomy } = this.store.main.settings; return { budgets: { ...budgets }, alerts: { ...alerts }, watch_minutes, full_scan, autonomy: { ...autonomy } }; }
+  settings() { const { budgets, alerts, watch_minutes, full_scan, autonomy, approvals = 'smart' } = this.store.main.settings; return { budgets: { ...budgets }, alerts: { ...alerts }, watch_minutes, full_scan, autonomy: { ...autonomy }, approvals }; }
   updateSettings(input, principal) {
     const settings = this.store.main.settings;
     if (input.autonomy) {
       need(['learning', 'auto', 'ask', 'off'].includes(input.autonomy.mode), 'autonomy.mode must be learning, auto, ask or off.');
-      if (input.autonomy.mode !== settings.autonomy.mode) { settings.autonomy = { mode: input.autonomy.mode, acts_from: null }; if (this.runners.count() || this.connections.count()) this.beginLearning(); this.log('autonomy changed', input.autonomy.mode, principal); }
+      if (input.autonomy.mode !== settings.autonomy.mode) { settings.autonomy = { mode: input.autonomy.mode, acts_from: null }; if (this.runners.count() || this.connections.count()) this.beginLearning(); this.log('autonomy changed', input.autonomy.mode, principal);
+        if (input.autonomy.mode === 'off') this.responses.halt(); else if (input.autonomy.mode !== 'auto') this.responses.hold(); }
+    }
+    if ('approvals' in input) {
+      need(['smart', 'admin', 'responder'].includes(input.approvals), 'approvals must be smart, admin or responder.');
+      if (input.approvals !== (settings.approvals || 'smart')) { settings.approvals = input.approvals; this.log('approvals changed', input.approvals, principal); }
     }
     if (input.budgets) for (const field of ['scan_cents', 'repo_month_cents', 'workspace_month_cents']) if (field in input.budgets) {
       need(Number.isFinite(input.budgets[field]) && input.budgets[field] >= 0 && input.budgets[field] <= 10000000, `${field} must be zero or more.`); settings.budgets[field] = input.budgets[field];
@@ -704,7 +744,7 @@ export class SecurityService {
     if (input.alerts?.digest !== undefined) { need(['off', 'daily', 'weekly'].includes(input.alerts.digest), 'digest must be off, daily or weekly.'); settings.alerts.digest = input.alerts.digest; }
     if ('watch_minutes' in input) { need(Number.isInteger(input.watch_minutes) && input.watch_minutes >= 5 && input.watch_minutes <= 1440, 'watch_minutes is 5 to 1440.'); settings.watch_minutes = input.watch_minutes; }
     if ('full_scan' in input) { need(['daily', 'weekly', 'manual'].includes(input.full_scan), 'full_scan must be daily, weekly or manual.'); settings.full_scan = input.full_scan; }
-    const other = Object.keys(input).filter(key => key !== 'autonomy'); if (other.length) this.log('settings changed', other.join(', '), principal);
+    const other = Object.keys(input).filter(key => !['autonomy', 'approvals'].includes(key)); if (other.length) this.log('settings changed', other.join(', '), principal);
     this.store.save();
     return this.settings();
   }
@@ -777,17 +817,31 @@ export class SecurityService {
     for (const repo of Object.values(this.store.main.repos)) {
       if (repo.schedule === 'manual' || this.running.has(repo.id) || this.store.repo(repo.id).scans.some(scan => scan.kind !== 'pr' && (scan.state === 'queued' || scan.state === 'waiting'))) continue;
       const last = watch.remote_at[repo.id] || 0;
-      const scans = this.store.repo(repo.id).scans, lastFull = scans.filter(scan => scan.kind === 'full' && terminal.has(scan.state)).at(-1);
+      const scans = this.store.repo(repo.id).scans, lastFull = scans.filter(scan => scan.kind === 'full' && terminal.has(scan.state) && scan.state !== 'failed').at(-1);
+      if (this.failures(repo.id).length && this.resting(repo.id, now)) continue;
       const every = (settings.full_scan === 'daily' || repo.schedule === 'daily' ? 1 : 7) * DAY;
       if (settings.full_scan !== 'manual' && (!lastFull || now - Date.parse(lastFull.ended_at || lastFull.started_at) >= every)) { const provider = this.provider(); await this.start(repo.id, 'full', undefined, { batch: !!(repo.ai_enabled && provider && canBatch(provider.kind) && provider.batch !== false) }); continue; }
       if (now - last >= 5 * 60000) {
         watch.remote_at[repo.id] = now;
-        try { const head = await this.git.head(repo, await this.credential(repo)); if (repo.last_commit && head !== repo.last_commit) await this.start(repo.id, 'incremental'); }
-        catch (error) { this.logger.error(`Change check for ${repo.name} failed: ${error.message}`); }
+        try {
+          const head = await this.git.head(repo, await this.credential(repo)); repo.branch_missing = undefined;
+          // Without a finished scan there is nothing to compare. Only a scan that was started before and failed runs again by itself.
+          if (head !== repo.last_commit && (repo.last_commit || this.failures(repo.id).length) && !this.resting(repo.id, now, head)) await this.start(repo.id, repo.last_commit ? 'incremental' : 'full');
+        } catch (error) {
+          this.logger.error(`Change check for ${repo.name} failed: ${error.message}`);
+          // A renamed or deleted branch stops all scans of the repository. Say so once.
+          if (error.code === 'branch_missing' && !repo.branch_missing) { repo.branch_missing = true; await this.tellBranchMissing(repo); }
+        }
       }
     }
     await this.digest(now);
     this.store.save();
+  }
+
+  async tellBranchMissing(repo) {
+    const title = `${repo.name} is not scanned: the branch ${repo.default_branch} does not exist. Set the branch in the repository settings.`;
+    await this.events?.enqueue('security.scan', { repo: repo.name, state: 'failed', end_reason: 'error', title });
+    try { this.notify?.('security.scan', { id: `branch:${repo.id}:${repo.default_branch}`, title, repo: repo.name }); } catch { /* best effort */ }
   }
 
   // A batch scan waits at the provider. Look at the job now and then and wake the scan when it has ended.
@@ -795,15 +849,20 @@ export class SecurityService {
     for (const repo of Object.values(this.store.main.repos)) for (const scan of this.store.repo(repo.id).scans) {
       if (scan.state !== 'waiting' || !scan.batch || now < Date.parse(scan.batch.next_check_at)) continue;
       const provider = this.provider();
-      if (!provider) {
-        Object.assign(scan, { state: 'partial', step: 'partial', end_reason: 'batch_failed', error: 'The AI provider was removed while the scan waited.', ended_at: nowISO(this.now), batch: undefined, progress: undefined });
+      // Providers finish or drop a batch within a day. A longer wait would keep every other scan of the repository back.
+      const lost = !provider ? 'The AI provider was removed while the scan waited.' : scan.batch.provider && scan.batch.provider !== provider.id ? 'The AI provider changed while the scan waited.'
+        : now - Date.parse(scan.batch.submitted_at) > batchLimit ? `The AI provider did not finish the batch within ${batchLimit / 3600000} hours.${scan.batch.error ? ' Last error: ' + scan.batch.error : ''}` : null;
+      if (lost) {
+        if (provider && (scan.batch.provider ?? provider.id) === provider.id) try { await this.llm(provider).cancelBatch(scan.batch.handle); } catch { /* the batch ends by itself */ }
+        Object.assign(scan, { state: 'partial', step: 'partial', end_reason: 'batch_failed', error: lost.slice(0, 300), ended_at: nowISO(this.now), batch: undefined, progress: undefined });
+        for (const row of scan.steps) if (row.state === 'waiting') row.state = 'done';
         this.persist(repo.id); continue;
       }
       try {
         const status = await this.llm(provider).checkBatch(scan.batch.handle);
         if (status.state === 'running') { scan.batch.polls++; scan.batch.checked_at = nowISO(this.now); scan.batch.next_check_at = new Date(now + Math.min(15 * 60000, 60000 * (1 + scan.batch.polls))).toISOString(); }
         else { scan.state = 'queued'; scan.step = 'queued'; setImmediate(() => this.pump()); }
-      } catch (error) { scan.batch.next_check_at = new Date(now + 5 * 60000).toISOString(); this.logger.error(`Batch check for scan ${scan.id} failed: ${error.message}`); }
+      } catch (error) { scan.batch.error = String(error.message).slice(0, 200); scan.batch.next_check_at = new Date(now + 5 * 60000).toISOString(); this.logger.error(`Batch check for scan ${scan.id} failed: ${error.message}`); }
       this.persist(repo.id);
     }
   }
@@ -812,8 +871,10 @@ export class SecurityService {
   async watchAdvisories(repo) {
     const data = this.store.repo(repo.id), scan = { id: newId('scan'), repo_id: repo.id, repo_name: repo.name, commit: repo.last_commit, kind: 'advisory', state: 'dependencies', step: 'dependencies', done_units: 0, total_units: 0,
       started_at: nowISO(this.now), ended_at: null, end_reason: null, tokens_in: 0, tokens_out: 0, cost_cents: 0, steps: [{ step: 'dependencies', state: 'running', ms: 0, note: null }], counts: { opened: 0, fixed: 0, refuted: 0 } };
-    const ctx = { scan, repo, data, found: [], covered: new Set() };
+    const ctx = { scan, repo, data, found: [], covered: new Set() }, components = data.components;
     await this.scanner.dependencies(ctx, { stored: true });
+    // A scan that ran in the meantime knows the packages better. This answer is about the old list, so it does not count.
+    if (this.running.has(repo.id) || data.components !== components || this.store.main.repos[repo.id] !== repo) return;
     const outcome = this.reconcile(ctx);
     scan.counts = { opened: outcome.opened.length, fixed: outcome.fixed.length, refuted: 0 };
     if (outcome.opened.length || outcome.fixed.length || outcome.reopened.length) {

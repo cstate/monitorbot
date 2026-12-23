@@ -22,10 +22,12 @@ import {SlackApp} from './integrations/slack.js';
 import {Coordination} from './response/coordination.js';
 import {Maintenance} from './response/maintenance.js';
 import { OnCall } from './response/oncall.js';
-import { createDelivery, createCloudWebhook, cloudNotifier, teamNotifier } from './response/delivery.js';
+import { createDelivery, createCloudWebhook, cloudEvents, cloudNotifier, teamNotifier } from './response/delivery.js';
 import { Asks } from './api/asks.js';
+import { Alerts, alertNotifier } from './api/alerts.js';
 import { Skills } from './api/skills.js';
 import { DeviceAlerts } from './api/devices.js';
+import { Connectors } from './api/connectors.js';
 import { ComponentService } from './api/components.js';
 import { Subscribers } from './response/subscribers.js';
 import { createSubscriberDelivery } from './response/subscriber-delivery.js';
@@ -50,15 +52,20 @@ if (fs.existsSync(legacyState) && !fs.existsSync(incidentState)) fs.copyFileSync
 const team=new TeamAccess({store,config:apiConfig.team});
 const subscribers = new Subscribers({ store, config: apiConfig.subscriptions, dryRun: config.testMode,
   deliver: createSubscriberDelivery({ targets: apiConfig.subscriptions.targets }) });
-const events = new EventDispatcher({ store, targets: apiConfig.outbound, dryRun: config.testMode, subscribers, siteURL: apiConfig.subscriptions.siteURL, dashboardURL: apiConfig.dashboardURL });
+const cloudSend = createCloudWebhook({url:apiConfig.cloudWebhookUrl,secret:apiConfig.cloudWebhookSecret,dryRun:config.testMode});
+const events = new EventDispatcher({ store, cloud: cloudEvents(cloudSend), targets: apiConfig.outbound, dryRun: config.testMode, subscribers, siteURL: apiConfig.subscriptions.siteURL, dashboardURL: apiConfig.dashboardURL });
 const records = new RecordService({ store, deployer: new Deployer(), dryRun: config.testMode, events });
 // Optional hosted-backend webhook: asks and pages reach the native apps through it.
-const cloudNotify=cloudNotifier({send:createCloudWebhook({url:apiConfig.cloudWebhookUrl,secret:apiConfig.cloudWebhookSecret,dryRun:config.testMode}),members:()=>store.data.oncall?.members || {}});
+const cloudNotify=cloudNotifier({send:cloudSend,members:()=>store.data.oncall?.members || {}});
 // Asks and pages also go to the chat channels and webhooks that want them.
 const teamNotify=teamNotifier({cloud:cloudNotify,events,store,members:()=>store.data.oncall?.members || {}});
 const oncall = new OnCall({store,dryRun:config.testMode,deliver:createDelivery(),notify:teamNotify,checkEnv:apiConfig.checkEnv});
 const asks=new Asks({store,notify:teamNotify});
+// An alert is worth more tries than an ask: about 8 minutes, so a short outage of cState Cloud loses none.
+const alertSend=createCloudWebhook({url:apiConfig.cloudWebhookUrl,secret:apiConfig.cloudWebhookSecret,dryRun:config.testMode,retries:8,backoff:2000});
+const alerts=new Alerts({store,push:!!alertSend&&!config.testMode,notify:alertNotifier({send:alertSend,events,store})});
 const devices=new DeviceAlerts({store,events});
+const connectors=new Connectors({store,events,siteURL:apiConfig.subscriptions.siteURL,dashboardURL:apiConfig.dashboardURL});
 const skills=new Skills(apiConfig.skills);
 const coordination=new Coordination({store,records,oncall});
 const maintenance=new Maintenance({store,records,events});
@@ -85,7 +92,7 @@ async function stop() {
   await security?.stop();
   if (server) await new Promise(resolve => { server.close(resolve); server.closeIdleConnections(); });
   await store.tail;
-  while (runtime.running || events.running || oncall.running || subscribers.running || publicMetrics.running || records.running || maintenance.running || slack.running || upstreams.running) await new Promise(resolve => setTimeout(resolve, 50));
+  while (runtime.running || events.running || oncall.running || subscribers.running || publicMetrics.running || records.running || workers.running || maintenance.running || slack.running || upstreams.running) await new Promise(resolve => setTimeout(resolve, 50));
   unlock();
 }
 process.once('SIGTERM', () => { stop().then(() => process.exit(0)); });
@@ -93,7 +100,7 @@ process.once('SIGINT', () => { stop().then(() => process.exit(0)); });
 try {
   if (apiConfig.enabled) {
     if (!Number.isInteger(apiConfig.port) || apiConfig.port < 1 || apiConfig.port > 65535) throw new Error('Invalid API port.');
-    server = createApiServer({ config: apiConfig, records, runtime, store, oncall,components,subscribers,publicMetrics,coordination,maintenance,slack,upstreams,team,workers,asks,skills,security,devices,limits:plan });
+    server = createApiServer({ config: apiConfig, records, runtime, store, oncall,components,subscribers,publicMetrics,coordination,maintenance,slack,upstreams,team,workers,asks,skills,security,devices,connectors,limits:plan,alerts });
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(apiConfig.port, apiConfig.host, resolve); });
     console.log(`MonitorBot API listening on ${apiConfig.host}:${apiConfig.port} (dry-run: ${config.testMode}).`);
   }
@@ -117,6 +124,7 @@ try {
     maintenance.tick().catch(()=>console.error('Maintenance processing failed; inspect private state.'));
     oncall.tick().catch(() => console.error('On-call processing failed; inspect the private state and delivery configuration.'));
     records.tick().catch(error => console.error('A record is not published yet; MonitorBot tries again: ' + error.message));
+    workers.tick().catch(error => console.error('A worker result is not published yet; MonitorBot tries again: ' + error.message));
     asks.tick().catch(() => console.error('Ask expiry failed; inspect the private state.'));
     subscribers.flush().catch(() => console.error('Subscriber delivery remains queued; inspect private delivery configuration.'));
     publicMetrics.tick().catch(() => console.error('Metric collection failed; existing public data was retained.'));

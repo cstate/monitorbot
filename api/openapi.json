@@ -3,7 +3,7 @@
   "info": {
     "title": "cState MonitorBot optional API",
     "version": "1.1.0-dev.0",
-    "description": "Optional private backend, separate from public static cState API 2.1. Disabled by default; TESTMODE=true previews publication. Operator bearer scopes or named owner/editor/responder/viewer/agent roles are enforced on the server. The agent role creates asks and pages, reads only its own asks, /v1/status and the agent skills, and never answers, publishes or edits. Every signed-in principal reads /v1/skills; only control scope writes skills (body up to 3 MiB). Local sign-in uses revocable eight-hour HttpOnly SameSite=Strict cookies (Secure by default). Explicit trusted identity-proxy assertions are also optional. Worker bearer credentials only pull/report assigned probes. Record mutations require Idempotency-Key and current If-Match revisions; deduplication is retained for 24 hours. Ordinary JSON bodies are bounded to 128 KiB; imports/metrics 10 MiB, local mail 2 MiB, login/team 8 KiB, worker results 32 KiB. See docs/team-access-v7.md and docs/remote-workers-v7.md."
+    "description": "Optional private backend, separate from public static cState API 2.1. Disabled by default; TESTMODE=true previews publication. Operator bearer scopes or named owner/editor/responder/viewer/agent roles are enforced on the server. The agent role creates asks, alerts and pages, reads only its own asks and alerts, /v1/status and the agent skills, and never answers, publishes or edits. Every signed-in principal reads /v1/skills; only control scope writes skills (body up to 3 MiB). Local sign-in uses revocable eight-hour HttpOnly SameSite=Strict cookies (Secure by default). Explicit trusted identity-proxy assertions are also optional. Worker bearer credentials only pull/report assigned probes. Record mutations require Idempotency-Key and current If-Match revisions; deduplication is retained for 24 hours. Ordinary JSON bodies are bounded to 128 KiB; imports/metrics 10 MiB, local mail 2 MiB, login/team 8 KiB, worker results 32 KiB. See docs/team-access-v7.md and docs/remote-workers-v7.md. The monitors scope adds, changes, runs and archives checks; the editor role has it, and control includes it. Exports, on-call and channels need control."
   },
   "servers": [
     {
@@ -381,7 +381,7 @@
         "x-required-scope": "read"
       },
       "post": {
-        "summary": "Add reviewed monitor definitions (control scope)",
+        "summary": "Add reviewed monitor definitions (monitors scope)",
         "responses": {
           "400": {
             "description": "Invalid request"
@@ -410,7 +410,7 @@
             }
           }
         },
-        "x-required-scope": "control"
+        "x-required-scope": "monitors"
       }
     },
     "/v1/openapi.json": {
@@ -457,7 +457,7 @@
             "description": "Insufficient role/scope."
           }
         },
-        "x-required-scope": "control"
+        "x-required-scope": "monitors"
       }
     },
     "/v1/monitors/{id}/pause": {
@@ -487,7 +487,7 @@
             "description": "Insufficient role/scope."
           }
         },
-        "x-required-scope": "control"
+        "x-required-scope": "monitors"
       }
     },
     "/v1/monitors/{id}/resume": {
@@ -517,7 +517,7 @@
             "description": "Insufficient role/scope."
           }
         },
-        "x-required-scope": "control"
+        "x-required-scope": "monitors"
       }
     },
     "/v1/hooks/{id}": {
@@ -635,7 +635,7 @@
     },
     "/v1/monitors/{id}/enable": {
       "post": {
-        "summary": "Enable a monitor (control scope)",
+        "summary": "Enable a monitor (monitors scope)",
         "responses": {
           "200": {
             "description": "Enable a monitor (control scope)"
@@ -660,12 +660,12 @@
             }
           }
         ],
-        "x-required-scope": "control"
+        "x-required-scope": "monitors"
       }
     },
     "/v1/monitors/{id}/disable": {
       "post": {
-        "summary": "Disable a monitor (control scope)",
+        "summary": "Disable a monitor (monitors scope)",
         "responses": {
           "200": {
             "description": "Disable a monitor (control scope)"
@@ -690,7 +690,7 @@
             }
           }
         ],
-        "x-required-scope": "control"
+        "x-required-scope": "monitors"
       }
     },
     "/v1/monitors/{id}/uptime": {
@@ -787,7 +787,7 @@
     },
     "/v1/monitors/{id}/heartbeat": {
       "get": {
-        "summary": "Read heartbeat URL (control scope; contains secret)",
+        "summary": "Read heartbeat URL (monitors scope; contains secret)",
         "responses": {
           "200": {
             "description": "Read heartbeat URL (control scope; contains secret)"
@@ -812,7 +812,7 @@
             }
           }
         ],
-        "x-required-scope": "control"
+        "x-required-scope": "monitors"
       }
     },
     "/v1/heartbeats/{id}/{secret}/{action}": {
@@ -1242,7 +1242,7 @@
             "description": "Authentication required or expired."
           },
           "403": {
-            "description": "Insufficient role/scope."
+            "description": "Insufficient role/scope. Code approval_not_allowed: this caller can deny the ask but not approve it."
           },
           "404": {
             "description": "Ask not found"
@@ -1318,6 +1318,341 @@
           },
           "503": {
             "description": "On-call service is unavailable"
+          }
+        },
+        "x-required-scope": "agent"
+      }
+    },
+    "/v1/alerts": {
+      "get": {
+        "summary": "List alerts, newest first. Responders and above see all; an agent sees its own.",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "state",
+            "description": "open includes acknowledged alerts. all adds resolved alerts.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "open",
+                "all"
+              ],
+              "default": "open"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Alerts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "alerts": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Alert"
+                      }
+                    }
+                  },
+                  "required": [
+                    "alerts"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid state filter"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "agent"
+      },
+      "post": {
+        "summary": "Send an alert to the cState inbox of the people of the workspace, or update the unresolved alert with the same key",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlertInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The key matched an unresolved alert, which now has the new text. People are notified again only when the level is louder.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "alert": {
+                      "$ref": "#/components/schemas/Alert"
+                    },
+                    "push": {
+                      "type": "boolean",
+                      "description": "This server sends alerts to cState Cloud, which delivers the push notifications."
+                    }
+                  },
+                  "required": [
+                    "alert",
+                    "push"
+                  ]
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "New alert",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "alert": {
+                      "$ref": "#/components/schemas/Alert"
+                    },
+                    "push": {
+                      "type": "boolean",
+                      "description": "This server sends alerts to cState Cloud, which delivers the push notifications."
+                    }
+                  },
+                  "required": [
+                    "alert",
+                    "push"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "agent"
+      }
+    },
+    "/v1/alerts/{id}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Read an alert: its state and who acknowledged it",
+        "responses": {
+          "200": {
+            "description": "Alert",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "alert": {
+                      "$ref": "#/components/schemas/Alert"
+                    }
+                  },
+                  "required": [
+                    "alert"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Alert not found or not visible to this principal"
+          }
+        },
+        "x-required-scope": "agent"
+      }
+    },
+    "/v1/alerts/{id}/acknowledge": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Stop the repeats and the alarms of an alert. An acknowledged or resolved alert does not change.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "by": {
+                    "type": "string",
+                    "maxLength": 200,
+                    "description": "The name of the person. Read only from an admin token, which cState Cloud uses."
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Alert",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "alert": {
+                      "$ref": "#/components/schemas/Alert"
+                    }
+                  },
+                  "required": [
+                    "alert"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Alert not found or not visible to this principal"
+          }
+        },
+        "x-required-scope": "respond"
+      }
+    },
+    "/v1/alerts/{id}/resolve": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "End an alert. It leaves every inbox.",
+        "responses": {
+          "200": {
+            "description": "Alert",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "alert": {
+                      "$ref": "#/components/schemas/Alert"
+                    }
+                  },
+                  "required": [
+                    "alert"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Alert not found or not visible to this principal"
+          }
+        },
+        "x-required-scope": "agent"
+      }
+    },
+    "/v1/alerts/resolve": {
+      "post": {
+        "summary": "End the unresolved alert of the caller that has this key",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "type": "string",
+                    "maxLength": 200
+                  }
+                },
+                "required": [
+                  "key"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The resolved alert, or null when no unresolved alert has this key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "alert": {
+                      "nullable": true,
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/Alert"
+                        }
+                      ]
+                    }
+                  },
+                  "required": [
+                    "alert"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
           }
         },
         "x-required-scope": "agent"
@@ -1416,6 +1751,636 @@
           }
         },
         "x-required-scope": "agent"
+      }
+    },
+    "/v1/connectors": {
+      "get": {
+        "summary": "List the notification channels, the channels from the server settings, and the services to add",
+        "responses": {
+          "200": {
+            "description": "Channels without addresses or tokens",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "connectors": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "slack",
+                              "discord",
+                              "teams",
+                              "google-chat",
+                              "telegram",
+                              "mattermost",
+                              "ntfy",
+                              "webhook"
+                            ]
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "enabled": {
+                            "type": "boolean"
+                          },
+                          "events": {
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "enum": [
+                                "checks",
+                                "incidents",
+                                "pages",
+                                "devices",
+                                "asks",
+                                "security"
+                              ]
+                            }
+                          },
+                          "severity": {
+                            "type": "string",
+                            "enum": [
+                              "critical",
+                              "high",
+                              "medium",
+                              "low",
+                              "info"
+                            ]
+                          },
+                          "hint": {
+                            "type": "string",
+                            "description": "The host of the address, or the chat id. The address is never returned."
+                          },
+                          "last": {
+                            "type": "object",
+                            "description": "The result of the last message",
+                            "properties": {
+                              "at": {
+                                "type": "string",
+                                "format": "date-time"
+                              },
+                              "ok": {
+                                "type": "boolean"
+                              },
+                              "detail": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "fixed": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    },
+                    "kinds": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "groups": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "severities": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "dryRun": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "read"
+      },
+      "post": {
+        "summary": "Add a notification channel. A test message goes out first; the channel is saved only when it arrives",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "slack",
+                      "discord",
+                      "teams",
+                      "google-chat",
+                      "telegram",
+                      "mattermost",
+                      "ntfy",
+                      "webhook"
+                    ]
+                  },
+                  "name": {
+                    "type": "string",
+                    "maxLength": 60
+                  },
+                  "url": {
+                    "type": "string",
+                    "maxLength": 2000,
+                    "writeOnly": true
+                  },
+                  "token": {
+                    "type": "string",
+                    "maxLength": 2000,
+                    "writeOnly": true
+                  },
+                  "chat": {
+                    "type": "string"
+                  },
+                  "events": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "checks",
+                        "incidents",
+                        "pages",
+                        "devices",
+                        "asks",
+                        "security"
+                      ]
+                    }
+                  },
+                  "severity": {
+                    "type": "string",
+                    "enum": [
+                      "critical",
+                      "high",
+                      "medium",
+                      "low",
+                      "info"
+                    ]
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "test": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "false saves the address without a test message"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The new channel",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "connector": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "slack",
+                            "discord",
+                            "teams",
+                            "google-chat",
+                            "telegram",
+                            "mattermost",
+                            "ntfy",
+                            "webhook"
+                          ]
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "events": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "checks",
+                              "incidents",
+                              "pages",
+                              "devices",
+                              "asks",
+                              "security"
+                            ]
+                          }
+                        },
+                        "severity": {
+                          "type": "string",
+                          "enum": [
+                            "critical",
+                            "high",
+                            "medium",
+                            "low",
+                            "info"
+                          ]
+                        },
+                        "hint": {
+                          "type": "string",
+                          "description": "The host of the address, or the chat id. The address is never returned."
+                        },
+                        "last": {
+                          "type": "object",
+                          "description": "The result of the last message",
+                          "properties": {
+                            "at": {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "ok": {
+                              "type": "boolean"
+                            },
+                            "detail": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "signingSecret": {
+                      "type": "string",
+                      "description": "Only for kind webhook, and only in this answer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "422": {
+            "description": "The test message did not arrive. Nothing was saved. error says why."
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/connectors/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "patch": {
+        "summary": "Change a channel or turn it on or off. A new address gets a test message first",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "maxLength": 60
+                  },
+                  "url": {
+                    "type": "string",
+                    "maxLength": 2000,
+                    "writeOnly": true
+                  },
+                  "token": {
+                    "type": "string",
+                    "maxLength": 2000,
+                    "writeOnly": true
+                  },
+                  "chat": {
+                    "type": "string"
+                  },
+                  "events": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "checks",
+                        "incidents",
+                        "pages",
+                        "devices",
+                        "asks",
+                        "security"
+                      ]
+                    }
+                  },
+                  "severity": {
+                    "type": "string",
+                    "enum": [
+                      "critical",
+                      "high",
+                      "medium",
+                      "low",
+                      "info"
+                    ]
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "test": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "false saves the address without a test message"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The changed channel",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "connector": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "slack",
+                            "discord",
+                            "teams",
+                            "google-chat",
+                            "telegram",
+                            "mattermost",
+                            "ntfy",
+                            "webhook"
+                          ]
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "events": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "checks",
+                              "incidents",
+                              "pages",
+                              "devices",
+                              "asks",
+                              "security"
+                            ]
+                          }
+                        },
+                        "severity": {
+                          "type": "string",
+                          "enum": [
+                            "critical",
+                            "high",
+                            "medium",
+                            "low",
+                            "info"
+                          ]
+                        },
+                        "hint": {
+                          "type": "string",
+                          "description": "The host of the address, or the chat id. The address is never returned."
+                        },
+                        "last": {
+                          "type": "object",
+                          "description": "The result of the last message",
+                          "properties": {
+                            "at": {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "ok": {
+                              "type": "boolean"
+                            },
+                            "detail": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Unknown channel"
+          },
+          "422": {
+            "description": "The test message did not arrive. Nothing was saved. error says why."
+          }
+        },
+        "x-required-scope": "control"
+      },
+      "delete": {
+        "summary": "Remove a channel and its waiting alerts",
+        "responses": {
+          "200": {
+            "description": "Removed"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Unknown channel"
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/connectors/{id}/test": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Send a test message to a channel",
+        "responses": {
+          "200": {
+            "description": "The message arrived",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "connector": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "slack",
+                            "discord",
+                            "teams",
+                            "google-chat",
+                            "telegram",
+                            "mattermost",
+                            "ntfy",
+                            "webhook"
+                          ]
+                        },
+                        "name": {
+                          "type": "string"
+                        },
+                        "enabled": {
+                          "type": "boolean"
+                        },
+                        "events": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "checks",
+                              "incidents",
+                              "pages",
+                              "devices",
+                              "asks",
+                              "security"
+                            ]
+                          }
+                        },
+                        "severity": {
+                          "type": "string",
+                          "enum": [
+                            "critical",
+                            "high",
+                            "medium",
+                            "low",
+                            "info"
+                          ]
+                        },
+                        "hint": {
+                          "type": "string",
+                          "description": "The host of the address, or the chat id. The address is never returned."
+                        },
+                        "last": {
+                          "type": "object",
+                          "description": "The result of the last message",
+                          "properties": {
+                            "at": {
+                              "type": "string",
+                              "format": "date-time"
+                            },
+                            "ok": {
+                              "type": "boolean"
+                            },
+                            "detail": {
+                              "type": "string"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Unknown channel"
+          },
+          "422": {
+            "description": "The test message did not arrive. Nothing was saved. error says why."
+          }
+        },
+        "x-required-scope": "control"
       }
     },
     "/v1/skills": {
@@ -2444,7 +3409,7 @@
             "description": "Authentication required or expired."
           }
         },
-        "x-required-scope": "control"
+        "x-required-scope": "monitors"
       },
       "patch": {
         "summary": "Edit a monitor without changing its id or type",
@@ -2478,7 +3443,7 @@
             "description": "Authentication required or expired."
           }
         },
-        "x-required-scope": "control"
+        "x-required-scope": "monitors"
       },
       "delete": {
         "summary": "Archive a monitor, retaining history and public incidents",
@@ -2502,7 +3467,7 @@
             "description": "Authentication required or expired."
           }
         },
-        "x-required-scope": "control"
+        "x-required-scope": "monitors"
       }
     },
     "/v1/monitors/export": {
@@ -2585,7 +3550,7 @@
             "description": "Authentication required or expired."
           }
         },
-        "x-required-scope": "control"
+        "x-required-scope": "monitors"
       }
     },
     "/v1/monitors/{id}/archive": {
@@ -2631,7 +3596,7 @@
             "description": "Authentication required or expired."
           }
         },
-        "x-required-scope": "control"
+        "x-required-scope": "monitors"
       }
     },
     "/v1/monitors/{id}/restore": {
@@ -2677,7 +3642,7 @@
             "description": "Authentication required or expired."
           }
         },
-        "x-required-scope": "control"
+        "x-required-scope": "monitors"
       }
     },
     "/v1/records/preview": {
@@ -3667,7 +4632,7 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "description": "Any of name, url, auth_kind, secret, default_branch, schedule, ai_enabled, budget_month_cents, notes pr_check {enabled, fail_on, ai} and fix_prs (boolean) for a repository added through the GitHub App. Its url, auth_kind, secret, host and github cannot change."
+                "description": "Any of name, url, auth_kind, secret, default_branch, schedule, ai_enabled, budget_month_cents, notes pr_check {enabled, fail_on, ai} and fix_prs (boolean) for a repository added through the GitHub App. Its url, auth_kind, secret, host and github cannot change. A url on another host or protocol needs a new secret."
               }
             }
           }
@@ -4303,7 +5268,7 @@
     },
     "/v1/security/settings": {
       "get": {
-        "summary": "Read budgets, alert rules and watch interval",
+        "summary": "Read budgets, alert rules, autonomy, approvals and watch interval",
         "responses": {
           "200": {
             "description": "OK"
@@ -4321,7 +5286,7 @@
         "x-required-scope": "security"
       },
       "patch": {
-        "summary": "Change budgets, alert rules and watch interval",
+        "summary": "Change budgets, alert rules, autonomy, approvals (smart, responder or admin) and watch interval",
         "responses": {
           "200": {
             "description": "OK"
@@ -6353,6 +7318,12 @@
         "type": "http",
         "scheme": "bearer",
         "description": "Token of one server (css_…). It sends its own report; no operator routes."
+      },
+      "personPass": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-CState-Person",
+        "description": "Optional, next to a bearer token. cState Cloud names the person behind a request: base64url JSON {id, name, email, exp}. X-CState-Person-Signature signs it. The person never gets more rights than the token."
       }
     },
     "schemas": {
@@ -6413,6 +7384,20 @@
           "note": {
             "type": "string",
             "nullable": true
+          },
+          "requires": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "respond",
+              "admin",
+              null
+            ],
+            "description": "Who can approve a pending ask of cState Security. null: everyone who can answer."
+          },
+          "canApprove": {
+            "type": "boolean",
+            "description": "The caller can approve this ask now."
           }
         },
         "required": [
@@ -6427,7 +7412,9 @@
           "expiresAt",
           "answeredAt",
           "answeredBy",
-          "note"
+          "note",
+          "requires",
+          "canApprove"
         ]
       },
       "AskInput": {
@@ -6485,6 +7472,183 @@
         },
         "required": [
           "decision"
+        ]
+      },
+      "Alert": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string",
+            "nullable": true
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "quiet",
+              "normal",
+              "time-sensitive",
+              "critical",
+              "alarm"
+            ]
+          },
+          "url": {
+            "type": "string",
+            "nullable": true
+          },
+          "key": {
+            "type": "string",
+            "nullable": true
+          },
+          "source": {
+            "type": "string"
+          },
+          "to": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Empty: everybody in the workspace who responds."
+          },
+          "retry": {
+            "type": "integer",
+            "nullable": true
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "open",
+              "acknowledged",
+              "resolved"
+            ]
+          },
+          "count": {
+            "type": "integer",
+            "description": "How often this alert was posted."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "type": "string",
+            "nullable": true,
+            "format": "date-time",
+            "description": "The end of the repeats."
+          },
+          "acknowledgedAt": {
+            "type": "string",
+            "nullable": true,
+            "format": "date-time"
+          },
+          "acknowledgedBy": {
+            "type": "string",
+            "nullable": true
+          },
+          "resolvedAt": {
+            "type": "string",
+            "nullable": true,
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "message",
+          "level",
+          "url",
+          "key",
+          "source",
+          "to",
+          "retry",
+          "state",
+          "count",
+          "createdAt",
+          "updatedAt",
+          "expiresAt",
+          "acknowledgedAt",
+          "acknowledgedBy",
+          "resolvedAt"
+        ]
+      },
+      "AlertInput": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "quiet",
+              "normal",
+              "time-sensitive",
+              "critical",
+              "alarm"
+            ],
+            "default": "normal"
+          },
+          "url": {
+            "type": "string",
+            "maxLength": 1000,
+            "description": "An http or https link."
+          },
+          "key": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "Names the problem. A post with the same key updates the unresolved alert. A key without a post for 24 hours is free again."
+          },
+          "source": {
+            "type": "string",
+            "maxLength": 100,
+            "description": "Who sends it. Default: the name of the token."
+          },
+          "to": {
+            "description": "Email addresses of members, up to 50. Default: everybody who responds.",
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "maxItems": 50,
+                "items": {
+                  "type": "string",
+                  "maxLength": 254
+                }
+              }
+            ]
+          },
+          "retry": {
+            "type": "integer",
+            "minimum": 30,
+            "maximum": 3600,
+            "description": "Notify again after this many seconds until somebody acknowledges the alert. Needs the level time-sensitive, critical or alarm."
+          },
+          "expire": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 10800,
+            "default": 3600,
+            "description": "Stop the repeats after this many seconds. Needs retry."
+          }
+        },
+        "required": [
+          "title"
         ]
       },
       "SkillFile": {
@@ -7073,6 +8237,13 @@
           "reason": {
             "type": "string",
             "maxLength": 1000
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "notice"
+            ],
+            "description": "Only for a warning, such as a certificate that ends soon. It never becomes an outage."
           },
           "diagnostics": {
             "type": "object",

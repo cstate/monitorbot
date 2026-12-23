@@ -28,6 +28,13 @@ export function get(host, path = '/', { ip, port = 443, secure = true, headers =
 }
 const connects = (ip, port, timeout = 2500) => new Promise(resolve => { const socket = net.connect({ host: ip, port, timeout }); const end = value => { socket.destroy(); resolve(value); }; socket.once('connect', () => end(true)); socket.once('timeout', () => end(false)); socket.once('error', () => end(false)); });
 
+// The host name that a monitor checks. A changed monitor has a new site object, so the answer can be kept.
+const hostNames = new WeakMap();
+const hostNameOf = site => {
+  if (!hostNames.has(site)) { let name = null; try { name = new URL(site.url || `https://${site.host}`).hostname; } catch { /* no address */ } hostNames.set(site, name); }
+  return hostNames.get(site);
+};
+
 export class Surface {
   // resolver, get and connects can be replaced for a check without a network.
   constructor(service, tools = {}) { this.s = service; this.running = new Map(); this.resolver = tools.resolver || new dns.Resolver({ timeout: 3000, tries: 2 }); this.get = tools.get || get; this.connects = tools.connects || connects; this.quantum = tools.quantum || tlsQuantum; this.exchanges = tools.exchanges || sshExchanges; }
@@ -42,7 +49,7 @@ export class Surface {
     return { id: domain.id, name: domain.name, verified: domain.verified, verify: domain.verified ? null : { record: `_cstate.${domain.name}`, value: domain.proof }, active: domain.active, last_scan_at: domain.last_scan_at, scanning: this.running.get(domain.id) || false, hosts: hosts.length, open: hosts.reduce((sum, host) => sum + this.s.assets.all(Assets.ref('host', host.name)).filter(finding => finding.state === 'open' && severityRank[finding.severity] <= 2).length, 0), error: domain.error || null };
   }
   hostSummary(host) {
-    const { hash, checked_at, ...rest } = host, server = this.s.store.servers.all().find(entry => entry.address && host.addresses.includes(entry.address)), monitor = this.s.runtime?.monitors.find(entry => { try { return new URL(entry.site.url || `https://${entry.site.host}`).hostname === host.name; } catch { return false; } });
+    const { hash, checked_at, ...rest } = host, server = this.s.store.servers.all().find(entry => entry.address && host.addresses.includes(entry.address)), monitor = this.s.runtime?.monitors.find(entry => hostNameOf(entry.site) === host.name);
     return { ...rest, new: this.s.now() - Date.parse(host.first_seen) < 7 * DAY && host.first_seen !== this.domains[host.domain_id]?.first_scan_at, server_id: server?.id || null, monitor_id: monitor?.id || null, counts: this.s.assets.counts(Assets.ref('host', host.name)), checked_at: checked_at || null };
   }
   list() { return { domains: Object.values(this.domains).map(domain => this.summary(domain)) }; }
@@ -256,7 +263,7 @@ export class Surface {
     return host;
   }
   // The same for a person who waits for the answer. A name that left DNS gives null.
-  async check(name) {
+  async checkNow(name) {
     this.s.assertWritable(); const known = this.host(name); need(this.domains[known.domain_id]?.verified, 'Verify the domain first.', 409);
     await this.visit(name); const host = this.hosts.get(name);
     return host ? this.hostSummary(host) : null;

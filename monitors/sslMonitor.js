@@ -1,6 +1,6 @@
 import tls from 'tls';
 import config from '../config/config.js';
-import IncidentManager from '../utils/incidentManager.js';
+import { publishResult } from './probe.js';
 import chalk from 'chalk';
 
 function inspectSslCertificate(options, connect = tls.connect) {
@@ -42,7 +42,6 @@ function thresholdDays(value) {
 
 async function sslMonitor(site, dependencies = {}) {
 	const started = performance.now();
-	const incidentManager = dependencies.incidentManager || new IncidentManager();
 	const connect = dependencies.connect || tls.connect;
 	const raw=site.url || site.host;
 	const target=new URL(/^https?:\/\//.test(raw)?raw:'https://'+raw);
@@ -60,63 +59,27 @@ async function sslMonitor(site, dependencies = {}) {
 		console.log(color(`[${site.name}] ${message}`));
 	};
 
-	async function createSslIncident(title, description, severity) {
-		if (config.testMode) {
-			console.log(
-				chalk.yellow('  [TEST MODE] Would create or update incident: ssl-certificate')
-			);
-			return;
-		}
-
-		logStatus('Taking action: create or update incident', 'fail');
-		await incidentManager.createOrUpdateIncident(
-			'ssl-certificate',
-			title,
-			description,
-			severity,
-			site
-		);
-	}
-
-	async function resolveSslIncident() {
-		if (config.testMode) {
-			console.log(
-				chalk.yellow('  [TEST MODE] Would resolve incident if existing: ssl-certificate')
-			);
-			return;
-		}
-
-		logStatus('Taking action: resolve incident if existing', 'success');
-		await incidentManager.resolveIncidentIfExisting('ssl-certificate', site);
-	}
-
 	const result = await inspectSslCertificate(options, connect);
+	const latencyMs = Math.round(performance.now() - started);
+	let problem;
 	if (result.error) {
-		const description = `SSL Check failed: ${result.error.message}`;
-		logStatus(description, 'fail');
-		await createSslIncident(
-			`${site.name} SSL connection error!`,
-			description,
-			'disrupted'
-		);
-		return {ok:false,latencyMs:Math.round(performance.now()-started),reason:description,publications:incidentManager.takePublications?.() || []};
-	}
-
-	const validTo = new Date(result.certificate.valid_to);
-	const daysUntilExpiration = Math.round((validTo - new Date()) / (1000 * 60 * 60 * 24));
-	if (!Number.isFinite(daysUntilExpiration) || daysUntilExpiration < threshold) {
-		const description = `SSL Check failed: Certificate expires in ${daysUntilExpiration} days`;
-		logStatus(description, 'fail');
-		await createSslIncident(
-			`${site.name} SSL certificate expiring soon!`,
-			description,
-			'notice'
-		);
+		problem = { title: `${site.name} SSL connection error!`, reason: `SSL Check failed: ${result.error.message}`, severity: 'disrupted' };
 	} else {
-		logStatus('SSL Check successful', 'success');
-		await resolveSslIncident();
+		const validTo = new Date(result.certificate.valid_to);
+		const days = Math.round((validTo - new Date()) / (1000 * 60 * 60 * 24));
+		// A certificate that ends soon still works, so it is a notice. It never becomes an outage by itself.
+		if (validTo <= new Date()) problem = { title: `${site.name} SSL certificate has expired!`, reason: 'SSL Check failed: Certificate has expired', severity: 'disrupted' };
+		else if (!Number.isFinite(days) || days < threshold) problem = { title: `${site.name} SSL certificate expiring soon!`, reason: `SSL Check failed: Certificate expires in ${days} days`, severity: 'notice' };
 	}
-	return {ok:Number.isFinite(daysUntilExpiration) && daysUntilExpiration >= threshold,latencyMs:Math.round(performance.now()-started),publications:incidentManager.takePublications?.() || []};
+	logStatus(problem ? problem.reason : 'SSL Check successful', problem ? 'fail' : 'success');
+	const outcome = { ok: !problem, latencyMs, ...(problem ? { reason: problem.reason, severity: problem.severity } : {}) };
+	if (dependencies.dryRun ?? config.testMode) {
+		console.log(chalk.yellow(`  [TEST MODE] Would ${problem ? 'create or update incident' : 'resolve incident if existing'}: ssl-certificate`));
+		return { ...outcome, publications: [] };
+	}
+	logStatus(`Taking action: ${problem ? 'create or update incident' : 'resolve incident if existing'}`, problem ? 'fail' : 'success');
+	return publishResult(outcome, manager => problem ? manager.createOrUpdateIncident('ssl-certificate', problem.title, problem.reason, problem.severity, site)
+		: manager.resolveIncidentIfExisting('ssl-certificate', site), dependencies);
 }
 
 export default sslMonitor;

@@ -55,8 +55,9 @@ export function toolRunner(directory, secrets = []) {
     try {
       if (name === 'read_file') {
         const file = inside(input.path); if (!file || !fs.statSync(file).isFile() || file.includes(path.sep + '.git' + path.sep)) return 'Not found.';
-        const lines = fs.readFileSync(file, 'utf8').split('\n'), start = Math.max(1, Number(input.start) || 1), end = Math.min(lines.length, Number(input.end) || start + 199, start + 199);
-        return clean(lines.slice(start - 1, end).map((line, index) => `${start + index}: ${line.slice(0, 400)}`).join('\n').slice(0, 12000));
+        // Mask the whole file first. A part of it can hold the middle of a key without its first line.
+        const lines = clean(fs.readFileSync(file, 'utf8')).split('\n'), start = Math.max(1, Number(input.start) || 1), end = Math.min(lines.length, Number(input.end) || start + 199, start + 199);
+        return lines.slice(start - 1, end).map((line, index) => `${start + index}: ${line.slice(0, 400)}`).join('\n').slice(0, 12000);
       }
       if (name === 'list_dir') {
         const dir = inside(input.path); if (!dir || !fs.statSync(dir).isDirectory()) return 'Not found.';
@@ -73,12 +74,12 @@ export function toolRunner(directory, secrets = []) {
             const full = path.join(current, entry.name);
             if (entry.isDirectory()) { walk(full); continue; }
             if (!entry.isFile() || fs.statSync(full).size > 400 * 1024) continue;
-            const lines = fs.readFileSync(full, 'utf8').split('\n');
-            for (let index = 0; index < lines.length && out.length < 30; index++) if (pattern.test(lines[index])) out.push(`${path.relative(root, full)}:${index + 1}: ${lines[index].trim().slice(0, 200)}`);
+            const source = fs.readFileSync(full, 'utf8'), lines = source.split('\n'); let masked;
+            for (let index = 0; index < lines.length && out.length < 30; index++) if (pattern.test(lines[index].slice(0, 2000))) { masked ||= clean(source).split('\n'); out.push(`${path.relative(root, full)}:${index + 1}: ${masked[index].trim().slice(0, 200)}`); }
           }
         };
         fs.statSync(start).isDirectory() ? walk(start) : null;
-        return clean(out.join('\n') || 'No matches.');
+        return out.join('\n') || 'No matches.';
       }
     } catch (error) { return 'Tool error: ' + error.message.slice(0, 100); }
     return 'Unknown tool.';
@@ -127,13 +128,15 @@ export function unitText(inv, unit, definitions, maxChars = 24000) {
   return `File: ${unit.file}\n${spots ? `Hot spots from a pattern pass:\n${spots}\n` : ''}\n${body}${extra.length ? '\n\n' + extra.join('\n\n') : ''}`;
 }
 
-export function chooseUnits(inv, hits, { changed = null, limit = 60 } = {}) {
-  const byFile = new Map();
+// recheck: files with an open AI finding. They come first, or nobody finds out that the finding is fixed.
+export function chooseUnits(inv, hits, { changed = null, limit = 60, recheck = [] } = {}) {
+  const byFile = new Map(), again = new Set(recheck);
+  for (const file of again) byFile.set(file, { file, hot: [], entry: false });
   for (const hit of hits) { if (!byFile.has(hit.file)) byFile.set(hit.file, { file: hit.file, hot: [], entry: false }); byFile.get(hit.file).hot.push(hit); }
   for (const point of inv.entry_points) { if (!byFile.has(point.file)) byFile.set(point.file, { file: point.file, hot: [], entry: false }); byFile.get(point.file).entry = true; }
   let units = [...byFile.values()].filter(unit => !changed || changed.has(unit.file) || unit.hot.length);
   if (changed) units = units.filter(unit => changed.has(unit.file));
-  units.sort((a, b) => b.hot.length - a.hot.length || Number(b.entry) - Number(a.entry) || a.file.localeCompare(b.file));
+  units.sort((a, b) => Number(again.has(b.file)) - Number(again.has(a.file)) || b.hot.length - a.hot.length || Number(b.entry) - Number(a.entry) || a.file.localeCompare(b.file));
   return units.slice(0, limit);
 }
 

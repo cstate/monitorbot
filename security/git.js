@@ -10,7 +10,7 @@ const safeUrl = /^(?:https:\/\/|ssh:\/\/|git@)[\w.@:/~+-]+$/;
 // The checkout is untrusted input. Hooks are off, submodules and LFS are never fetched,
 // and git never asks for a password.
 function environment(repo, secret, extra = {}) {
-  const env = { PATH: process.env.PATH, HOME: process.env.HOME || '/tmp', GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1', GIT_CONFIG_NOSYSTEM: '1',
+  const env = { PATH: process.env.PATH, HOME: process.env.HOME || '/tmp', GIT_TERMINAL_PROMPT: '0', GIT_LFS_SKIP_SMUDGE: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_LITERAL_PATHSPECS: '1',
     GIT_ALLOW_PROTOCOL: 'https:ssh:file', LC_ALL: 'C', ...extra };
   const config = [['core.hooksPath', '/dev/null'], ['submodule.recurse', 'false'], ['protocol.file.allow', 'user'], ['core.fsmonitor', 'false'], ['advice.detachedHead', 'false']];
   if (repo.auth_kind === 'token' && secret) {
@@ -31,6 +31,14 @@ export function remoteUrl(repo) {
   if (repo.auth_kind === 'local') return 'file://' + path.resolve(repo.url);
   return repo.url;
 }
+// The host that receives the credentials, with its protocol. A folder on this server has none.
+export function remoteHost(repo) {
+  if (repo.auth_kind === 'local') return '';
+  const short = repo.url.match(/^[^/@]+@([^:/]+):/);
+  if (short) return 'ssh://' + short[1].toLowerCase();
+  const url = new URL(repo.url);
+  return `${url.protocol}//${url.host.toLowerCase()}`;
+}
 export function validateRemote(repo) {
   if (repo.auth_kind === 'app') {
     if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\.git$/.test(repo.url)) throw new SecurityError(400, 'A GitHub repository uses an https://github.com/owner/name.git address.');
@@ -47,7 +55,30 @@ export function validateRemote(repo) {
 }
 
 export class Git {
-  constructor({ timeout = 120000, binary = 'git' } = {}) { Object.assign(this, { timeout, binary }); }
+  constructor({ timeout = 120000, binary = 'git', maxCheckoutMb = Number(process.env.MONITORBOT_SECURITY_MAX_CHECKOUT_MB) || 5000 } = {}) { Object.assign(this, { timeout, binary, maxCheckoutMb }); }
+
+  // A repository must not fill the disk, because the whole service needs room to save its state.
+  // Look at the free space while git writes, and stop git when the checkout grows too large.
+  async guard(directory, signal, work) {
+    const parent = path.dirname(directory); fs.mkdirSync(parent, { recursive: true });
+    const free = () => { const { bavail, blocks, bsize } = fs.statfsSync(parent); return { free: bavail * bsize, least: Math.min(1e9, blocks * bsize * 0.05) }; };
+    const start = free().free, controller = new AbortController();
+    let reason = null;
+    const look = () => {
+      const now = free();
+      if (now.free < now.least) reason = 'The disk of this server is almost full, so the repository was not read.';
+      else if (start - now.free > this.maxCheckoutMb * 1e6) reason = `The repository is larger than ${this.maxCheckoutMb} MB. Set MONITORBOT_SECURITY_MAX_CHECKOUT_MB to allow more.`;
+      if (reason) controller.abort();
+    };
+    look(); if (reason) throw new SecurityError(507, reason, 'checkout_too_large');
+    const timer = setInterval(look, 200);
+    try { return await work(AbortSignal.any([controller.signal, ...(signal ? [signal] : [])])); }
+    catch (error) {
+      if (!reason) throw error;
+      fs.rmSync(directory, { recursive: true, force: true });
+      throw new SecurityError(507, reason, 'checkout_too_large');
+    } finally { clearInterval(timer); }
+  }
 
   async available() { try { await run(this.binary, ['--version']); return true; } catch { return false; } }
 
@@ -72,15 +103,16 @@ export class Git {
 
   // Latest commit of a branch on the remote, with no clone.
   async head(repo, secret) {
-    const out = await this.git(['ls-remote', remoteUrl(repo), `refs/heads/${repo.default_branch}`, 'HEAD'], { repo, secret });
+    const out = await this.git(['ls-remote', remoteUrl(repo), `refs/heads/${repo.default_branch}`], { repo, secret });
     const lines = out.trim().split('\n').filter(Boolean).map(line => line.split('\t'));
-    const branch = lines.find(([, ref]) => ref === `refs/heads/${repo.default_branch}`) || lines[0];
-    if (!branch) throw new SecurityError(404, `Branch ${repo.default_branch} was not found.`);
+    const branch = lines.find(([, ref]) => ref === `refs/heads/${repo.default_branch}`);
+    if (!branch) throw new SecurityError(404, `Branch ${repo.default_branch} was not found.`, 'branch_missing');
     return branch[0];
   }
 
   // Shallow clone or update. Returns the commit now checked out.
-  async fetch(repo, secret, directory, { signal } = {}) {
+  fetch(repo, secret, directory, { signal } = {}) { return this.guard(directory, signal, limited => this.update(repo, secret, directory, limited)); }
+  async update(repo, secret, directory, signal) {
     const url = remoteUrl(repo);
     if (fs.existsSync(path.join(directory, '.git'))) {
       await this.git(['fetch', '--depth', '1', '--no-tags', '--no-recurse-submodules', url, repo.default_branch], { cwd: directory, repo, secret, signal });
@@ -101,7 +133,7 @@ export class Git {
       fs.mkdirSync(directory, { recursive: true });
       await this.git(['init', '--quiet'], { cwd: directory, signal });
     }
-    await this.git(['fetch', '--quiet', '--depth', '1', '--no-tags', '--no-recurse-submodules', remoteUrl(repo), ...[...new Set(shas)]], { cwd: directory, repo, secret, signal });
+    await this.guard(directory, signal, limited => this.git(['fetch', '--quiet', '--depth', '1', '--no-tags', '--no-recurse-submodules', remoteUrl(repo), ...[...new Set(shas)]], { cwd: directory, repo, secret, signal: limited }));
   }
 
   // Write the regular files of a commit into a folder. entries: [{ from, to }]: read `from` at the commit, write it as `to`.
