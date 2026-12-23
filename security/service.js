@@ -372,7 +372,7 @@ export class SecurityService {
     const title = `${name}: ${worst.title}${findings.length > 1 ? ` and ${findings.length - 1} more` : ''}`.slice(0, 200);
     try { await this.events?.enqueue('security.finding', { severity: worst.severity, repo: name, count: findings.length, title }); } catch (error) { this.logger.error('Alert failed: ' + error.message); }
     try { this.notify?.('security.finding', { id: `${worst.id}:${worst.last_seen}`, title, severity: worst.severity, repo: name, ...(findings.length === 1 ? { findingId: worst.id } : {}) }); } catch { /* push is best effort */ }
-    if ((alerts.page_oncall || exploited) && this.oncall) await this.oncall.pageOnCall({ title }).catch(() => {});
+    if ((alerts.page_oncall || exploited) && this.oncall) await this.oncall.pageOnCall({ title, agent: 'cState Security' }).catch(() => {});
   }
 
   // ---------- scans ----------
@@ -729,7 +729,7 @@ export class SecurityService {
     const send = async (severity, count, title, findingId) => {
       await this.events?.enqueue('security.finding', { severity, repo: repo.name, count, title });
       try { this.notify?.('security.finding', { id: `${scan.id}:${severity}`, title, severity, repo: repo.name, ...(findingId ? { findingId } : {}) }); } catch { /* push is best effort */ }
-      if (alerts.page_oncall && this.oncall) { try { await this.oncall.pageOnCall({ title }); notes.push('paged on call'); } catch (error) { notes.push('page failed: ' + String(error.message).slice(0, 80)); } }
+      if (alerts.page_oncall && this.oncall) { try { await this.oncall.pageOnCall({ title, agent: 'cState Security' }); notes.push('paged on call'); } catch (error) { notes.push('page failed: ' + String(error.message).slice(0, 80)); } }
       notes.push(title);
     };
     // An advisory on a package the code does not use stays in the list but does not push, unless it is a known exploited one.

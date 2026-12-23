@@ -22,9 +22,10 @@ import {SlackApp} from './integrations/slack.js';
 import {Coordination} from './response/coordination.js';
 import {Maintenance} from './response/maintenance.js';
 import { OnCall } from './response/oncall.js';
-import { createDelivery, createCloudWebhook, cloudNotifier } from './response/delivery.js';
+import { createDelivery, createCloudWebhook, cloudNotifier, teamNotifier } from './response/delivery.js';
 import { Asks } from './api/asks.js';
 import { Skills } from './api/skills.js';
+import { DeviceAlerts } from './api/devices.js';
 import { ComponentService } from './api/components.js';
 import { Subscribers } from './response/subscribers.js';
 import { createSubscriberDelivery } from './response/subscriber-delivery.js';
@@ -48,12 +49,15 @@ if (fs.existsSync(legacyState) && !fs.existsSync(incidentState)) fs.copyFileSync
 const team=new TeamAccess({store,config:apiConfig.team});
 const subscribers = new Subscribers({ store, config: apiConfig.subscriptions, dryRun: config.testMode,
   deliver: createSubscriberDelivery({ targets: apiConfig.subscriptions.targets }) });
-const events = new EventDispatcher({ store, targets: apiConfig.outbound, dryRun: config.testMode, subscribers, siteURL: apiConfig.subscriptions.siteURL });
+const events = new EventDispatcher({ store, targets: apiConfig.outbound, dryRun: config.testMode, subscribers, siteURL: apiConfig.subscriptions.siteURL, dashboardURL: apiConfig.dashboardURL });
 const records = new RecordService({ store, deployer: new Deployer(), dryRun: config.testMode, events });
 // Optional hosted-backend webhook: asks and pages reach the native apps through it.
 const cloudNotify=cloudNotifier({send:createCloudWebhook({url:apiConfig.cloudWebhookUrl,secret:apiConfig.cloudWebhookSecret,dryRun:config.testMode}),members:()=>store.data.oncall?.members || {}});
-const oncall = new OnCall({store,dryRun:config.testMode,deliver:createDelivery(),notify:cloudNotify});
-const asks=new Asks({store,notify:cloudNotify});
+// Asks and pages also go to the chat channels and webhooks that want them.
+const teamNotify=teamNotifier({cloud:cloudNotify,events,store,members:()=>store.data.oncall?.members || {}});
+const oncall = new OnCall({store,dryRun:config.testMode,deliver:createDelivery(),notify:teamNotify});
+const asks=new Asks({store,notify:teamNotify});
+const devices=new DeviceAlerts({store,events});
 const skills=new Skills(apiConfig.skills);
 const coordination=new Coordination({store,records,oncall});
 const maintenance=new Maintenance({store,records,events});
@@ -88,7 +92,7 @@ process.once('SIGINT', () => { stop().then(() => process.exit(0)); });
 try {
   if (apiConfig.enabled) {
     if (!Number.isInteger(apiConfig.port) || apiConfig.port < 1 || apiConfig.port > 65535) throw new Error('Invalid API port.');
-    server = createApiServer({ config: apiConfig, records, runtime, store, oncall,components,subscribers,publicMetrics,coordination,maintenance,slack,upstreams,team,workers,asks,skills,security,limits:plan });
+    server = createApiServer({ config: apiConfig, records, runtime, store, oncall,components,subscribers,publicMetrics,coordination,maintenance,slack,upstreams,team,workers,asks,skills,security,devices,limits:plan });
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(apiConfig.port, apiConfig.host, resolve); });
     console.log(`MonitorBot API listening on ${apiConfig.host}:${apiConfig.port} (dry-run: ${config.testMode}).`);
   }

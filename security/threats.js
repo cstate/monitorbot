@@ -118,6 +118,8 @@ export class News {
     // Software and packages: the version decides, so look at once and do not wait for the next round.
     const used = matches.filter(entry => entry.type !== 'supplier'); if (!used.length || !item.exploited) return;
     this.s.store.main.watch.last_at = null;
-    try { this.s.notify?.('security.finding', { id: 'news:' + item.id, title: `In the news: ${item.title}`.slice(0, 180), severity: 'info', repo: used[0].where?.[0] || used[0].name }); } catch { /* push is best effort */ }
+    const title = `In the news: ${item.title}`.slice(0, 180), repo = used[0].where?.[0] || used[0].name;
+    this.s.events?.enqueue('security.finding', { severity: 'info', repo, count: used.length, title }).catch?.(() => {});
+    try { this.s.notify?.('security.finding', { id: 'news:' + item.id, title, severity: 'info', repo }); } catch { /* push is best effort */ }
   }
 }

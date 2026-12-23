@@ -135,18 +135,18 @@ export class OnCall {
     requireValue(route,'No paging route accepts this page. Add an on-call route without monitor filters.',409);
     return this.page({title:input.title.trim(),detail:input.detail,agent:input.agent,scheduleId:route.scheduleId});
   }
-  async transition(id,action,memberId,principal){serviceAccess(principal,'respond');let resolved=false;const page=await this.change(()=>{
+  async transition(id,action,memberId,principal){serviceAccess(principal,'respond');let resolved=false,acknowledged=false;const page=await this.change(()=>{
     const page=this.data.pages[id];requireValue(page,'Page not found.',404);
     requireValue(['acknowledge','resolve'].includes(action),'Unknown page action.');
     if(action==='acknowledge'){
       if(principal?.memberId&&principal.role!=='owner')requireValue(memberId===principal.memberId,'Acknowledge as your own member identity.',403);
       requireValue(this.data.members[memberId],'Choose the acknowledging member.');
-      if(page.status!=='resolved'){page.status='acknowledged';page.acknowledgedBy=memberId;page.acknowledgedAt=this.now();}
+      if(page.status!=='resolved'){acknowledged=page.status==='triggered';page.status='acknowledged';page.acknowledgedBy=memberId;page.acknowledgedAt=this.now();}
     }else if(page.status!=='resolved'){
       page.status='resolved';page.resolvedAt=this.now();resolved=true;
       for(const id of page.recipients)this.enqueue(id,'page.resolved',`Resolved: ${page.title}`,`page:${page.id}:resolved`,page.id);
     }return page;
-  });if(resolved)this.emit('page.resolved',page);return page;}
+  });if(resolved)this.emit('page.resolved',page);if(acknowledged)this.emit('page.acknowledged',page);return page;}
   async result(monitor,result){
     if(typeof result?.ok!=='boolean')return;
     const open=Object.values(this.data.pages).filter(p=>p.monitorId===monitor.id&&p.status!=='resolved');

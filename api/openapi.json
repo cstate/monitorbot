@@ -1323,6 +1323,101 @@
         "x-required-scope": "agent"
       }
     },
+    "/v1/devices/alerts": {
+      "post": {
+        "summary": "Report a device problem or its end. MonitorBot sends it to the chat channels and webhooks that get device alerts",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "device": {
+                    "type": "string",
+                    "maxLength": 120
+                  },
+                  "deviceId": {
+                    "type": "string",
+                    "maxLength": 120
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "battery",
+                      "heat",
+                      "storage",
+                      "network",
+                      "offline",
+                      "update",
+                      "other"
+                    ]
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "problem",
+                      "ok"
+                    ],
+                    "default": "problem"
+                  },
+                  "title": {
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  "detail": {
+                    "type": "string",
+                    "maxLength": 1000
+                  }
+                },
+                "required": [
+                  "device",
+                  "kind",
+                  "title"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Accepted. duplicate is true when the same report came in the last 6 hours, or for ok without a problem",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "accepted": {
+                      "type": "boolean"
+                    },
+                    "duplicate": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "accepted",
+                    "duplicate"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "503": {
+            "description": "Device alerts are unavailable"
+          }
+        },
+        "x-required-scope": "agent"
+      }
+    },
     "/v1/skills": {
       "get": {
         "summary": "List the agent skills of this server. Every signed-in principal, including viewer and agent.",

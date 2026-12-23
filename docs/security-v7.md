@@ -555,7 +555,7 @@ The cState Cloud webhook gets `security.finding`, `security.scan` and `security.
 
 Pull request checks send no alert and no push. They only post their check to GitHub.
 
-Outbound event targets (`events` list of a target) can ask for `security.finding`, `security.scan`, `security.digest` and `security.fix_pr.opened`. The last one carries `{"repo", "finding", "severity", "title", "url", "number", "branch"}`.
+Outbound event targets (`events` list of a target) can ask for `security.finding`, `security.response`, `security.scan`, `security.digest` and `security.fix_pr.opened`, or for the group `security`. [Chat alerts](../README.md#chat-alerts) post them to Slack, Discord, Telegram and others. A page or an ask from cState Security goes only to a channel with this group. `security.finding` with severity `info` is a news item about software you use. The last one carries `{"repo", "finding", "severity", "title", "url", "number", "branch"}`.
 
 ## Scan rules
 

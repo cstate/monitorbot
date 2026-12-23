@@ -1,5 +1,6 @@
 import nodemailer from 'nodemailer';
 import {createHmac} from 'node:crypto';
+import {chatText,isChat,sendChatMessage,targetProblem} from '../integrations/chat-alerts.js';
 
 const xml=value=>String(value).replace(/[<>&"']/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&apos;'}[c]));
 export function createDelivery({env=process.env,fetchImpl=fetch,mailTransport}={}){
@@ -38,13 +39,14 @@ export function createDelivery({env=process.env,fetchImpl=fetch,mailTransport}={
   };
 }
 
-export async function sendChat(target,event,fetchImpl=fetch){
-  const text=event.title || `${event.type}: ${JSON.stringify(event.data)}`;
-  const payload=target.kind==='discord'?{content:text,allowed_mentions:{parse:[]}}
-    : target.kind==='teams'?{type:'message',attachments:[{contentType:'application/vnd.microsoft.card.adaptive',content:{$schema:'http://adaptivecards.io/schemas/adaptive-card.json',type:'AdaptiveCard',version:'1.4',body:[{type:'TextBlock',text,wrap:true}]}}]}
-    : {text};
-  if(!['slack','discord','teams','google-chat','webhook'].includes(target.kind))throw new Error('Unknown chat integration.');
-  const response=await fetchImpl(target.url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(target.kind==='webhook'?event:payload),redirect:'error',signal:AbortSignal.timeout(15000)});
+// One plain message to a managed subscriber. Alerts go through api/events.js instead.
+export async function sendChat(target,event,fetchImpl=fetch,env=process.env){
+  if(isChat(target)){
+    const problem=targetProblem({...target,id:target.id || 'chat'},env);if(problem)throw new Error('Chat target is not usable: '+problem+'.');
+    return sendChatMessage(target,chatText(target,event.title || event.type),{fetchImpl,env,timeoutMs:15000});
+  }
+  if(target.kind!=='webhook')throw new Error('Unknown chat integration.');
+  const response=await fetchImpl(target.url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(event),redirect:'error',signal:AbortSignal.timeout(15000)});
   if(!response.ok)throw new Error('Chat delivery failed.');
 }
 
@@ -91,5 +93,17 @@ export function cloudNotifier({send,members=()=>({})}){
     const page=event.startsWith('page.'),all=members(),ids=page?memberIds || subject.recipients || []:Object.keys(all);
     send({event,id:subject.id,title:subject.title,detail:subject.detail || '',...(page?{}:{hasDetail:Boolean(subject.detail)}),...(subject.recordId?{recordId:subject.recordId}:{}),...securityFields(subject),target:page?'oncall':'all',
       user_emails:[...new Set(ids.map(id=>all[id]?.email).filter(Boolean))]}).catch(()=>{});
+  };
+}
+// Asks and pages reach the native apps through cState Cloud, and chat channels and signed webhooks through the outbox.
+// The outbox never gets the detail of an ask or a page: it can hold commands. Security events enter the outbox themselves.
+export function teamNotifier({cloud=()=>{},events,store,members=()=>({}),logger=console}){
+  return (event,subject,memberIds)=>{
+    if(event!=='page.acknowledged')cloud(event,subject,memberIds);
+    if(!/^(ask|page)\./.test(event)||events.dryRun)return;
+    const name=id=>members()[id]?.name || id,shared={id:subject.id,title:subject.title,...(subject.agent?{agent:subject.agent}:{})};
+    const data=event.startsWith('page.')?{...shared,status:subject.status,monitorId:subject.monitorId ?? null,people:(memberIds || subject.recipients || []).map(name),escalated:!!memberIds,...(subject.acknowledgedBy?{by:name(subject.acknowledgedBy)}:{})}
+      : {...shared,kind:subject.kind,state:subject.state,device:subject.device ?? null,hasDetail:!!subject.detail,expiresAt:new Date(subject.expiresAt).toISOString(),...(subject.answeredBy?{by:subject.answeredBy}:{})};
+    store.exclusive(async()=>{await events.enqueue(event,data);store.save();}).catch(error=>logger.error(`The ${event} alert was not queued: ${error.message}`));
   };
 }

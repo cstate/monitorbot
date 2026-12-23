@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { requireValue } from '../api/errors.js';
+import { chatKinds } from '../integrations/chat-alerts.js';
 
 const hash = value => createHash('sha256').update(String(value)).digest('hex');
 const DAY = 86400000;
@@ -209,7 +210,7 @@ export class Subscribers {
   }
   async managed(input) {
     this.assertEnabled();
-    requireValue(['email', 'sms', 'slack', 'discord', 'teams', 'google-chat', 'webhook'].includes(input.channel), 'Unsupported managed subscription channel.');
+    requireValue(['email', 'sms', ...chatKinds, 'webhook'].includes(input.channel), 'Unsupported managed subscription channel.');
     requireValue(input.consent === true, 'Confirm consent before activating a managed subscription.');
     if (input.channel === 'email') requireValue(emailPattern.test(input.email) && input.email.length <= 254, 'Invalid email.');
     else if (input.channel === 'sms') requireValue(/^\+[1-9]\d{6,14}$/.test(input.phone), 'Use an international phone number.');

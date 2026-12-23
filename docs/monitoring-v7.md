@@ -127,13 +127,7 @@ Monitoring failures route through configured rules to one open page per monitor;
 
 ## Chat notifications
 
-Existing signed generic webhooks remain supported. `MONITORBOT_OUTBOUND_HOOKS` also accepts native Slack, Discord, Teams and Google Chat webhook targets with `kind`. Native chat webhooks do not need a separate cState signing secret. Subscribe them to `monitor.state.changed` and/or `record.published`; the persistent event queue retries failures.
-
-```json
-[{"id":"operations","kind":"slack","url":"https://hooks.slack.com/services/REPLACE","events":["monitor.state.changed","record.published"]}]
-```
-
-For one Slack channel, `MONITORBOT_SLACK_WEBHOOK_URL` is enough. Slack targets send Block Kit messages for check failures, recoveries and incident opened/updated/resolved, keep their order, retry up to 8 times and never block checks. See [Slack alerts](../README.md#slack-alerts) for setup, message examples and error handling.
+MonitorBot posts to Slack, Discord, Telegram, Teams, Google Chat, Mattermost and ntfy, and sends signed JSON to your own webhooks. [Chat alerts](../README.md#chat-alerts) has the setup, the event groups and the error rules.
 
 ## Verification
 

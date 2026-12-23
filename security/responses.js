@@ -464,6 +464,7 @@ export class Responses {
     const autonomy = this.s.store.main.settings.autonomy;
     if (autonomy.mode === 'learning' && autonomy.acts_from && Date.parse(autonomy.acts_from) <= now) {
       autonomy.mode = 'auto'; this.s.log('autonomy changed', 'auto', { id: 'cState' }, 'The learning week is over');
+      this.s.events?.enqueue('security.response', { title: 'cState now acts on its own. Change this under Setup.', severity: 'info' }).catch?.(() => {});
       try { this.s.notify?.('security.response', { id: 'autonomy:' + autonomy.acts_from, title: 'cState now acts on its own. Change this under Setup.', severity: 'info' }); } catch { /* best effort */ }
       this.s.store.save();
     }

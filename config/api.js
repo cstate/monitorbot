@@ -4,12 +4,18 @@ function json(name, fallback) {
   try { return process.env[name] ? JSON.parse(process.env[name]) : fallback; }
   catch { throw new Error(`${name} must contain valid JSON.`); }
 }
-// MONITORBOT_SLACK_WEBHOOK_URL is the short form of a Slack outbound target:
-// check failures/recoveries and incident changes post to that channel.
-function withSlackWebhook(targets) {
-  const url = (process.env.MONITORBOT_SLACK_WEBHOOK_URL || '').trim();
-  if (!url || !Array.isArray(targets) || targets.some(target => target?.id === 'slack-alerts')) return targets;
-  return [...targets, { id: 'slack-alerts', kind: 'slack', url }];
+const setting = name => (process.env[name] || '').trim();
+// The short form of a chat target: one address for each provider, as "<kind>-alerts".
+// MONITORBOT_ALERT_EVENTS chooses what they post, for example "all" or "checks,incidents,security".
+function withChatAlerts(targets) {
+  if (!Array.isArray(targets)) return targets;
+  const events = setting('MONITORBOT_ALERT_EVENTS').split(',').map(name => name.trim()).filter(Boolean), short = [];
+  for (const [kind, name] of [['slack', 'MONITORBOT_SLACK_WEBHOOK_URL'], ['discord', 'MONITORBOT_DISCORD_WEBHOOK_URL'], ['teams', 'MONITORBOT_TEAMS_WEBHOOK_URL'],
+    ['google-chat', 'MONITORBOT_GOOGLE_CHAT_WEBHOOK_URL'], ['mattermost', 'MONITORBOT_MATTERMOST_WEBHOOK_URL'], ['ntfy', 'MONITORBOT_NTFY_URL']]) if (setting(name)) short.push({ kind, url: setting(name) });
+  if (setting('MONITORBOT_NTFY_URL') && setting('MONITORBOT_NTFY_TOKEN')) short.find(target => target.kind === 'ntfy').tokenEnv = 'MONITORBOT_NTFY_TOKEN';
+  if (setting('MONITORBOT_TELEGRAM_BOT_TOKEN') || setting('MONITORBOT_TELEGRAM_CHAT_ID')) short.push({ kind: 'telegram', tokenEnv: 'MONITORBOT_TELEGRAM_BOT_TOKEN', chat: setting('MONITORBOT_TELEGRAM_CHAT_ID'),
+    ...(setting('MONITORBOT_TELEGRAM_THREAD_ID') ? { thread: setting('MONITORBOT_TELEGRAM_THREAD_ID') } : {}) });
+  return [...targets, ...short.map(target => ({ id: `${target.kind}-alerts`, ...target, ...(events.length ? { events } : {}) })).filter(target => !targets.some(other => other?.id === target.id))];
 }
 export default {
   enabled: process.env.MONITORBOT_API_ENABLED === 'true',
@@ -26,7 +32,9 @@ export default {
   slack: {enabled:process.env.MONITORBOT_SLACK_ENABLED==='true',signingSecret:process.env.MONITORBOT_SLACK_SIGNING_SECRET,teamId:process.env.MONITORBOT_SLACK_TEAM_ID,appId:process.env.MONITORBOT_SLACK_APP_ID,users:json('MONITORBOT_SLACK_USERS', {})},
   mailSources: json('MONITORBOT_MAIL_SOURCES', []),
   integrations: json('MONITORBOT_ALERT_SOURCES', []),
-  outbound: withSlackWebhook(json('MONITORBOT_OUTBOUND_HOOKS', [])),
+  outbound: withChatAlerts(json('MONITORBOT_OUTBOUND_HOOKS', [])),
+  // The address of the console, for the link in alerts about pages, asks, security and devices.
+  dashboardURL: setting('MONITORBOT_DASHBOARD_URL') || undefined,
   cloudWebhookUrl: (process.env.MONITORBOT_CLOUD_WEBHOOK_URL || '').trim(),
   cloudWebhookSecret: process.env.MONITORBOT_CLOUD_WEBHOOK_SECRET || '',
   // Agent skills are on by default. MONITORBOT_SKILLS=off (or false, 0) is the opt-out.

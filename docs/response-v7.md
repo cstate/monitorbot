@@ -69,6 +69,28 @@ Set `MONITORBOT_CLOUD_WEBHOOK_URL` and `MONITORBOT_CLOUD_WEBHOOK_SECRET` to send
 
 `event` is `ask.created`, `ask.answered`, `page.triggered` or `page.resolved`. Ask events use `target: "all"` with the email of every on-call member. Page events use `target: "oncall"` with the emails of the page recipients; an escalation sends `page.triggered` again for the added members. `detail` is an empty string when absent. The header `X-CState-Signature: sha256=<hex>` is the HMAC-SHA256 of the exact body with the secret. Delivery never delays the API response: one attempt with a 5-second limit, then two retries, then the event is dropped and logged. No event is sent in dry-run mode. Page events come from the on-call service, so monitor pages, Slack pages and agent pages all emit them.
 
+### Chat channels and webhooks
+
+Asks and pages also go to [chat alerts](../README.md#chat-alerts). The group `pages` posts `page.triggered`, `page.acknowledged` and `page.resolved`. The group `asks` posts `ask.created` and `ask.answered`, and only to a channel that names it. A signed webhook gets these events when its `events` list names them. The payload has the title, agent, device and state, the names of the paged people, and `hasDetail`. It never has the detail or an email address. `page.acknowledged` does not go to the hosted backend.
+
+## Device alerts
+
+A Mac, a phone or a script can report a device problem. MonitorBot tells the channels and webhooks that get the group `devices`.
+
+`POST /v1/devices/alerts` with `{device, kind, title, deviceId?, state?, detail?}` answers 202 `{accepted, duplicate}`. It needs the agent role or above.
+
+- `kind` is `battery`, `heat`, `storage`, `network`, `offline`, `update` or `other`.
+- `state` is `problem` (default) or `ok`. `ok` posts only after a problem.
+- The same report counts once until the state changes or 6 hours pass. Send `deviceId` when two devices can have the same name.
+- `device` and `deviceId` have up to 120 characters, `title` up to 200 and `detail` up to 1000.
+
+```sh
+curl https://monitor.example.com/v1/devices/alerts -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"device":"Build Mac","kind":"storage","title":"Build Mac has 4 GB free"}'
+```
+
+A server in [server watch](security-v7.md) does this itself. It posts when no report came for 6 hours, and again with the next report.
+
 ## Agent skills
 
 An agent skill is a folder with a `SKILL.md` at its root (YAML frontmatter with `name` and `description`, then instructions) and optional text files. MonitorBot holds the skills that belong to its environment, such as runbooks for these servers and these monitors. The cState apps and coding agents read them from the server that they are about. Skills are private state; nothing is published.

@@ -125,7 +125,7 @@ export class Servers {
     const first = !server.baseline;
     if (first) server.baseline = { keys: report.keys.map(key => `${key.user} ${key.fingerprint}`), users: report.users.map(user => user.name), jobs: Object.fromEntries(report.jobs.map(job => [job.file, job.sum])), drops: report.drops.map(drop => this.place(drop.file)), root: report.root };
     if (before) this.changes(server, before, report);
-    this.all.touch(server.id); this.settle(server, this.settings(server));
+    this.all.touch(server.id); this.quiet(server); this.settle(server, this.settings(server));
     const packages = JSON.stringify([report.packages, report.runtimes, report.container_versions]);
     const digest = hash(packages), due = server.digest !== digest || !server.matched_at || this.s.now() - server.matched_at > this.s.store.main.settings.watch_minutes * 60000;
     // The first look reads hundreds of advisories. The server gets its answer now and the look runs on.
@@ -266,11 +266,14 @@ export class Servers {
     try { for (const server of this.all.all()) if (server.report && !server.paused && !this.looking.has(server.id)) await this.match(server).catch(error => this.s.logger.error(`Advisory check for ${server.name} failed: ${error.message}`)); this.silence(); }
     finally { this.matching = false; }
   }
-  silence() {
-    for (const server of this.all.all()) {
-      const silent = server.last_report_at && !server.paused && this.s.now() - Date.parse(server.last_report_at) > 6 * 3600000;
-      this.s.assets.reconcile(this.asset(server), ['silent'], silent ? [{ rule: 'silent', key: 'report', severity: 'medium', title: `${server.name} sends no reports`, detail: `The last report came at ${server.last_report_at}. ${server.error || ''}`.trim(), fix: server.source === 'ssh' ? 'Check that the runner is on and can reach the server over SSH.' : 'Check the timer cstate-report on the server.' }] : []);
-    }
+  silence() { for (const server of this.all.all()) this.quiet(server); }
+  // A server that stops sending reports is a device alert, and so is its first report after that.
+  quiet(server) {
+    const silent = server.last_report_at && !server.paused && this.s.now() - Date.parse(server.last_report_at) > 6 * 3600000;
+    const { opened, fixed } = this.s.assets.reconcile(this.asset(server), ['silent'], silent ? [{ rule: 'silent', key: 'report', severity: 'medium', title: `${server.name} sends no reports`, detail: `The last report came at ${server.last_report_at}. ${server.error || ''}`.trim(), fix: server.source === 'ssh' ? 'Check that the runner is on and can reach the server over SSH.' : 'Check the timer cstate-report on the server.' }] : []);
+    const tell = (state, title, detail) => this.s.events?.enqueue('device.alert', { device: server.name, kind: 'offline', state, title, ...(detail ? { detail } : {}) }).catch?.(() => {});
+    if (opened.length) tell('problem', `${server.name} sends no reports`, `The last report came at ${server.last_report_at.slice(0, 16).replace('T', ' ')} UTC.`);
+    else if (fixed.length && !server.paused) tell('ok', `${server.name} sends reports again`);
   }
 }
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased chat alerts — 2026-12-23
+
+- Chat alerts now go to Discord, Telegram, Microsoft Teams, Google Chat, Mattermost and ntfy as well as Slack, with the same content, order and retry rules. Each has a short setting, for example `MONITORBOT_DISCORD_WEBHOOK_URL`. See [Chat alerts](README.md#chat-alerts).
+- New event groups: `checks`, `incidents`, `pages`, `devices`, `asks`, `security` and `all`. `MONITORBOT_ALERT_EVENTS` chooses them for the short settings; `events` of a target takes them too. Without a choice, a channel gets the first four.
+- On-call pages (with escalation and acknowledgement), agent asks and their answers, automatic security responses and news about software you use now reach chat channels and webhooks. Messages never hold the detail of an ask, a page or a finding.
+- New `POST /v1/devices/alerts` for device problems such as a low battery. A watched server posts when it stops sending reports and when it starts again.
+- `monitorbot alerts-test` sends a test message to every channel. `monitorbot doctor` reports `alerts` instead of `slackWebhook`. `slack-test` still works.
+- **Changed:** Discord, Teams and Google Chat targets without `events` no longer get `monitor.run.completed`. An invalid one is turned off with a log line; before, it stopped the server at startup. After 8 failed attempts the message is dropped; before, it stayed in the queue.
+- **Changed:** on-call pages from security scans name `cState Security` as their agent.
+
 ## Unreleased security scanning — 2026-12-15
 
 - New module: MonitorBot watches code repositories for security problems. Off by default; set `MONITORBOT_SECURITY_ENABLED=true`. Contract and routes: [docs/security-v7.md](docs/security-v7.md). Plan: `cstate-pages/plans/023-cstate-security.md`.

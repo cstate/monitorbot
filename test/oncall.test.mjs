@@ -75,7 +75,7 @@ test('SMTP, ntfy, phone and chat providers receive their documented delivery env
  assert.equal(sent[0].to,member.email);assert.equal(requests[0].headers.Priority,'urgent');
  assert.match(requests[1].body.get('Twiml'),/&lt;down&gt;/);
  for(const kind of ['slack','discord','teams','google-chat','webhook'])await sendChat({kind,url:'https://hooks.example/'+kind},{title:'API down',type:'incident'},async(url,options)=>{requests.push({url:String(url),...options});return{ok:true};});
- assert.equal(JSON.parse(requests.find(r=>r.url.endsWith('/discord')).body).content,'API down');
+ assert.equal(JSON.parse(requests.find(r=>r.url.endsWith('/discord?wait=true')).body).content,'API down');
  assert.equal(JSON.parse(requests.find(r=>r.url.endsWith('/teams')).body).attachments[0].content.type,'AdaptiveCard');
 });
 test('monitor failures route a single page, recovery resolves it, and HTTP control API works',async t=>{

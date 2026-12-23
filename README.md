@@ -29,7 +29,7 @@ The cState MonitorBot is a Node.js-based monitoring tool that checks the status 
 *   **Color-Coded Output:** Uses `chalk` to provide clear and informative color-coded output in the console.
 *   **Incident Report Format:** Generates cState v6/v7-compatible incident Markdown with `section: issue` and `automated: true` frontmatter.
 *   **cState v7 Records:** Can optionally write experiment records to `content/experiments` without changing component health.
-*   **Slack Alerts:** Posts check failures, recoveries and incident changes to a Slack channel through an incoming webhook. See [Slack alerts](#slack-alerts).
+*   **Chat Alerts:** Posts checks, incidents, on-call pages, agent approvals, security findings and device problems to Slack, Discord, Telegram, Teams, Google Chat, Mattermost and ntfy. See [Chat alerts](#chat-alerts).
 *   **Security scanning (off by default):** Watches your code repositories for advisories in the packages you ship, outdated packages, secrets and known bad patterns. With your own AI key it also reads the code and reports findings that a second pass confirmed. Set `MONITORBOT_SECURITY_ENABLED=true`. See [docs/security-v7.md](docs/security-v7.md).
 *   **Extensible, e.g. for staff notifications (your own)**: Can act as push service for notifications if extended with custom code.
 
@@ -412,90 +412,92 @@ Generic hooks accept `{"action":"record.create","record":{...}}` or `{"action":"
 
 ### Outbound integrations
 
-`MONITORBOT_OUTBOUND_HOOKS='[{"id":"automation","url":"https://hooks.example/events","secret":"<random-secret>","events":["record.published","monitor.run.completed"]}]'` sends signed JSON envelopes `{id,type,data}`. Receivers verify the same timestamp/delivery/body HMAC convention and deduplicate delivery ids. Destinations are fixed operator configuration and must use HTTPS. The outbox survives restarts and retries five times with backoff; failed events remain in private state for operator inspection. The outbox holds 1,000 events. When it is full, the oldest event of the target with the longest backlog is dropped with one log line, so a dead receiver never stops checks or publishing. Delivery failures do not roll back already-published content. No webhooks are sent in dry-run mode. Slack has native support: see [Slack alerts](#slack-alerts). Other notification services can be connected through an adapter that verifies the signature and translates this envelope.
+`MONITORBOT_OUTBOUND_HOOKS='[{"id":"automation","url":"https://hooks.example/events","secret":"<random-secret>","events":["record.published","monitor.run.completed"]}]'` sends signed JSON envelopes `{id,type,data}`. Receivers verify the same timestamp/delivery/body HMAC convention and deduplicate delivery ids. Destinations are fixed operator configuration and must use HTTPS. The outbox survives restarts and retries five times with backoff; failed events remain in private state for operator inspection. The outbox holds 1,000 events. When it is full, the oldest event of the target with the longest backlog is dropped with one log line, so a dead receiver never stops checks or publishing. Delivery failures do not roll back already-published content. No webhooks are sent in dry-run mode. Chat providers have native support: see [Chat alerts](#chat-alerts). `events` also takes the group names listed there. `ask.*`, `page.*`, `device.alert` and `security.*` are sent only to a target that names them. Other notification services can be connected through an adapter that verifies the signature and translates this envelope.
 
-### Slack alerts
+<a id="slack-alerts"></a>
 
-MonitorBot can post check failures, recoveries and incident changes to one Slack channel. A status page is optional: a team can use Slack alone.
+### Chat alerts
+
+MonitorBot posts alerts to Slack, Discord, Telegram, Microsoft Teams, Google Chat, Mattermost and ntfy. Use one channel or several. A status page is optional.
 
 **Set up**
 
-1. In Slack, open [api.slack.com/apps](https://api.slack.com/apps), select **Create New App** → **From scratch**, and pick your workspace. Turn on **Incoming Webhooks**, select **Add New Webhook to Workspace**, and choose the channel. Copy the webhook URL. It starts with `https://hooks.slack.com/services/`. Slack's guide: [Sending messages using incoming webhooks](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/).
-2. Paste the URL into MonitorBot's private `.env` file. With `monitorbot start --directory <directory>`, that is `<directory>/.env`. With Docker Compose, it is the `.env` file that `docker-compose.yml` loads as `env_file`.
+1. Get an address from your provider and put it in MonitorBot's private `.env` file. With `monitorbot start --directory <directory>`, that is `<directory>/.env`. With Docker Compose, it is the `.env` file that `docker-compose.yml` loads as `env_file`.
+
+   | Provider | Setting | Where to get it |
+   | --- | --- | --- |
+   | Slack | `MONITORBOT_SLACK_WEBHOOK_URL` | [api.slack.com/apps](https://api.slack.com/apps): make an app, turn on **Incoming Webhooks**, add one to the channel. [Guide](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/) |
+   | Discord | `MONITORBOT_DISCORD_WEBHOOK_URL` | Channel settings → **Integrations** → **Webhooks**. For a thread, add `?thread_id=<id>` to the URL |
+   | Telegram | `MONITORBOT_TELEGRAM_BOT_TOKEN` and `MONITORBOT_TELEGRAM_CHAT_ID` | Make a bot with [@BotFather](https://t.me/BotFather) and add it to the group. The chat id is a number (groups start with `-`) or a public `@name`. Optional: `MONITORBOT_TELEGRAM_THREAD_ID` for a topic |
+   | Teams | `MONITORBOT_TEAMS_WEBHOOK_URL` | In the channel, open **Workflows** and choose the template that posts to a channel when a webhook request arrives |
+   | Google Chat | `MONITORBOT_GOOGLE_CHAT_WEBHOOK_URL` | Space settings → **Apps & integrations** → **Webhooks** |
+   | Mattermost | `MONITORBOT_MATTERMOST_WEBHOOK_URL` | **Integrations** → **Incoming Webhooks** |
+   | ntfy | `MONITORBOT_NTFY_URL`, for example `https://ntfy.sh/my-topic` | Any topic, on ntfy.sh or your own server. Optional: `MONITORBOT_NTFY_TOKEN` for a protected topic. Everyone who knows a public topic can read it |
+
+2. Choose what to post. Without this setting, a channel gets `checks`, `incidents`, `pages` and `devices`.
 
    ```sh
-   MONITORBOT_SLACK_WEBHOOK_URL=https://hooks.slack.com/services/T0000/B0000/XXXXXXXX
-   # Optional: adds a "View incident" or "Open status page" link to each message.
-   MONITORBOT_PUBLIC_SITE_URL=https://status.example.com
+   MONITORBOT_ALERT_EVENTS=all
+   # Or only some groups: MONITORBOT_ALERT_EVENTS=checks,incidents,security
    ```
 
-3. Send a test message: `monitorbot slack-test --directory <directory>`. With Docker Compose: `docker compose exec monitorbot node bin/monitorbot.mjs slack-test`. The command prints Slack's error code if Slack refuses the message.
-4. Set `TESTMODE=false` and restart MonitorBot. Dry-run mode (`TESTMODE=true`) sends no Slack messages.
+3. Optional: add links to the messages.
 
-The webhook URL lets anyone post to the channel. Keep it in `.env` only. MonitorBot never writes it to logs. `monitorbot doctor` adds `slackWebhook: true` to its checks when the URL is valid.
+   ```sh
+   MONITORBOT_PUBLIC_SITE_URL=https://status.example.com
+   MONITORBOT_DASHBOARD_URL=https://monitor.example.com/dashboard
+   ```
 
-**Messages**
+4. Send a test message to every channel: `monitorbot alerts-test --directory <directory>`. With Docker Compose: `docker compose exec monitorbot node bin/monitorbot.mjs alerts-test`. Each message lists the groups that the channel gets. If a provider refuses, the command prints its reason.
+5. Set `TESTMODE=false` and restart MonitorBot. Dry-run mode (`TESTMODE=true`) sends nothing.
 
-Each message is a Slack Block Kit message with a plain-text fallback for notifications. It shows a headline, the service, the state, the time (in each reader's own Slack time zone), the severity for incidents, the incident summary when one exists, and a link when `MONITORBOT_PUBLIC_SITE_URL` is set.
+A webhook URL or a bot token lets anyone post to the channel. Keep it in `.env` only. MonitorBot never writes it to logs. `monitorbot doctor` adds `alerts: true` to its checks when every channel setting is valid.
 
-| Event | Headline | State | Link |
-| --- | --- | --- | --- |
-| A check fails | 🔴 Check failed: Public API | Down | Status page |
-| A check recovers | 🟢 Check recovered: Public API | Up | Status page |
-| An incident opens | 🟠 Incident opened: Public API check failed | Open | Incident page |
-| An incident gets an update | 🔵 Incident updated: Public API check failed | Open | Incident page |
-| An incident resolves | ✅ Incident resolved: Public API is back online! | Resolved | Incident page |
-| A resolved incident opens again | 🟠 Incident reopened: … | Open | Incident page |
-| Maintenance is scheduled, starts or ends | 🛠️ Maintenance scheduled / started: … ✅ Maintenance completed: … | Scheduled, In progress, Completed | Incident page |
+**Groups**
 
-Example plain-text fallback for an opened incident:
+| Group | What it posts | On without a setting |
+| --- | --- | --- |
+| `checks` | 🔴 Check failed, 🟢 Check recovered. Local checks, remote workers and heartbeats | Yes |
+| `incidents` | 🟠 Incident opened or reopened, 🔵 updated, ✅ resolved, 🛠️ maintenance | Yes |
+| `pages` | 📟 On-call page with the people it paged, escalation, 👀 acknowledged, ✅ resolved | Yes |
+| `devices` | 🔌 A watched server stops or starts sending reports, and [device alerts](docs/response-v7.md#device-alerts) such as a low battery | Yes |
+| `asks` | 🤖 An AI agent needs approval or has a question, and the answer | No |
+| `security` | 🚨 Findings in code, servers, hosts and suppliers, automatic responses, failed scans, the digest, fix pull requests | No |
 
-```text
-🟠 Incident opened: Public API check failed · Open · Service: Public API · 2026-12-07 19:18 UTC · https://status.example.com/issues/2026-12-07-http-status-public-api-…/
+- `asks` and `security` are private to responders and to people with the security permission. A chat channel can have other readers, so name these groups yourself, or use `all`.
+- A message never holds the detail of an ask, a page or a finding. An ask can hold commands. Open cState to read it and to answer.
+- A page or an ask that comes from cState Security also needs the `security` group.
+- One failure is not told twice. A failed check that pages somebody posts "Check failed". The page itself posts only when it escalates or is acknowledged.
+- `monitor.run.completed` never goes to chat.
+
+A message shows a headline, the subject, the state, the time, the severity when there is one, a short summary and a link. The incident link is `<MONITORBOT_PUBLIC_SITE_URL>/issues/<file name>/`, Hugo's default address for cState incident files. A link to `localhost` is left out, because nobody else can open it. Mentions such as `@everyone` or `<!channel>` in names and titles notify nobody.
+
+**More channels**
+
+The settings above are the short form of a target in `MONITORBOT_OUTBOUND_HOOKS`. Use the long form for a second channel, or for different groups in each channel:
+
+```sh
+MONITORBOT_OUTBOUND_HOOKS='[{"id":"team","kind":"discord","url":"https://discord.com/api/webhooks/…"},{"id":"sec","kind":"slack","url":"https://hooks.slack.com/services/…","events":["security","asks"]},{"id":"phone","kind":"telegram","tokenEnv":"MY_BOT_TOKEN","chat":"-1001234567890","events":["pages"]}]'
 ```
 
-The Block Kit version of the same message:
-
-```text
-🟠 Incident opened: Public API check failed
-Service              State
-Public API           Open
-Time                 Severity
-today at 19:18       Disrupted
-View incident · cState Monitor
-```
-
-The incident link is `<MONITORBOT_PUBLIC_SITE_URL>/issues/<file name>/`, Hugo's default address for cState incident files. Check results link to the status page itself. Without `MONITORBOT_PUBLIC_SITE_URL`, messages have no link. Mentions such as `<!channel>` in monitor names or titles are escaped and do not notify anyone.
+`kind` is `slack`, `discord`, `telegram`, `teams`, `google-chat`, `mattermost` or `ntfy`. `events` takes group names, `all`, or single event names such as `security.finding`. Telegram and ntfy read their token from the environment variable that `tokenEnv` names. Telegram also takes `thread`, and `api` for your own Bot API server. `MONITORBOT_ALERT_EVENTS` applies only to the short form.
 
 **Delivery and errors**
 
-- Slack messages go through the persistent outbox. A check never waits for Slack, and a Slack failure never fails a check.
-- Messages to one channel keep their order. A message that waits for a retry holds the later messages for that channel.
-- Server errors, timeouts (10 seconds) and network errors are retried with backoff: 2, 4, 8, 16, 32, 64 and 128 seconds, 8 attempts in total (about 4 minutes). After the last attempt, MonitorBot drops the message and logs it.
-- HTTP 429 from Slack waits for the `Retry-After` time before the next attempt.
-- Other Slack errors (`no_service`, `channel_is_archived`, `invalid_payload`, `action_prohibited` and other 4xx answers) do not succeed on retry. MonitorBot drops the message at once and logs the error code. Replace the webhook URL to fix them.
-- An invalid URL (not a URL, not HTTPS, or with a user name or password) turns Slack alerts off with one log line at startup. Monitoring continues.
-- When the outbox is full (1,000 events), the oldest event of the target with the longest backlog is dropped with a log line. Checks are never blocked.
-
-Example log lines:
+- Alerts go through the persistent outbox. A check never waits for a provider, and a provider failure never fails a check.
+- Each channel gets at most one message a second, in order. A message that waits for a retry holds the later ones for that channel only.
+- Server errors, timeouts (10 seconds) and network errors are retried after 2, 4, 8, 16, 32, 64 and 128 seconds. After 8 attempts, MonitorBot drops the message and logs it.
+- HTTP 429 waits for the time that the provider asks for.
+- Other 4xx answers, such as a deleted webhook or a bot outside the group, do not succeed on retry. MonitorBot drops the message and logs the reason.
+- An invalid setting turns that channel off with one log line at startup. Monitoring and the other channels continue.
 
 ```text
 Slack alert to "slack-alerts" failed (HTTP 500 internal_error); retry 2 of 8 in 2 s: Check recovered: Public API
-Slack alert to "slack-alerts" was dropped (HTTP 404 no_service). Check the Slack webhook URL: Check failed: Public API
-Slack alerts for "slack-alerts" are off: the webhook URL must use HTTPS.
+Discord alert to "discord-alerts" was dropped (HTTP 404 Unknown Webhook). Check the Discord webhook URL: Check failed: Public API
+Telegram alerts for "telegram-alerts" are off: the chat must be a number or a public @name.
 ```
 
-**More channels or fewer events**
-
-`MONITORBOT_SLACK_WEBHOOK_URL` is the short form of one `kind: "slack"` target in `MONITORBOT_OUTBOUND_HOOKS`. Use the long form for more channels or to choose events:
-
-```sh
-MONITORBOT_OUTBOUND_HOOKS='[{"id":"ops","kind":"slack","url":"https://hooks.slack.com/services/T0000/B0000/XXXXXXXX","events":["monitor.state.changed"]},{"id":"incidents","kind":"slack","url":"https://hooks.slack.com/services/T0000/B1111/YYYYYYYY","events":["record.published"]}]'
-```
-
-`monitor.state.changed` covers check failures and recoveries. `record.published` covers incidents and maintenance. A Slack target without `events` gets both. Other record types and `monitor.run.completed` are never posted to Slack. Plain `http://` URLs are accepted only for `localhost`, `127.0.0.1` and `[::1]`, for a local mock server during development.
-
-Slack alerts run wherever the MonitorBot server runs: Linux (systemd), Docker Compose, macOS (launchd) and Windows. The cState iPhone, iPad and Mac apps connect to MonitorBot and do not send Slack messages themselves.
+Plain `http://` addresses work only for `localhost`, `127.0.0.1` and `[::1]`, for a mock server during development. The MonitorBot server sends the alerts. The cState apps do not post to chat themselves.
 
 ### Repository publishers
 

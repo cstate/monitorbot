@@ -72,7 +72,7 @@ test('real service, CLI, durable restart, process lock, and Hugo publication', {
   const disabled = await execute(process.execPath, ['index.js'], { cwd: root, env: { ...environment, MONITORBOT_API_ENABLED: 'false' } }).then(() => null, error => error);
   assert.ok(disabled); assert.match(disabled.stderr, /Server mode requires MONITORBOT_API_ENABLED=true/);
   // Optional cross-repository check: the backend's actual files must be accepted by Hugo.
-  const fixture = process.env.CSTATE_V7_FIXTURE || fileURLToPath(new URL('../../../cstate/test/fixtures/v7-index.json', import.meta.url));
+  const fixture = process.env.CSTATE_V7_FIXTURE || fileURLToPath(new URL('../../cstate-pages/test/fixtures/v7-index.json', import.meta.url));
   const theme = process.env.CSTATE_THEME_DIR || (fixture && path.resolve(path.dirname(fixture), '../..'));
   if (theme && spawnSync('hugo', ['version']).status === 0) {
     fs.cpSync(path.join(theme, 'exampleSite'), site, { recursive: true });
