@@ -81,7 +81,7 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
       // Who calls comes first, so requests without a valid token can never use up the limit of a person, a token or a job.
       const authorization = req.headers.authorization || '';
       const holder = authorization?tokens.find(t => equal(authorization, `Bearer ${t.token}`)):await team.principal(req) || team.proxy(req);
-      const principal = authorization&&holder?asPerson(holder,personFrom(req,cloudSecret()),oncall?.data.members):holder;
+      const principal = authorization&&holder?asPerson(holder,personFrom(req,cloudSecret()),oncall?.data?.members):holder;
       const heartbeat = pathname.match(/^\/v1\/heartbeats\/([a-z0-9-]+)\/([^/]+)(?:\/(start|success|fail))?$/), beat = heartbeat && runtime.monitors.find(m => m.id === heartbeat[1] && m.type === 'heartbeat');
       const signed = pathname.match(/^\/v1\/(?:hooks\/[a-z0-9-]+|slack\/commands|auth\/login)$/);
       const known=machineClient?'machine:'+machineClient.id:workerClient?'worker:'+workerClient.id+':'+ip:principal?'principal:'+principal.id:beat&&equal(beat.site.secret,heartbeat[2])?'heartbeat:'+beat.id:null;
