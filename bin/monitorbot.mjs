@@ -39,10 +39,11 @@ export async function main(args=process.argv.slice(2)){
  const {values,positionals}=parseArgs({args:rest,allowPositionals:true,options:{directory:{type:'string'},platform:{type:'string'},json:{type:'boolean'},help:{type:'boolean'}}});
  const directory=path.resolve(values.directory || positionals[0] || process.cwd());
  if(!command||values.help||command==='help'){
-  console.log('cState MonitorBot\n\nmonitorbot demo\nmonitorbot vapid-keys\nmonitorbot user set USER --directory <directory> --role owner\nmonitorbot worker [--once]\nmonitorbot migrate [arguments]\nmonitorbot mail [arguments]\nmonitorbot init [directory]\nmonitorbot start --directory <directory>\nmonitorbot import <provider> --file export.json [--apply]\nmonitorbot service --directory <directory> [--platform darwin|win32|linux]\nmonitorbot doctor --directory <directory>\nmonitorbot alerts-test --directory <directory>\n\nService prints installation commands; it does not register a daemon for you.');return;
+  console.log('cState MonitorBot\n\nmonitorbot demo\nmonitorbot sample --directory <directory>\nmonitorbot vapid-keys\nmonitorbot user set USER --directory <directory> --role owner\nmonitorbot worker [--once]\nmonitorbot migrate [arguments]\nmonitorbot mail [arguments]\nmonitorbot init [directory]\nmonitorbot start --directory <directory>\nmonitorbot import <provider> --file export.json [--apply]\nmonitorbot service --directory <directory> [--platform darwin|win32|linux]\nmonitorbot doctor --directory <directory>\nmonitorbot alerts-test --directory <directory>\n\nService prints installation commands; it does not register a daemon for you.');return;
  }
  if(command==='init'){const result=initialize(directory);console.log(values.json?JSON.stringify(result):`Created ${result.configuration}\nStart: monitorbot start --directory "${directory}"\nOpen ${result.dashboard}\nThe API token is in ${result.environment}.`);return;}
  dotenv.config({path:path.join(directory,'.env'),quiet:true});
+ if(command==='sample'){const {sample}=await import('../setup/sample.js');return sample({directory});}
  if(command==='doctor'){
   // Load the configuration the way `start` does, so dryRun is the value the server would use.
   let config=null;

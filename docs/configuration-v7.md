@@ -31,6 +31,7 @@ Start with `monitorbot init /private/path/status`, then `monitorbot start --dire
 | `MONITORBOT_GITLEAKS_CONFIG`, `MONITORBOT_SECURITY_MAX_CHECKOUT_MB` | `security/gitleaks.toml`; 5000 | [Security scanning](security-v7.md#setup): your own Gitleaks rules, and the largest repository that MonitorBot fetches. |
 | `MONITORBOT_API_RATE_LIMIT` | 120 requests/minute per client | Operator and dedicated worker buckets; ordinary JSON 128 KiB, import/metrics 10 MiB, mail 2 MiB, login/team 8 KiB, worker results 32 KiB. |
 | `MONITORBOT_THEME_ROOT`, `MONITORBOT_DEMO_PORT`, `MONITORBOT_DEMO_SIGNIN`, `MONITORBOT_DEMO_WORKERS` | sibling theme; 8135; false; false | `npm run demo`: temporary API/site/target+SMTP fixtures. Fake sign-in/worker credentials are created only when requested. No service is registered. |
+| `MONITORBOT_SAMPLE_TOKEN`, `MONITORBOT_SAMPLE_PORT`, `MONITORBOT_SAMPLE_DOMAIN` | absent (required); 8145; localhost | `monitorbot sample --directory <directory>`: a made-up company with 30 days of history, for a demo account or a store review. The token needs 32 or more characters and has every permission. Each start builds the data again. Checks, mail and pushes stay in the process. The names of a domain must lead to this machine. Run it without network access when strangers get the token. |
 
 ## API and publication
 
