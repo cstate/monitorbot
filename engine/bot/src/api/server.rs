@@ -497,7 +497,7 @@ impl ApiServer {
                 "recordTypes": RECORD_SECTIONS.iter().map(|(name, _)| V::from(*name)).collect::<V>(),
                 "capabilities": obj! {
                     "subscriptions": s.subscribers.config.get("enabled").truthy(), "metrics": true, "team": s.team.config.get("enabled").truthy(), "asks": true, "alerts": true, "skills": s.skills.enabled, "security": s.security.is_some(),
-                    "deviceAlerts": true, "connectors": true, "personPass": !self.cloud_secret().is_empty(), "oncallRemove": true, "coverDecline": true
+                    "deviceAlerts": true, "connectors": true, "personPass": !self.cloud_secret().is_empty(), "oncallRemove": true, "coverDecline": true, "publish": true, "quiet": true
                 }
             });
         }
@@ -522,6 +522,16 @@ impl ApiServer {
             }
             need!(request.is("PATCH") && !found.has(2), "Method not allowed.", 405);
             return send(200, &s.coordination.update(&found.v(1), &request.json(max_body).await?, principal).await?);
+        }
+        if let Some(found) = re!(r"^\/v1\/quiet(?:\/([a-z0-9-]+))?$").exec(pathname) {
+            if get && !found.has(1) {
+                return send(200, &obj! { "quiet": s.store.get("quiet").or_else(V::arr).filter(|one| one.get("until").num() > js::now()) });
+            }
+            if request.method == "DELETE" && found.has(1) {
+                return send(200, &s.runtime.end_quiet(found.s(1)).await?);
+            }
+            need!(post && !found.has(1), "Method not allowed.", 405);
+            return send(201, &obj! { "quiet": s.runtime.be_quiet(&request.json(max_body).await?, principal).await? });
         }
         if matches!(pathname, "/v1/maintenance" | "/v1/maintenance/calendar") {
             if get {

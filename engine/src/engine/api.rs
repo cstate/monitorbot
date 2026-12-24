@@ -88,7 +88,7 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
         ("GET", ["node"]) => ok(json!({ "id": engine.node().ok().map(|n| n.id()), "name": engine.options.name, "version": crate::VERSION, "engine": true, "kind": KIND, "at": engine.node().ok().filter(|_| who.role == "admin").map(|n| n.addresses()) })),
         ("GET", ["status"]) => ok(json!({ "apiVersion": "1.1", "engine": crate::VERSION, "name": engine.options.name, "kind": KIND, "id": engine.node().ok().map(|n| n.id()), "running": true, "dryRun": false, "scopes": who.scopes(),
             "principal": { "id": who.id, "name": who.name, "role": who.role, "memberId": who.person }, "recordTypes": ["incident"],
-            "capabilities": { "deviceAlerts": true, "direct": engine.node().is_ok(), "library": true, "tryOut": true, "failAfter": true, "trust": true, "care": true, "backups": engine.node().is_ok(), "locations": who.local, "security": false } })),
+            "capabilities": { "deviceAlerts": true, "direct": engine.node().is_ok(), "library": true, "tryOut": true, "failAfter": true, "trust": true, "care": true, "quiet": true, "backups": engine.node().is_ok(), "locations": who.local, "security": false } })),
         ("GET", ["limits"]) => ok(json!({ "monitors": { "used": engine.list()?.len(), "limit": 1000 } })),
 
         // MARK: monitors
@@ -174,6 +174,9 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
         ("POST", ["care", id, "done"]) => { who.need("admin")?; engine.care_done(&id.replace("%3A", ":"))?; done() }
         ("POST", ["numbers"]) => { who.need("admin")?; Ok(reply(201, json!({ "number": engine.add_number(body()?)? }))) }
         ("DELETE", ["numbers", id]) => { who.need("admin")?; engine.remove_number(id)?; done() }
+        ("GET", ["quiet"]) => ok(json!({ "quiet": engine.quiet_times() })),
+        ("POST", ["quiet"]) => { who.need("write")?; let quiet = engine.be_quiet(&body()?, &|s: &Value| sees(s))?; Ok(reply(201, json!({ "quiet": quiet }))) }
+        ("DELETE", ["quiet", id]) => { who.need("write")?; ok(engine.end_quiet(id).await?) }
         ("GET", ["alerting"]) => ok(json!({ "alerting": engine.alerting() })),
         ("PATCH", ["alerting"]) => { who.need("admin")?; ok(json!({ "alerting": engine.set_alerting(body()?)? })) }
         ("GET", ["survive"]) => ok(json!({ "survive": engine.survive(query.get("page").map(|p| p.as_str()).unwrap_or("")).await? })),
@@ -396,10 +399,11 @@ fn asks(engine: &Engine, who: &Caller, all: bool) -> Result<Vec<Value>, Refusal>
         .filter(|a| (all || a["state"] == "pending") && (sees || a["createdBy"] == who.id.as_str())).collect())
 }
 
+const FACTS: [&str; 11] = ["works", "broken", "workaround", "nextUpdate", "impactStart", "impacts", "seenAt", "confirmedAt", "unconfirmed", "falseAlarm", "places"];
 const FIELDS: [&str; 17] = ["cause", "fix", "space", "id", "recordType", "kind", "title", "date", "state", "severity", "pin", "affected", "summary", "body", "scheduledStart", "scheduledEnd", "resolvedAt"];
 fn record(input: Value, old: Option<&Value>) -> Result<Value, Refusal> {
     let Some(fields) = input.as_object() else { return Err(Refusal(400, "Expected a JSON object.".into())) };
-    if let Some(name) = fields.keys().find(|k| !FIELDS.contains(&k.as_str())) { return Err(Refusal(400, format!("\"{name}\" is not a field of an incident."))); }
+    if let Some(name) = fields.keys().find(|k| !FIELDS.contains(&k.as_str()) && !FACTS.contains(&k.as_str())) { return Err(Refusal(400, format!("\"{name}\" is not a field of an incident."))); }
     let mut r = old.cloned().unwrap_or_else(|| json!({ "id": crate::random_token(10), "recordType": "incident", "kind": "incident", "date": iso(now_ms()), "state": "active", "severity": "notice", "pin": false, "affected": [], "summary": "", "body": "", "revision": 0, "resolvedAt": null }));
     if old.is_some() { need!(["id", "date", "recordType"].iter().all(|k| fields.get(*k).is_none_or(|v| v == &r[*k])), "The id, the date and the type of an incident cannot change."); }
     for (k, v) in fields { r[k] = v.clone(); }
@@ -415,6 +419,16 @@ fn record(input: Value, old: Option<&Value>) -> Result<Value, Refusal> {
     let time = |k: &str| r[k].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok());
     need!(time("date").is_some(), "The date must be a time with a time zone.");
     if !r["scheduledStart"].is_null() || !r["scheduledEnd"].is_null() { need!(matches!((time("scheduledStart"), time("scheduledEnd")), (Some(a), Some(b)) if b > a), "The maintenance must end after it starts."); }
+    // The same facts as on the status page. An empty one goes away.
+    need!(["works", "broken", "workaround"].iter().all(|k| r[*k].is_null() || r[*k].as_str().is_some_and(|t| t.chars().count() <= 1000)), "What works, what does not work and the workaround are texts of up to 1000 characters.");
+    for k in ["nextUpdate", "impactStart", "seenAt", "confirmedAt"] { need!(matches!(r[k].as_str(), None | Some("")) && !r[k].is_number() || chrono::DateTime::parse_from_rfc3339(r[k].as_str().unwrap_or("")).is_ok(), "A time needs a time zone."); }
+    need!(["unconfirmed", "falseAlarm"].iter().all(|k| r[*k].is_null() || r[*k].is_boolean()) && (r["places"].is_null() || r["places"].is_string()), "This incident is not valid.");
+    if let Some(parts) = r["impacts"].as_object() {
+        need!(parts.iter().all(|(name, how)| ["notice", "disrupted", "down"].contains(&how.as_str().unwrap_or("")) && r["affected"].as_array().is_some_and(|a| a.iter().any(|n| n == name))), "Give a severity only to the affected components.");
+        if let Some(worst) = ["down", "disrupted", "notice"].into_iter().find(|w| parts.values().any(|v| v == w)) { r["severity"] = json!(worst); }
+    } else { need!(r["impacts"].is_null(), "impacts gives a severity to each component."); }
+    if r["falseAlarm"] == true && r["state"] == "active" { r["state"] = json!("completed"); }
+    if let Some(all) = r.as_object_mut() { all.retain(|k, v| !FACTS.contains(&k.as_str()) || !(v.is_null() || *v == false || *v == "")); }
     r["revision"] = json!(r["revision"].as_i64().unwrap_or(0) + 1);
     r["updatedAt"] = json!(iso(now_ms()));
     r["resolvedAt"] = if r["state"] == "active" { Value::Null } else if r["resolvedAt"].is_null() { json!(iso(now_ms())) } else { r["resolvedAt"].clone() };

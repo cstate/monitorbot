@@ -20,6 +20,8 @@ pub const RECORD_SECTIONS: [(&str, &str); 9] = [
 pub fn record_section(kind: &str) -> Option<&'static str> {
     RECORD_SECTIONS.iter().find(|(name, _)| *name == kind).map(|(_, section)| *section)
 }
+/// What a post can say in fixed places. All of it is optional, so an old post stays valid.
+const FACTS: [&str; 11] = ["works", "broken", "workaround", "nextUpdate", "impactStart", "impacts", "seenAt", "confirmedAt", "unconfirmed", "falseAlarm", "places"];
 const FIELDS: [&str; 14] = ["id", "recordType", "kind", "title", "date", "state", "severity", "pin", "affected", "summary", "body", "scheduledStart", "scheduledEnd", "resolvedAt"];
 
 fn string(value: &V, name: &str, max: usize, empty: bool) -> Result<V> {
@@ -32,7 +34,7 @@ fn time(value: &V) -> f64 {
 /// `previous` and `forced_type` are undefined when there are none.
 pub fn normalize_record(input: &V, previous: &V, forced_type: &V) -> Result<V> {
     need!(input.is_obj(), "Expected a JSON object.");
-    need!(input.keys().iter().all(|key| FIELDS.contains(&&**key)), "Unknown record field.");
+    need!(input.keys().iter().all(|key| FIELDS.contains(&&**key) || FACTS.contains(&&**key)), "Unknown record field.");
     let kind = previous.get("recordType").or(forced_type).or(input.get("recordType")).or("incident");
     need!(kind.as_str().is_some_and(|kind| record_section(kind).is_some()), "Unsupported recordType.");
     need!(input.get("recordType").falsy() || input.get("recordType") == kind, "recordType cannot change.");
@@ -66,9 +68,14 @@ pub fn normalize_record(input: &V, previous: &V, forced_type: &V) -> Result<V> {
         need!(zoned(&start) && zoned(&end) && time(&end) > time(&start), "Maintenance end must follow start, with explicit timezones.");
         window.assign(&obj! { "scheduledStart": start, "scheduledEnd": end });
     }
+    let facts = facts(&value, incident, &date, &affected)?;
+    // The worst part gives the whole post its severity.
+    let severity = ["down", "disrupted", "notice"].iter().find(|one| facts.get("impacts").values().iter().any(|value| value == *one)).map_or(severity, |one| v(*one));
+    let state = if facts.get("falseAlarm").truthy() { v("completed") } else { state };
     let now = now_iso();
+    let marks = marks(previous, &value.get("body").nullish("").text(), &now);
     Ok(obj! {
-        ..window, "id": id, "recordType": &kind, "kind": string(&value.get("kind").nullish(&kind), "kind", 80, false)?,
+        ..window, ..facts, ..(!marks.is_empty()).then(|| obj! { "marks": marks }), "id": id, "recordType": &kind, "kind": string(&value.get("kind").nullish(&kind), "kind", 80, false)?,
         "title": string(&value.get("title"), "title", 300, false)?, "date": date, "state": &state, "severity": severity, "pin": value.get("pin").nullish(false),
         "affected": affected.unique(), "summary": string(&value.get("summary").nullish(""), "summary", 2000, true)?,
         "body": string(&value.get("body").nullish(""), "body", 100_000, true)?, "revision": previous.get("revision").or(0).num() + 1.0,
@@ -77,6 +84,63 @@ pub fn normalize_record(input: &V, previous: &V, forced_type: &V) -> Result<V> {
         // A post that was in the site before Monitor. Only setup/site.rs sets these.
         ..previous.get("file").truthy().then(|| obj! { "file": previous.get("file"), "front": previous.get("front").or_else(V::obj) })
     })
+}
+/// Where each update of the text ends, and its time. An update is new text after the old text. Any other change of the text starts again.
+fn marks(previous: &V, body: &str, now: &str) -> V {
+    let (old, known) = (previous.get("body").text(), previous.get("marks").or_else(V::arr));
+    if previous.falsy() || previous.get("recordType") != "incident" || previous.get("file").truthy() || text::trim(&old).is_empty() || body.contains("{{<") {
+        return V::arr();
+    }
+    let Some(more) = body.strip_prefix(old.as_str()) else { return V::arr() };
+    let made = if known.is_empty() { arr![obj! { "at": previous.get("date"), "end": old.len() as f64 }] } else { known.spread() };
+    if !text::trim(more).is_empty() {
+        made.push(obj! { "at": now, "end": body.len() as f64 });
+        return made;
+    }
+    known
+}
+/// The text with the time of each update, as the status page reads it.
+fn marked_body(record: &V) -> String {
+    let (body, mut made, mut from) = (record.get("body").text(), String::new(), 0);
+    for mark in record.get("marks").or_else(V::arr).list() {
+        let end = mark.get("end").num() as usize;
+        let Some(part) = body.get(from..end) else { return body };
+        made += &format!("{}{} {{{{< track \"{}\" >}}}}", if from > 0 { "\n\n" } else { "" }, text::trim(part), mark.get("at").text());
+        from = end;
+    }
+    made + body.get(from..).unwrap_or("")
+}
+fn facts(value: &V, incident: bool, date: &V, affected: &V) -> Result<V> {
+    let made = V::obj();
+    for key in FACTS {
+        let one = value.get(key);
+        // Null, an empty text and false take a fact away.
+        if one.falsy() {
+            continue;
+        }
+        need!(incident, format!("{key} belongs to an incident."));
+        match key {
+            "works" | "broken" | "workaround" => drop(string(&one, key, 1000, false)?),
+            "unconfirmed" | "falseAlarm" => need!(one.is_bool(), format!("{key} must be boolean.")),
+            "places" => need!(one.as_str().is_some_and(|one| re!(r"^\d{1,3}/\d{1,3}$").test(one)), "places is a text such as 2/3."),
+            "impacts" => {
+                need!(one.is_obj(), "impacts gives a severity to each component.");
+                for (name, severity) in one.entries() {
+                    need!(affected.includes(name.as_ref()), format!("impacts names {name}, but affected does not."));
+                    need!(matches!(severity.s(), "notice" | "disrupted" | "down"), "A severity in impacts is notice, disrupted or down.");
+                }
+                if one.keys().is_empty() {
+                    continue;
+                }
+            }
+            _ => {
+                need!(one.as_str().is_some_and(|one| re!(r"^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$").test(one)) && time(&one).is_finite(), format!("{key} must be an ISO timestamp with timezone."));
+                need!(key != "impactStart" || time(&one) <= time(date), "impactStart is the start of the problem. It cannot be later than the post.");
+            }
+        }
+        made.set(key, one);
+    }
+    Ok(made)
 }
 pub fn record_markdown(record: &V) -> String {
     let front = obj! {
@@ -90,6 +154,14 @@ pub fn record_markdown(record: &V) -> String {
         if matches!(record.get("kind").s(), "maintenance" | "announcement") {
             front.set("informational", true);
             front.set("resolved", true);
+        }
+        for key in FACTS {
+            if record.get(key).truthy() {
+                front.set(key, record.get(key));
+            }
+        }
+        if record.get("falseAlarm").truthy() {
+            front.set("informational", true);
         }
         if record.get("scheduledStart").truthy() {
             front.set("scheduledStart", record.get("scheduledStart"));
@@ -105,7 +177,7 @@ pub fn record_markdown(record: &V) -> String {
     // The date and the unknown settings stay as the person wrote them.
     front.assign(&record.get("front"));
     // JSON is valid YAML frontmatter and cannot be escaped by a quoted title or newline.
-    format!("---\n{}\n---\n\n{}\n", front.json_pretty(), record.get("body").text())
+    format!("---\n{}\n---\n\n{}\n", front.json_pretty(), marked_body(record))
 }
 pub fn content_path(record: &V) -> String {
     if record.get("file").truthy() {

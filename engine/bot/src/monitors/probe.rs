@@ -21,15 +21,18 @@ pub(crate) fn failure_text(error: &Error) -> String {
 /// Each publication reads incident_state.json, publishes and saves it. Checks run at the same time, so their publications wait in line.
 /// When publishing fails, the error carries the result of the check: it still counts, and the people on call still hear of it.
 pub(crate) async fn publish_result(result: V, publish: impl AsyncFnOnce(&IncidentManager) -> Result<()>) -> Result<V> {
+    let work = with_incidents(async |manager| {
+        publish(manager).await?;
+        Ok(obj! { ..&result, "publications": manager.take_publications() })
+    });
+    work.await.map_err(|error: Error| error.with("checkResult", &result))
+}
+/// The incidents of the checks of this server, for one piece of work at a time.
+pub(crate) async fn with_incidents<T>(work: impl AsyncFnOnce(&IncidentManager) -> Result<T>) -> Result<T> {
     thread_local!(static LINE: Rc<tokio::sync::Mutex<()>> = Rc::default());
     let line = LINE.with(Rc::clone);
     let _turn = line.lock().await;
-    let work = async {
-        let manager = IncidentManager::standard()?;
-        publish(&manager).await?;
-        Ok(obj! { ..&result, "publications": manager.take_publications() })
-    };
-    work.await.map_err(|error: Error| error.with("checkResult", &result))
+    work(&IncidentManager::standard()?).await
 }
 /// Milliseconds since `start`, as `Math.round(performance.now() - start)`.
 pub(crate) fn since(start: Instant) -> f64 {

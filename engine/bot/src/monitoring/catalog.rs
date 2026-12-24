@@ -32,6 +32,7 @@ pub fn validate_monitor(input: &V) -> Result<V> {
     need!(get("name").as_str().is_some_and(|name| !text::trim(name).is_empty() && text::len(name) <= 200), "Monitor needs a name.");
     need!(one_of(&get("type"), &MONITOR_TYPES), "Unknown monitor type.");
     need!(get("enabled").is_undefined() || get("enabled").is_bool(), "enabled must be boolean.");
+    need!(get("publish").is_undefined() || ["auto", "ask", "never"].iter().any(|way| get("publish") == *way), "publish is auto, ask or never.");
     let kind = get("type");
     let workers = get("workers");
     if !workers.is_undefined() {

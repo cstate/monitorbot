@@ -4,6 +4,7 @@ pub mod alerts;
 pub mod api;
 pub mod backup;
 pub mod care;
+mod quiet;
 pub mod checks;
 pub mod definition;
 pub mod files;
@@ -201,6 +202,10 @@ impl Engine {
             if let Some(s) = self.states().get_mut(id) { s.offline = true; }
             self.finish(id, at, interval(&site).min(20_000));
             return None;
+        }
+        if result.is_err() && let Some(work) = self.work_on(id) {
+            let mut states = self.states();
+            if let Some(s) = states.get_mut(id).filter(|s| !s.down) { s.held = Some(work); s.fails = 0; s.since = None; s.asked = false; drop(states); self.finish(id, at, interval(&site)); return None; }
         }
         if result.is_err() && self.hold(id, at) { self.finish(id, at, interval(&site).min(20_000)); return None; }
         let sample = Sample { at, ok: result.is_ok(), latency_ms: latency, reason: result.err() };

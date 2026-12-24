@@ -2,6 +2,10 @@
 
 ## Unreleased Alerts you can trust — 2026-12-25
 
+- New for status pages: a check can ask before it writes a post (`publish`: `auto`, `ask` or `never`). The question is an approval, so it reaches your phone. A post that nobody confirmed says so, and "no" makes it a false alarm that does not count. Monitors that you add now ask first. Checks that were there keep `auto`.
+- An incident ends only after the checks pass for two minutes (`clearAfter`). With several workers, two places must see a problem before it becomes an incident.
+- Posts can say what works, what does not, what people can do, when the next news comes, when the problem began, and a severity for each component. When the next news is late, Monitor asks you for it.
+- New: quiet times for work (`/v1/quiet`), in the engine and in MonitorBot. Planned maintenance is quiet too.
 - Added the care list to the engine: certificates against their own lifetime, domains, bills that grew, disks, untested backups and your own dates (`/v1/care`, `/v1/numbers`).
 - New: **Let an agent look** (`POST /v1/security/responses` with a monitor). An agent finds the cause of a failed check and writes a fix. A person approves it, and the same check decides.
 - New in the engine: monitors that depend on another one, one alert when most monitors fail, rings only when a fault lasts, a weekly quiet test of each channel, and rules for the result of a job. See [engine/README.md](engine/README.md#alerts).

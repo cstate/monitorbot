@@ -5,7 +5,7 @@ use crate::{
 };
 
 fn assignment_site(site: &V) -> V {
-    site.deep().without(&["record", "outputMode", "description", "workers"])
+    site.deep().without(&["record", "outputMode", "description", "workers", "publish"])
 }
 /// The start of the id of a record that a worker result makes.
 fn record_prefix(monitor: &V) -> String {
@@ -15,6 +15,7 @@ fn record_prefix(monitor: &V) -> String {
 pub struct WorkerCoordinator {
     pub running: Flag,
     store: Rc<StateStore>,
+    started: f64,
     runtime: Rc<MonitorRuntime>,
     records: Rc<RecordService>,
     workers: V,
@@ -43,7 +44,7 @@ impl WorkerCoordinator {
         for m in runtime.monitors().list() {
             validate(&obj! { ..m.get("site"), "type": m.get("type") })?;
         }
-        Ok(Rc::new(WorkerCoordinator { running: Flag::default(), store, runtime, records, workers, tail: tokio::sync::Mutex::new(()) }))
+        Ok(Rc::new(WorkerCoordinator { started: js::now(), running: Flag::default(), store, runtime, records, workers, tail: tokio::sync::Mutex::new(()) }))
     }
     pub fn data(&self) -> V {
         self.store.get("workerState")
@@ -141,7 +142,7 @@ impl WorkerCoordinator {
                 continue;
             }
             let state = self.data().get("monitors").by(&id).or_else(|| obj! { "cursor": 0 });
-            if now - state.get("at").or(0).num() < self.interval(&m) {
+            if state.get("soon").falsy() && now - state.get("at").or(0).num() < self.interval(&m) {
                 continue;
             }
             if jobs.values().iter().any(|j| j.get("monitorId") == id && j.get("status") != "done" && (j.get("status") == "prepared" || j.get("expires").num() > now)) {
@@ -221,8 +222,25 @@ impl WorkerCoordinator {
         let (ok, warning) = (result.get("ok").truthy(), result.get("severity") == "notice");
         let failures = if ok { 0.0 } else { previous.get("failures").num() + 1.0 };
         let outages = if ok || warning { 0.0 } else { previous.get("outages").nullish(previous.get("failures")).num() + 1.0 };
+        // The newest word of each place. One place alone does not make an incident when there are more of them.
+        let (now, worker) = (result.get("at").num(), job.get("workerId").text());
+        let online = monitor.dig("site.workers").filter(|id| js::now() - self.last_seen(id).or(0).num() < 60000.0).len();
+        let old = now - f64::max(180_000.0, 2.0 * self.interval(monitor) * online.max(1) as f64);
+        let places = V::obj();
+        for (id, place) in previous.get("places").or_else(V::obj).entries() {
+            if place.get("at").num() >= old {
+                places.set(id.as_ref(), place);
+            }
+        }
+        places.set(&*worker, obj! { "ok": ok, "at": now });
+        let failing = places.values().iter().filter(|place| place.get("ok") == false).count();
+        // Right after a start the other places had no time to report. Then one place waits for them.
+        let needed = if js::now() - self.started < 90_000.0 { monitor.dig("site.workers").len() } else { online }.clamp(1, 2);
+        let of = format!("{failing}/{}", online.max(places.keys().len()));
+        let answer = self.store.get("postAnswers").by(&monitor.get("id"));
+        let way = if self.runtime.quiet(monitor).truthy() { v("never") } else { monitor.dig("site.publish").or(config.get("publish")).or("auto") };
         let next = obj! {
-            ..&previous, "at": result.get("at"), "ok": ok, "workerId": job.get("workerId"), "cursor": previous.get("cursor").num() + 1.0, "failures": failures, "outages": outages
+            ..&previous, "places": places, "placesText": &*of, "soon": !ok && failing < needed && monitor.dig("site.workers").len() > 1, "seenAt": if ok { V::Null } else { previous.get("seenAt").or(iso(now)) }, "at": result.get("at"), "ok": ok, "workerId": job.get("workerId"), "cursor": previous.get("cursor").num() + 1.0, "failures": failures, "outages": outages
         };
         let name = monitor.dig("site.name").text();
         let text = |key: &str, fallback: &str| {
@@ -234,13 +252,30 @@ impl WorkerCoordinator {
         let body = |more: String| format!("{}\n\n{more}", record.get("body").text());
         let change = |input: V| obj! { "id": record.get("id"), "expectedRevision": record.get("revision"), "input": input };
         let mut write = V::Null;
+        if ok && open && record.get("recordType") == "incident" && (failing >= needed || {
+            // One good check is not the end. The checks pass for some time first.
+            let (hold, since) = (config.get("clearAfter").nullish(120_000).num(), previous.get("okSince").or(now).num());
+            next.set("okSince", since);
+            self.interval(monitor) < hold && now - since < hold
+        }) {
+            next.assign(&obj! { "failures": previous.get("failures"), "outages": previous.get("outages"), "seenAt": previous.get("seenAt") });
+            return obj! { "next": next, "write": V::Null };
+        }
+        next.set("okSince", V::Null);
         if ok {
+            next.set("waiting", false);
+            if answer.truthy() {
+                self.store.get("postAnswers").delete(&monitor.get("id").text());
+            }
             if open {
-                write = change(obj! { "state": "completed", "body": body(format!("{} Recovered at {}.", text("resolved", "Recovered."), iso(result.get("at").num()))) });
+                write = change(obj! { "state": "completed", "unconfirmed": false, "body": body(format!("{} Recovered at {}.", text("resolved", "Recovered."), iso(result.get("at").num()))) });
             }
             next.assign(&obj! { "recordId": V::Null, "escalated": false });
         } else if previous.get("recordId").falsy() {
-            if failures >= f64::max(1.0, config.get("initialDelay").or(1).num()) {
+            let due = failures >= f64::max(1.0, config.get("initialDelay").or(1).num()) && failing >= needed && way != "never" && answer != "no";
+            let public = way != "ask" || answer == "yes";
+            next.set("waiting", due && !public);
+            if due && public {
                 let mode = monitor.dig("site.outputMode").or(config.get("outputMode")).or("incident").text();
                 let kind_of_record = if record_section(&mode).is_some() { &*mode } else { "incident" };
                 let kind = if matches!(&*mode, "announcement" | "maintenance") { &*mode } else { kind_of_record };
@@ -254,6 +289,18 @@ impl WorkerCoordinator {
                     "id": record_id, "title": format!("{name}{}", if warning { " needs attention" } else { " check failed" }), "recordType": kind_of_record, "kind": kind, "affected": arr![&*name],
                     "state": state, "severity": severity, "body": text("initial", "A check of this system fails.")
                 } };
+                if kind == "incident" {
+                    let input = write.get("input");
+                    input.set("seenAt", next.get("seenAt"));
+                    if online > 1 {
+                        input.set("places", &*of);
+                    }
+                    if answer == "yes" {
+                        input.set("confirmedAt", now_iso());
+                    } else if !warning {
+                        input.set("unconfirmed", true);
+                    }
+                }
                 next.assign(&obj! { "recordId": record_id, "escalated": false });
             }
         } else if open && record.get("recordType") == "incident" {

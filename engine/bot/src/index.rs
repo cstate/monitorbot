@@ -29,6 +29,7 @@ use crate::{
     response::{
         coordination::Coordination,
         delivery::{cloud_events, cloud_notifier, create_cloud_webhook, create_delivery, team_notifier},
+        confirm::Confirm,
         maintenance::Maintenance,
         oncall::OnCall,
         subscriber_delivery::create_subscriber_delivery,
@@ -97,6 +98,7 @@ async fn start() -> Result<i32> {
     let slack = SlackApp::new(store.clone(), records.clone(), oncall.clone(), coordination.clone(), maintenance.clone(), api.slack.clone())?;
     let runtime = MonitorRuntime::new(settings.clone(), store.clone(), events.clone(), oncall.clone(), api.check_env.clone())?;
     let workers = WorkerCoordinator::new(store.clone(), runtime.clone(), records.clone(), api.workers.clone())?;
+    let confirm = Confirm::new(store.clone(), asks.clone(), records.clone(), runtime.clone());
     let components = ComponentService::new(store.clone(), runtime.clone(), Deployer::new()?, dry_run);
     let site_design = SiteDesignService::new(store.clone(), Deployer::new()?, dry_run);
     let public_metrics = PublicMetrics::new(store.clone(), runtime.clone(), Deployer::new()?, dry_run, api.metric_sources.clone(), api.metric_poll_seconds, api.metric_auto_publish)?;
@@ -211,6 +213,7 @@ async fn start() -> Result<i32> {
             start!(events, flush, |_error| "Outbound delivery failed; event remains queued.");
             start!(upstreams, tick, |_error| "Upstream collection failed; previous snapshot retained.");
             start!(slack, flush, |_error| "Slack processing failed; inspect private state.");
+            start!(confirm, tick, |error| format!("A question about a post waits for its next try: {error}"));
             start!(maintenance, tick, |_error| "Maintenance processing failed; inspect private state.");
             start!(oncall, tick, |_error| "On-call processing failed; inspect the private state and delivery configuration.");
             start!(records, tick, |error| format!("A record is not published yet; MonitorBot tries again: {error}"));

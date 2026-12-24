@@ -50,11 +50,19 @@ fn incident_updates(state: &V) -> String {
     if state.get("updates").is_arr() { state.get("updates").join("") } else { String::new() }
 }
 /// `resolved_when`: undefined while the incident is open.
-fn incident_markdown(id: &V, title: &str, description: &str, severity: &V, date: &V, resolved_when: &V, site: &V) -> String {
+/// Who saw the problem, and who confirmed it.
+fn stamps(state: &V) -> String {
+    let mut lines: String = ["seenAt", "confirmedAt"].iter().filter(|key| state.get(key).truthy()).map(|key| format!("\n{key}: {}", state.get(key).text())).collect();
+    for key in ["unconfirmed", "falseAlarm"].iter().filter(|key| state.get(key).truthy()) {
+        lines += &format!("\n{key}: true");
+    }
+    if state.get("falseAlarm").truthy() { lines + "\ninformational: true" } else { lines }
+}
+fn incident_markdown(id: &V, title: &str, description: &str, severity: &V, date: &V, resolved_when: &V, site: &V, state: &V) -> String {
     let resolved_line = if resolved_when.truthy() { format!("\nresolvedWhen: {resolved_when}") } else { String::new() };
     format!(
-        "---\ntitle: {}\ndate: {date}\nresolved: {}{resolved_line}\nseverity: \"{}\"\naffected:\n  - {}\nid: {}\nsection: issue\nautomated: true\n---\n\n{description}",
-        yaml(title), resolved_when.truthy(), incident_severity(severity, "disrupted"), yaml(site.get("name")), yaml(id)
+        "---\ntitle: {}\ndate: {date}\nresolved: {}{resolved_line}\nseverity: \"{}\"\naffected:\n  - {}\nid: {}\nsection: issue\nautomated: true{}\n---\n\n{description}",
+        yaml(title), resolved_when.truthy(), incident_severity(severity, "disrupted"), yaml(site.get("name")), yaml(id), stamps(state)
     )
 }
 fn experiment_markdown(id: &V, title: &str, description: &str, date: &V, state: &V, severity: &V, pin: &V, summary: &str, site: &V) -> String {
@@ -199,6 +207,11 @@ impl IncidentManager {
             _ => return self.write_operational(kind, title, description, site, &mode, false).await,
         }
         let previous = self.state.get(&key).or_else(V::obj);
+        let way = self.choice(site, "publishModes", "publish", kind).or(self.config.get("publish")).or("auto");
+        // A person said that this is a false alarm. It stays so until the checks pass again.
+        if previous.get("denied").truthy() || way == "never" && previous.get("incidentCreated").falsy() {
+            return Ok(());
+        }
         // A notice is a warning, such as a certificate that ends soon. The site works, so a notice never counts towards an outage.
         let severity = incident_severity(&v(severity), "disrupted");
         let warning = severity == "notice";
@@ -207,16 +220,20 @@ impl IncidentManager {
         let state = obj! { ..&previous, "consecutiveFailures": failures, "outageFailures": outage, "lastFailure": js::now(), "updates": previous.get("updates").or_else(V::arr).spread() };
         let now = now_iso();
         let open = state.get("incidentCreated").truthy();
+        state.delete("okSince");
+        state.set("seenAt", previous.get("seenAt").or(if open { V::Undefined } else { v(&*now) }));
+        state.set("about", obj! { "name": site.get("name"), "type": kind, "title": title, "detail": description });
         if !open && failures >= self.config.get("initialDelay").or(1).num().max(1.0) {
-            let id = self.new_record_id(kind, site);
-            state.set("incidentId", &id);
-            state.set("initialIncidentDate", &now);
-            state.set("incidentFile", format!("content/issues/{}-{id}.md", text::cut(&now, 10)));
             state.set("severity", severity);
-            let message = self.message("initial").text().replacen("{{type}}", kind, 1).replacen("{{site.name}}", &site.get("name").text(), 1);
-            state.set("updates", arr![incident_update(&message, &now)]);
-            state.set("incidentCreated", true);
-            return self.publish_incident(&key, &state, title, &V::Undefined, state.clone(), true, site).await;
+            if way == "ask" {
+                state.set("waiting", true);
+                self.state.set(&key, state);
+                return self.save_state();
+            }
+            if !warning {
+                state.set("unconfirmed", true);
+            }
+            return self.open_incident(&key, state, kind, title, site).await;
         }
         if open && warning && state.get("severity") == "down" {
             state.set("severity", "notice");
@@ -230,10 +247,55 @@ impl IncidentManager {
         self.state.set(&key, state);
         self.save_state()
     }
+    async fn open_incident(&self, key: &str, state: V, kind: &str, title: &str, site: &V) -> Result<()> {
+        let (now, id) = (now_iso(), self.new_record_id(kind, site));
+        state.set("incidentId", &id);
+        state.set("initialIncidentDate", &now);
+        state.set("incidentFile", format!("content/issues/{}-{id}.md", text::cut(&now, 10)));
+        let message = self.message("initial").text().replacen("{{type}}", kind, 1).replacen("{{site.name}}", &site.get("name").text(), 1);
+        state.set("updates", arr![incident_update(&message, &now)]);
+        state.set("incidentCreated", true);
+        state.delete("waiting");
+        self.publish_incident(key, &state, title, &V::Undefined, state.clone(), true, site).await
+    }
+    /// The incidents that wait for the word of a person, by their key: open and not confirmed, or not public yet.
+    pub fn questions(&self) -> V {
+        let made = V::obj();
+        for (key, state) in self.state.entries() {
+            if state.get("waiting").truthy() || state.get("incidentCreated").truthy() && state.get("unconfirmed").truthy() {
+                made.set(key.as_ref(), obj! { ..state.get("about"), "waiting": state.get("waiting").truthy() });
+            }
+        }
+        made
+    }
+    /// A person confirms what the checks see, or calls it a false alarm.
+    pub async fn decide(&self, key: &str, yes: bool) -> Result<()> {
+        self.finish_pending(key).await?;
+        let previous = self.state.get(key);
+        let waiting = previous.get("waiting").truthy();
+        if previous.falsy() || !waiting && previous.get("unconfirmed").falsy() {
+            return Ok(());
+        }
+        let (state, now, about) = (previous.spread(), now_iso(), previous.get("about"));
+        let (site, title) = (obj! { "name": about.get("name") }, about.get("title").text());
+        state.set("updates", previous.get("updates").or_else(V::arr).spread());
+        state.delete("unconfirmed");
+        if yes {
+            state.set("confirmedAt", &now);
+            return if waiting { self.open_incident(key, state, &about.get("type").text(), &title, &site).await } else { self.publish_incident(key, &state, &title, &V::Undefined, state.clone(), false, &site).await };
+        }
+        let denied = obj! { "denied": true };
+        if waiting {
+            self.state.set(key, denied);
+            return self.save_state();
+        }
+        state.set("falseAlarm", true);
+        self.publish_incident(key, &state, &title, &v(now), denied, false, &site).await
+    }
     /// Publishes the document of an incident as `state` describes it. `resolved_when`: undefined while it is open.
     async fn publish_incident(&self, key: &str, state: &V, title: &str, resolved_when: &V, next_state: V, create: bool, site: &V) -> Result<()> {
         let (id, severity) = (state.get("incidentId"), state.get("severity"));
-        let content = incident_markdown(&id, title, &incident_updates(state), &severity, &state.get("initialIncidentDate"), resolved_when, site);
+        let content = incident_markdown(&id, title, &incident_updates(state), &severity, &state.get("initialIncidentDate"), resolved_when, site, state);
         let phase = v(if resolved_when.truthy() { "completed" } else { "active" });
         self.publish(key, next_state, content, state.get("incidentFile"), create, publication(&id, title, site, "incident", "incident", &phase, &severity, "")).await
     }
@@ -253,8 +315,20 @@ impl IncidentManager {
             if previous.get("incidentFile").falsy() || previous.get("initialIncidentDate").falsy() {
                 throw!("Open incident state has no path/date; inspect incident_state.json before resolving it.");
             }
-            let now = now_iso();
+            // One good check is not the end. The page says so only when the checks pass for some time. The end is then the first good check.
+            let hold = self.config.get("clearAfter").nullish(120_000).num();
+            let interval = site.get("interval").or_else(|| self.config.get("checkInterval")).or(0).num();
+            let since = previous.get("okSince");
+            if interval < hold && (since.falsy() || js::now() - since.num() < hold) {
+                if since.falsy() {
+                    self.state.set(&key, obj! { ..&previous, "okSince": js::now() });
+                    return self.save_state();
+                }
+                return Ok(());
+            }
+            let now = if since.truthy() { iso(since.num()) } else { now_iso() };
             let state = obj! { ..&previous, "updates": previous.get("updates").or_else(V::arr).spread() };
+            state.delete("unconfirmed");
             prepend_update(&state, &self.message("resolved").text().replacen("{{site.name}}", &name, 1), &now);
             return self.publish_incident(&key, &state, &format!("{name} is back online!"), &v(now), V::obj(), false, site).await;
         }

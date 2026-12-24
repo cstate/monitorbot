@@ -255,6 +255,10 @@ impl MonitorRuntime {
         need!(inputs.is_arr() && !inputs.is_empty() && inputs.len() <= 1000, "Supply 1–1000 monitors.");
         let sites = inputs.list().iter().map(validate_monitor).collect::<Result<Vec<V>>>()?;
         for site in &sites {
+            // A new monitor asks before it tells the world. The owner can choose another way.
+            if site.get("publish").is_undefined() {
+                site.set("publish", "ask");
+            }
             self.check_workers(site)?;
             self.assert_credentials(site, principal)?;
         }
@@ -309,7 +313,7 @@ impl MonitorRuntime {
             let old = || last.is_none_or(|last| js::now() - last.at > self.worker_gap(&site));
             obj! {
                 "id": &id, "type": monitor.get("type"), "name": site.get("name"), "interval": interval, "workers": site.get("workers").or_else(V::arr), "unknown": has_workers(&site) && old(),
-                "paused": site.get("enabled") == false || paused.includes(&id), "last": last.map_or(V::Null, |last| last.to_v())
+                "publish": site.get("publish").or(self.config.get("publish")).or("auto"), "paused": site.get("enabled") == false || paused.includes(&id), "last": last.map_or(V::Null, |last| last.to_v())
             }
         })
     }
@@ -377,7 +381,67 @@ impl MonitorRuntime {
                 }
             })
         }).await?;
+        if !ok && self.quiet(monitor).truthy() {
+            return Ok(());
+        }
         self.oncall.result(monitor, value).await
+    }
+    /// Planned work, or a script that said "I work on this now". While it lasts, a failed check wakes nobody and writes no post.
+    pub fn quiet(&self, monitor: &V) -> V {
+        let (now, name) = (js::now(), monitor.dig("site.name"));
+        let said = self.store.get("quiet").or_else(V::arr).find(|one| one.get("until").num() > now && (one.get("monitors").is_empty() || one.get("monitors").includes(monitor.get("id"))));
+        if said.truthy() {
+            return said;
+        }
+        V::from_list(self.store.get("records").values()).find(|record| {
+            let at = |key: &str| date::parse(&record.get(key).text());
+            record.get("kind") == "maintenance" && record.get("affected").includes(&name) && at("scheduledStart") <= now && now < at("scheduledEnd")
+        })
+    }
+    /// The monitors of a call: ids or names. An empty list means all of them.
+    pub async fn be_quiet(&self, input: &V, principal: &V) -> Result<V> {
+        let (minutes, names, reason) = (input.get("minutes").nullish(30), input.get("monitors").nullish_else(V::arr), input.get("reason").or(""));
+        need!(minutes.is_finite() && (1.0..=1440.0).contains(&minutes.num()), "minutes is 1 to 1440.");
+        need!(names.is_arr() && names.len() <= 1000 && reason.as_str().is_some_and(|reason| text::len(reason) <= 200), "Name the monitors in a list. The reason has up to 200 characters.");
+        let mut ids = Vec::new();
+        for name in names.list() {
+            let wanted = name.text().to_lowercase();
+            let found = self.monitors().find(|m| m.get("id") == wanted.as_str() || m.dig("site.name").text().to_lowercase() == wanted);
+            need!(found.truthy(), format!("There is no monitor \"{name}\"."), 404);
+            ids.push(found.get("id"));
+        }
+        let now = js::now();
+        let one = obj! { "id": crypto::uuid(), "monitors": V::from_list(ids), "until": now + minutes.num() * 60000.0, "reason": reason, "createdAt": now, "by": principal.get("name").or(principal.get("id")).or("local-service") };
+        self.store.exclusive(async {
+            let before = self.store.get("quiet");
+            let kept = before.or_else(V::arr).filter(|one| one.get("until").num() > now);
+            kept.push(&one);
+            self.store.set("quiet", kept);
+            self.store.save().inspect_err(|_| self.store.set("quiet", &before))
+        }).await?;
+        Ok(one)
+    }
+    /// The work is over. Each monitor is checked now, so the answer says what is still down.
+    pub async fn end_quiet(&self, id: &str) -> Result<V> {
+        let one = self.store.get("quiet").or_else(V::arr).find(is(&v(id)));
+        need!(one.truthy(), "This quiet time is over already.", 404);
+        self.store.exclusive(async {
+            let before = self.store.get("quiet");
+            self.store.set("quiet", before.filter(|one| one.get("id") != id));
+            self.store.save().inspect_err(|_| self.store.set("quiet", &before))
+        }).await?;
+        let mut down = Vec::new();
+        for monitor in self.monitors().list() {
+            let mine = one.get("monitors").is_empty() || one.get("monitors").includes(monitor.get("id"));
+            if !mine || monitor.dig("site.enabled") == false || self.store.get("paused").includes(monitor.get("id")) {
+                continue;
+            }
+            self.check(&monitor, false).await;
+            if self.store.samples_of(&monitor.get("id").text()).last().is_some_and(|sample| sample.ok == false) {
+                down.push(monitor.dig("site.name"));
+            }
+        }
+        Ok(obj! { "id": id, "stillDown": V::from_list(down) })
     }
     /// Runs one check. Answers `checked`, `failed` or `skipped`.
     async fn check(&self, monitor: &V, scheduled: bool) -> &'static str {
@@ -393,7 +457,8 @@ impl MonitorRuntime {
         self.last_checked.borrow_mut().insert(id.clone(), now);
         let work = async {
             let kind = monitor.get("type");
-            let result = if kind == "heartbeat" { self.heartbeats.inspect(&site).await? } else { monitors::check(&kind.text(), &site, self.config.get("testMode").truthy()).await? };
+            let site = &if self.quiet(monitor).truthy() { obj! { ..&site, "publish": "never" } } else { site.clone() };
+            let result = if kind == "heartbeat" { self.heartbeats.inspect(site).await? } else { monitors::check(&kind.text(), site, self.config.get("testMode").truthy()).await? };
             self.accept_result(monitor, &result, false, true).await
         };
         let Err(error) = work.await else { return "checked" };

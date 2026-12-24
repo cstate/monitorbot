@@ -26,6 +26,8 @@ fn load() -> Result<V> {
     let defaults = obj! {
         "deployment": obj! { "method": filled("DEPLOYMENT_METHOD").unwrap_or_else(|| "local".into()) }, // local, ftp, git, github, or gitlab
         "outputMode": "incident", // incident, any v7 recordType, announcement, or maintenance
+        "publish": "auto", // auto: a failed check is public at once, as "not confirmed". ask: only after a yes. never: checks write no posts
+        "clearAfter": 120000, // milliseconds that the checks must pass before an incident ends
         "testMode": test_mode(&true.into()), // Dry-run by default; explicitly opt into writes
         "runningMethod": filled("RUNNING_METHOD").unwrap_or_else(|| "cron".into()), // cron, single, or API-only server
         "checkInterval": number("CHECK_INTERVAL", 5000.0), // milliseconds, only for cron running method
