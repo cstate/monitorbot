@@ -9,7 +9,11 @@ use std::time::Duration;
 
 pub const LEVELS: [&str; 5] = ["quiet", "normal", "time-sensitive", "critical", "alarm"];
 const KINDS: [&str; 9] = ["cstate", "slack", "discord", "teams", "google-chat", "mattermost", "telegram", "ntfy", "webhook"];
-const CLOUD: &str = "https://cloud.cstate.app/api/alerts";
+/// `CSTATE_CLOUD_URL` names another cState Cloud, for a company that runs its own.
+fn cloud() -> String {
+    let base = std::env::var("CSTATE_CLOUD_URL").ok().filter(|u| u.starts_with("https://") || u.starts_with("http://127.0.0.1")).unwrap_or_else(|| "https://cloud.cstate.app".into());
+    format!("{}/api/v1/alerts", base.trim_end_matches('/'))
+}
 
 impl Engine {
     /// Opens an alert. The same key while it is open gives the open one, and nobody hears it twice.
@@ -182,10 +186,11 @@ async fn send(http: &reqwest::Client, channel: &Value, alert: &Value, event: &st
         // The person already reacted, so the phones stay quiet.
         "cstate" if event == "alert.acknowledged" => return Ok(()),
         "cstate" => {
-            let base = CLOUD.to_owned();
+            let base = cloud();
+            let message: Option<String> = alert["message"].as_str().map(|m| m.chars().take(2000).collect());
             let key = alert["key"].as_str().or(alert["id"].as_str()).unwrap_or("");
             let request = if event == "alert.resolved" { http.post(format!("{base}/resolve")).body(json!({ "key": key }).to_string()) }
-                else { http.post(base).body(json!({ "title": title, "message": alert["message"], "level": alert["level"], "key": key }).to_string()) };
+                else { http.post(base).body(json!({ "title": title.chars().take(200).collect::<String>(), "message": message, "level": alert["level"], "key": key }).to_string()) };
             request.bearer_auth(config["key"].as_str().unwrap_or("")).header("Accept", "application/json")
         }
         "slack" | "mattermost" => http.post(url).body(json!({ "text": text(if kind == "slack" { "*" } else { "**" }) }).to_string()),

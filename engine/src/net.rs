@@ -7,7 +7,7 @@ use iroh::endpoint::{Connection, Incoming, RecvStream, SendStream, presets};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::net::{Ipv4Addr, SocketAddr};
-use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
+use std::{future::Future, pin::Pin, sync::Arc, time::{Duration, Instant}};
 use tokio::sync::{Mutex, Semaphore};
 
 const ALPN: &[u8] = b"cstate/1";
@@ -42,7 +42,12 @@ pub struct Options {
     pub port: u16,
 }
 
-pub struct Node { endpoint: Endpoint, open: Mutex<HashMap<EndpointId, Connection>>, known: Mutex<HashMap<EndpointId, Vec<SocketAddr>>> }
+pub struct Node { endpoint: Endpoint, open: Mutex<HashMap<EndpointId, Connection>>, known: Mutex<HashMap<EndpointId, Vec<SocketAddr>>>, dials: Mutex<HashMap<EndpointId, Dial>> }
+/// One attempt to connect at a time. It holds when the last one failed.
+type Dial = Arc<Mutex<Option<Instant>>>;
+/// A device that is off must not hold up the questions to the others.
+const DIAL: Duration = Duration::from_secs(12);
+const REST: Duration = Duration::from_secs(8);
 
 impl Node {
     pub async fn start(key: [u8; 32], options: Options, handler: Option<Handler>) -> Result<Arc<Self>> {
@@ -54,7 +59,7 @@ impl Node {
         };
         // Another program can have the port.
         let endpoint = match start(options.port).await { Ok(e) => e, Err(_) if options.port != 0 => start(0).await?, Err(e) => return Err(e) };
-        let node = Arc::new(Self { endpoint, open: Default::default(), known: Default::default() });
+        let node = Arc::new(Self { endpoint, open: Default::default(), known: Default::default(), dials: Default::default() });
         if let Some(handler) = handler {
             let endpoint = node.endpoint.clone();
             tokio::spawn(async move {
@@ -73,7 +78,7 @@ impl Node {
     pub fn id(&self) -> String { self.endpoint.id().to_z32() }
     /// Waits until the relay answers, so that a device outside of this network can find this one.
     pub async fn online(&self, wait: Duration) -> bool { tokio::time::timeout(wait, self.endpoint.online()).await.is_ok() }
-    pub async fn network_changed(&self) { self.open.lock().await.clear(); self.endpoint.network_change().await; }
+    pub async fn network_changed(&self) { self.open.lock().await.clear(); self.dials.lock().await.clear(); self.endpoint.network_change().await; }
     pub async fn close(&self) { self.endpoint.close().await; }
 
     /// Up to three addresses in the local network. They make pairing work without the internet.
@@ -89,7 +94,7 @@ impl Node {
     /// An invitation that another device can use one time: this device, a secret and where it is now.
     pub fn ticket(&self, secret: &[u8; 16]) -> String { Ticket { id: self.endpoint.id(), secret: *secret, addrs: self.addresses() }.to_string() }
 
-    pub async fn remember(&self, ticket: &Ticket) { self.known.lock().await.insert(ticket.id, ticket.addrs.clone()); }
+    pub async fn remember(&self, ticket: &Ticket) { self.dials.lock().await.remove(&ticket.id); self.known.lock().await.insert(ticket.id, ticket.addrs.clone()); }
     /// An address from an earlier connection. It saves the search when both devices are in one network.
     pub async fn hint(&self, id: &str, addrs: &[SocketAddr]) { if let Ok(id) = parse_id(id) && !addrs.is_empty() { self.known.lock().await.entry(id).or_insert_with(|| addrs.to_vec()); } }
     /// The addresses in the local network that the open connection to a device uses.
@@ -104,11 +109,25 @@ impl Node {
     /// The UDP port, to use again at the next start.
     pub fn port(&self) -> u16 { self.endpoint.bound_sockets().iter().find(|a| a.is_ipv4()).map(|a| a.port()).unwrap_or(0) }
 
-    async fn connect(&self, id: EndpointId, fresh: bool) -> Result<Connection> {
-        if !fresh && let Some(open) = self.open.lock().await.get(&id).filter(|c| c.close_reason().is_none()) { return Ok(open.clone()); }
+    async fn live(&self, id: &EndpointId) -> Option<Connection> { self.open.lock().await.get(id).filter(|c| c.close_reason().is_none()).cloned() }
+    /// The open connection, or a new one. `quiet` is a connection that did not answer, so it is not used again.
+    async fn connect(&self, id: EndpointId, quiet: Option<usize>) -> Result<Connection> {
+        let usable = |c: &Connection| Some(c.stable_id()) != quiet;
+        if let Some(open) = self.live(&id).await.filter(usable) { return Ok(open); }
+        let dial = self.dials.lock().await.entry(id).or_default().clone();
+        // The questions that came at the same time wait for one attempt and share its result.
+        let mut failed = dial.lock().await;
+        if let Some(open) = self.live(&id).await.filter(usable) { return Ok(open); }
+        if failed.is_some_and(|at| at.elapsed() < REST) { bail!("The other device does not answer."); }
         let addrs = self.known.lock().await.get(&id).cloned().unwrap_or_default();
         let target = EndpointAddr::from_parts(id, addrs.into_iter().map(TransportAddr::Ip));
-        let connection = self.endpoint.connect(target, ALPN).await.map_err(|e| anyhow!("{e}"))?;
+        // A caller can give up before the end, so the failure counts from the start.
+        *failed = Some(Instant::now());
+        let connection = match tokio::time::timeout(DIAL, self.endpoint.connect(target, ALPN)).await {
+            Ok(Ok(connection)) => connection,
+            other => { *failed = Some(Instant::now()); return Err(match other { Ok(Err(e)) => anyhow!("{e}"), _ => anyhow!("The other device does not answer.") }); }
+        };
+        *failed = None;
         self.open.lock().await.insert(id, connection.clone());
         Ok(connection)
     }
@@ -117,15 +136,15 @@ impl Node {
     pub async fn request(&self, to: &str, request: &Request, timeout: Duration) -> Result<Response> {
         let id = parse_id(to)?;
         if id == self.endpoint.id() { bail!("This is the same device."); }
-        let reused = self.open.lock().await.get(&id).is_some_and(|c| c.close_reason().is_none());
-        if reused && let Ok(Ok(answer)) = tokio::time::timeout(timeout.min(Duration::from_secs(6)), self.exchange(id, request, false)).await { return Ok(answer); }
-        match tokio::time::timeout(timeout, self.exchange(id, request, true)).await {
+        let first = self.live(&id).await;
+        if first.is_some() && let Ok(Ok(answer)) = tokio::time::timeout(timeout.min(Duration::from_secs(6)), self.exchange(id, request, None)).await { return Ok(answer); }
+        match tokio::time::timeout(timeout, self.exchange(id, request, first.map(|c| c.stable_id()))).await {
             Ok(answer) => answer,
             Err(_) => bail!("The other device did not answer in time."),
         }
     }
-    async fn exchange(&self, id: EndpointId, request: &Request, fresh: bool) -> Result<Response> {
-        let connection = self.connect(id, fresh).await?;
+    async fn exchange(&self, id: EndpointId, request: &Request, quiet: Option<usize>) -> Result<Response> {
+        let connection = self.connect(id, quiet).await?;
         let (mut send, mut recv) = connection.open_bi().await?;
         send.write_all(&serde_json::to_vec(request)?).await?;
         send.finish()?;
