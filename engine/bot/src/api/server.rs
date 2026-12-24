@@ -25,7 +25,7 @@ use crate::{
     imports::providers::{preview_import, providers, suggest_service_url},
     integrations::{alerts::AlertReceiver, mail::MailIntake, slack::SlackApp},
     migrations::service::MigrationService,
-    monitoring::{public_metrics::PublicMetrics, upstreams::Upstreams},
+    monitoring::{public_metrics::PublicMetrics, upstreams::Upstreams, vendors::Vendors},
     prelude::*,
     response::{
         coordination::Coordination,
@@ -76,6 +76,7 @@ pub struct Services {
     pub maintenance: Rc<Maintenance>,
     pub slack: Rc<SlackApp>,
     pub upstreams: Rc<Upstreams>,
+    pub vendors: Rc<Vendors>,
     pub team: Rc<TeamAccess>,
     pub workers: Rc<WorkerCoordinator>,
     pub asks: Rc<Asks>,
@@ -452,6 +453,20 @@ impl ApiServer {
             let edit = re!(r"^\/v1\/subscribers\/([\w-]+)$").exec(pathname).filter(|_| request.is("PATCH")).ok_or_else(not_found)?;
             return send(200, &s.subscribers.update(&edit.v(1), &parsed).await?);
         }
+        if let Some(found) = re!(r"^\/v1\/vendors(?:\/([a-z0-9-]+)(?:\/(draft))?)?$").exec(pathname) {
+            let id = found.s(1);
+            return match (request.method.as_str(), id, found.has(2)) {
+                ("GET", "", _) => send(200, &s.vendors.list()),
+                ("GET", "outages", false) => send(200, &s.vendors.outages(&query.first("month").unwrap_or_default())?),
+                ("GET", _, true) => send(200, &obj! { "draft": s.vendors.draft(id)? }),
+                ("POST", "", _) => {
+                    self.monitor_room(1)?;
+                    send(201, &obj! { "vendor": s.vendors.add(&request.json(max_body).await?, principal).await? })
+                }
+                ("DELETE", _, false) if !id.is_empty() => send(200, &s.vendors.remove(id).await?),
+                _ => Err(Error::api(405, "Method not allowed.")),
+            };
+        }
         if pathname == "/v1/upstreams" || pathname.starts_with("/v1/upstreams/") {
             if get && pathname == "/v1/upstreams" {
                 return send(200, &obj! { "components": s.upstreams.list(), "sources": s.upstreams.sources.map(|source| obj! { "id": source.get("id"), "name": source.get("name"), "kind": source.get("kind") }) });
@@ -497,7 +512,7 @@ impl ApiServer {
                 "recordTypes": RECORD_SECTIONS.iter().map(|(name, _)| V::from(*name)).collect::<V>(),
                 "capabilities": obj! {
                     "subscriptions": s.subscribers.config.get("enabled").truthy(), "metrics": true, "team": s.team.config.get("enabled").truthy(), "asks": true, "alerts": true, "skills": s.skills.enabled, "security": s.security.is_some(),
-                    "deviceAlerts": true, "connectors": true, "personPass": !self.cloud_secret().is_empty(), "oncallRemove": true, "coverDecline": true, "publish": true, "quiet": true
+                    "deviceAlerts": true, "connectors": true, "personPass": !self.cloud_secret().is_empty(), "oncallRemove": true, "coverDecline": true, "publish": true, "quiet": true, "vendors": true
                 }
             });
         }
@@ -944,7 +959,7 @@ fn scope_of(request: &Request, principal: &V) -> Option<&'static str> {
         "respond"
     } else if re!(r"^\/v1\/(?:monitors|imports)(?:\/|$)").test(pathname) && pathname != "/v1/monitors/export" && (!get || one) {
         "monitors"
-    } else if re!(r"^\/v1\/(?:subscribers|migrations|upstreams)(?:\/|$)").test(pathname)
+    } else if re!(r"^\/v1\/(?:subscribers|migrations|upstreams|vendors)(?:\/|$)").test(pathname)
         || pathname.starts_with("/v1/connectors/")
         || pathname == "/v1/connectors" && !get
         || re!(r"^\/v1\/monitors\/(?:export|[a-z0-9-]+)$").test(pathname)

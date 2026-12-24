@@ -24,7 +24,7 @@ use crate::{
     },
     config,
     integrations::slack::SlackApp,
-    monitoring::{public_metrics::PublicMetrics, upstreams::Upstreams},
+    monitoring::{public_metrics::PublicMetrics, upstreams::Upstreams, vendors::Vendors},
     prelude::*,
     response::{
         coordination::Coordination,
@@ -103,6 +103,7 @@ async fn start() -> Result<i32> {
     let site_design = SiteDesignService::new(store.clone(), Deployer::new()?, dry_run);
     let public_metrics = PublicMetrics::new(store.clone(), runtime.clone(), Deployer::new()?, dry_run, api.metric_sources.clone(), api.metric_poll_seconds, api.metric_auto_publish)?;
     let upstreams = Upstreams::new(store.clone(), Deployer::new()?, dry_run, api.upstream_sources.clone(), api.upstream_poll_seconds, api.upstream_auto_publish)?;
+    let vendors = Vendors::new(store.clone(), upstreams.clone(), runtime.clone());
     // Plan limits from cState Cloud. A MonitorBot that never received any has none.
     let plan = PlanLimits::new(&store.directory)?;
     // On the Mac of one person the cState app starts this server. The alerts then go through the monitor that has the channels of that person.
@@ -142,6 +143,7 @@ async fn start() -> Result<i32> {
         maintenance: maintenance.clone(),
         slack: slack.clone(),
         upstreams: upstreams.clone(),
+        vendors: vendors.clone(),
         team,
         workers: workers.clone(),
         asks: asks.clone(),
@@ -211,6 +213,7 @@ async fn start() -> Result<i32> {
                 });
             }
             start!(events, flush, |_error| "Outbound delivery failed; event remains queued.");
+            start!(vendors, tick, |error| format!("The look at the vendors failed: {error}"));
             start!(upstreams, tick, |_error| "Upstream collection failed; previous snapshot retained.");
             start!(slack, flush, |_error| "Slack processing failed; inspect private state.");
             start!(confirm, tick, |error| format!("A question about a post waits for its next try: {error}"));

@@ -83,6 +83,23 @@ A signal can carry `count`, `size` (bytes), `age` (seconds), `seconds` and `log`
 
 `GET /v1/survive?page=https://status.example.com` compares the server, DNS and domain of a page with those of the watched websites.
 
+## Posts from checks
+
+These settings are for the server of a status page (MonitorBot).
+
+- `publish` says what a failed check does to the page: `auto` posts at once and says "Nobody has confirmed it yet". `ask` asks you first, as an approval. `never` posts nothing. Set it for all monitors or for one. Monitors from before keep `auto`. New ones start with `ask`.
+- `clearAfter` is how long the checks must pass before the incident ends, in milliseconds. The default is 120000.
+- With several workers, two places must see the problem before it becomes an incident.
+- A post can have `works`, `broken`, `workaround`, `nextUpdate`, `impactStart` and `impacts`.
+- `POST /v1/quiet` with `monitors`, `minutes` and `reason` starts a quiet time. `DELETE /v1/quiet/<id>` ends it and lists what is still down. The engine has it too.
+
+## Vendors
+
+- `GET /v1/vendors` lists the ready sources and the vendors you watch.
+- `POST /v1/vendors` with `{"id": "github"}` starts to watch one. `component`, `affected`, `works`, `broken`, `check` and `public` are optional. Another vendor needs `name` and `page`, and its page must be made with Statuspage.
+- `GET /v1/vendors/<id>/draft` writes the post and publishes nothing.
+- `GET /v1/vendors/outages?month=2026-12` gives the outages of a month, also as CSV.
+
 ## Environment
 
 | Variable | Use |

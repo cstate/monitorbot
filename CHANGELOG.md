@@ -2,6 +2,7 @@
 
 ## Unreleased Alerts you can trust — 2026-12-25
 
+- New: vendors (`/v1/vendors`). 27 large services have a ready source. Your own check runs next to their status page: "We saw it at 14:02. They posted at 14:41." It writes the post for you and exports the outages of a month as CSV.
 - New for status pages: a check can ask before it writes a post (`publish`: `auto`, `ask` or `never`). The question is an approval, so it reaches your phone. A post that nobody confirmed says so, and "no" makes it a false alarm that does not count. Monitors that you add now ask first. Checks that were there keep `auto`.
 - An incident ends only after the checks pass for two minutes (`clearAfter`). With several workers, two places must see a problem before it becomes an incident.
 - Posts can say what works, what does not, what people can do, when the next news comes, when the problem began, and a severity for each component. When the next news is late, Monitor asks you for it.

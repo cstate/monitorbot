@@ -6,3 +6,4 @@ pub mod heartbeats;
 pub mod metrics;
 pub mod public_metrics;
 pub mod upstreams;
+pub mod vendors;

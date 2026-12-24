@@ -53,7 +53,7 @@ fn find(list: &V, key: &str, fits: impl Fn(&V) -> bool) -> Result<V> {
     }
     Ok(V::Undefined)
 }
-fn parse_upstream(source: &V, body: &str) -> Result<V> {
+pub(crate) fn parse_upstream(source: &V, body: &str) -> Result<V> {
     let get = |key: &str| source.get(key);
     let base = obj! {
         "id": get("id"), "name": get("name"), "url": get("publicURL").or(get("url")), "source": get("label").or(get("kind")),
@@ -70,6 +70,12 @@ fn parse_upstream(source: &V, body: &str) -> Result<V> {
         return normalize_upstream(&base);
     }
     if kind == "statuspage" {
+        if get("whole").truthy() {
+            let word = parse_json(body)?.dig("status.indicator");
+            let status = match word.s() { "none" => "ok", "minor" => "disrupted", "major" | "critical" => "down", "maintenance" => "notice", _ => "unknown" };
+            base.set("status", status);
+            return normalize_upstream(&base);
+        }
         let components = field(&parse_json(body)?, "components")?;
         if !components.is_nullish() && !components.is_arr() {
             return Err(Error::named("TypeError", "data.components?.find is not a function"));
@@ -108,6 +114,17 @@ fn parse_upstream(source: &V, body: &str) -> Result<V> {
         base.set("observedAt", to_iso(date::parse(&at.text()))?);
     }
     normalize_upstream(&base)
+}
+pub(crate) async fn read_source(source: &V) -> Result<String> {
+    let url = parse_url(&source.get("url"))?;
+    need!(url.scheme() == "https" || url.scheme() == "http" && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")), "Use HTTPS upstreams or a loopback fixture.");
+    need!(!has_login(&url), "Do not use account credentials in upstream URLs.");
+    let accept = if matches!(source.get("kind").s(), "rss" | "atom") { "application/xml" } else { "application/json" };
+    let response = fetch(url.as_str(), Init::get().header("Accept", accept).redirect(Redirect::Error).timeout(10_000.0)).await?;
+    need!(response.ok(), "Upstream request failed.", 502);
+    let text = response.text().await?;
+    need!(text.len() <= 1024 * 1024, "Upstream response exceeds 1 MiB.", 502);
+    Ok(text.to_string())
 }
 /// The item with the last date. An item without one counts as the year 2000, and an unreadable date equals every other date.
 fn newest(items: Vec<V>) -> V {
@@ -162,7 +179,15 @@ impl Upstreams {
         self.store.get("upstreams").values().into()
     }
     fn document(&self) -> V {
-        obj! { "schemaVersion": 1, "components": self.list().filter(|one| one.get("public").truthy()) }
+        obj! { "schemaVersion": 1, "components": self.list().filter(|one| one.get("public").truthy()).map(|one| {
+            // Our own check next to the word of the vendor, while the outage lasts.
+            let open = self.store.get("vendorOutages").or_else(V::arr).find(|outage| outage.get("vendor") == one.get("id") && outage.get("endedAt").falsy());
+            let made = one.spread();
+            for key in ["seenAt", "postedAt"].iter().filter(|key| open.get(key).truthy()) {
+                made.set(*key, open.get(key));
+            }
+            made
+        }) }
     }
     pub async fn ingest(&self, input: &V) -> Result<V> {
         let values = field(input, "components")?.or_else(|| arr![input]);
@@ -185,15 +210,7 @@ impl Upstreams {
         need!(!selected.is_empty(), "Upstream source not found.", 404);
         let components = V::arr();
         for source in selected.list() {
-            let url = parse_url(&source.get("url"))?;
-            need!(url.scheme() == "https" || url.scheme() == "http" && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")), "Use HTTPS upstreams or a loopback fixture.");
-            need!(!has_login(&url), "Do not use account credentials in upstream URLs.");
-            let accept = if matches!(source.get("kind").s(), "rss" | "atom") { "application/xml" } else { "application/json" };
-            let response = fetch(url.as_str(), Init::get().header("Accept", accept).redirect(Redirect::Error).timeout(10_000.0)).await?;
-            need!(response.ok(), "Upstream request failed.", 502);
-            let text = response.text().await?;
-            need!(text.len() <= 1024 * 1024, "Upstream response exceeds 1 MiB.", 502);
-            components.push(parse_upstream(&source, &text)?);
+            components.push(parse_upstream(&source, &read_source(&source).await?)?);
         }
         self.ingest(&obj! { "components": components }).await
     }
