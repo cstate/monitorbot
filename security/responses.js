@@ -367,12 +367,12 @@ export class Responses {
     Object.assign(job, { state, ended_at: this.now() }); delete job.task;
     if (job.test_id) return this.s.tests.finish(job, state, input);
     const { response, step } = this.of(job); if (!step) return;
-    const raw = input.result || {}, checks = (Array.isArray(raw.checks) ? raw.checks : []).slice(0, 20).map(check => ({ name: clean(check.name, 60), ok: check.ok === true, ms: Number(check.ms) || 0, tail: clean(check.tail, 2000) }));
+    const raw = input.result || {}, checks = (Array.isArray(raw.checks) ? raw.checks : []).filter(Boolean).slice(0, 20).map(check => ({ name: clean(check.name, 60), ok: check.ok === true, ms: Number(check.ms) || 0, tail: clean(check.tail, 2000) }));
     if (input.log) step.log = clean(input.log, 60000).slice(-20000);
     if (job.undoing) {
-      this.event(response, state === 'done' ? `Undone: ${step.title}` : `Undo failed: ${clean(input.summary, 200)}`); if (state === 'done') step.state = 'undone'; else { step.note = 'Undo failed: ' + clean(input.summary, 200); this.tell(response, `Undo failed: ${response.title}`, 'high'); }
+      this.event(response, state === 'done' ? `Undone: ${step.title}` : `Undo failed: ${clean(input.summary, 200)}`); if (state === 'done') step.state = 'undone'; else step.note = 'Undo failed: ' + clean(input.summary, 200);
       this.s.log(state === 'done' ? 'step undone' : 'undo failed', step.title, { id: this.s.store.main.runners[job.runner_id]?.name || 'runner' });
-      if (response.state === 'undoing' && !Object.values(this.s.store.main.jobs).some(other => other.undoing && other.response_id === response.id && ['queued', 'running'].includes(other.state))) this.end(response, 'undone', 'Undone');
+      if (response.state === 'undoing' && !Object.values(this.s.store.main.jobs).some(other => other.undoing && other.response_id === response.id && ['queued', 'running'].includes(other.state))) this.endUndo(response);
       this.all.touch(response.id); return;
     }
     const commit = /^[0-9a-f]{40}$/.test(raw.commit || '') ? raw.commit : null, pr = /^https:\/\/[\w.-]+\/[^\s"'<>]{1,300}$/.test(raw.pr_url || '') ? raw.pr_url : null;
@@ -434,6 +434,8 @@ export class Responses {
     const response = this.find(id); need(this.canUndo(response), 'There is nothing to undo.', 409);
     this.event(response, 'Undo started', this.s.who(principal)); this.s.log('undo started', response.title, principal);
     response.state = 'undoing'; response.ended_at = null; response.watch = null;
+    // A step that still waits must not run after the undo.
+    this.endWork(response);
     const repo = response.signal.repo_id ? this.s.store.main.repos[response.signal.repo_id] : null;
     let jobs = 0;
     for (const step of response.steps.filter(entry => entry.state === 'done' && this.undoable(entry, response)).reverse()) {
@@ -442,7 +444,7 @@ export class Responses {
       this.s.runners.add(step.action === 'command' ? { ...base, command: step.command, params: this.s.store.main.jobs[step.job_id]?.params || step.params, server: response.signal.server_id }
         : { ...base, want_runner: 'any', repo: { id: repo.id, name: repo.name, address: address(repo.url), branch: repo.default_branch }, deliver: 'push', revert: step.result.commit, message: `Revert "${response.title}"` }); jobs++;
     }
-    if (!jobs) this.end(response, 'undone', 'Undone');
+    if (!jobs) this.endUndo(response);
     this.all.touch(response.id); this.s.store.save();
     return this.get(id);
   }
@@ -463,10 +465,14 @@ export class Responses {
     return this.get(id);
   }
   cancel(response, text, principal) {
+    this.endWork(response);
+    this.end(response, 'stopped', text, principal);
+  }
+  // Nothing of this response starts any more: no job, no question, no waiting step.
+  endWork(response) {
     for (const job of Object.values(this.s.store.main.jobs)) if (job.response_id === response.id && ['queued', 'running'].includes(job.state)) this.stopJob(job);
     this.withdraw(response);
     for (const step of response.steps) if (!settled.has(step.state)) { step.state = 'skipped'; step.ended_at = this.now(); }
-    this.end(response, 'stopped', text, principal);
   }
   // The runner hears it at its next report, and stops.
   stopJob(job) { job.state = 'stopped'; job.ended_at = this.now(); delete job.task; }
@@ -539,6 +545,8 @@ export class Responses {
   unblock() {
     for (const response of this.open()) for (const step of response.steps) if (step.state === 'blocked') { step.state = 'waiting'; step.note = null; response.state = 'running'; this.advance(response); }
   }
+  // A step that could not be taken back is still in place, so the response is not undone.
+  endUndo(response) { const left = response.steps.some(step => step.state === 'done' && step.note?.startsWith('Undo failed: ')); this.end(response, left ? 'failed' : 'undone', left ? 'The undo failed' : 'Undone'); }
   end(response, state, text, principal) {
     response.state = state; response.ended_at = this.now(); response.watch = null; this.event(response, text, principal ? this.s.who(principal) : 'cState'); this.s.log('response ' + state, response.title, principal || { id: 'cState' }, text);
     this.s.store.main.handled[response.key] = { at: this.s.now(), exploited: response.signal.exploited };

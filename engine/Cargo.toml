@@ -1,3 +1,6 @@
+[workspace]
+members = ["bot"]
+
 [package]
 name = "cstate-monitor"
 version = "0.1.0"
@@ -21,6 +24,7 @@ axum = { version = "0.8.9", optional = true }
 chrono = { version = "0.4.46", optional = true }
 chrono-tz = { version = "0.10.4", optional = true }
 clap = { version = "4.6.10", features = ["derive"], optional = true }
+cstate-monitorbot = { path = "bot", optional = true }
 croner = { version = "5.1.2", optional = true }
 data-encoding = "2"
 getrandom = "0.4.4"
@@ -43,7 +47,7 @@ futures-util = { version = "0.3.34", default-features = false, features = ["std"
 [features]
 default = ["engine"]
 # Everything that runs monitors. The phone app builds the library without it: keys, connections and merging only.
-engine = ["dep:rusqlite", "dep:axum",  "dep:reqwest", "dep:hickory-resolver", "dep:tokio-rustls", "dep:rustls", "dep:x509-parser", "dep:croner", "dep:chrono", "dep:chrono-tz", "dep:rustls-platform-verifier","dep:qrcode", "dep:url", "dep:clap", "dep:futures-util"]
+engine = ["dep:rusqlite", "dep:axum",  "dep:reqwest", "dep:hickory-resolver", "dep:tokio-rustls", "dep:rustls", "dep:x509-parser", "dep:croner", "dep:chrono", "dep:chrono-tz", "dep:rustls-platform-verifier","dep:qrcode", "dep:url", "dep:clap", "dep:cstate-monitorbot", "dep:futures-util"]
 
 [profile.release]
 lto = "thin"

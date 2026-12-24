@@ -1,0 +1,40 @@
+[package]
+name = "cstate-monitorbot"
+version = "1.1.0-dev.0"
+edition = "2024"
+license = "MPL-2.0"
+description = "MonitorBot in Rust: on-call, records, alerts, agents and cState Security, with the same API and state files as MonitorBot on Node"
+publish = false
+
+[lib]
+name = "monitorbot"
+
+[dependencies]
+aes = "0.9.4"
+cbc = { version = "0.2.1", features = ["alloc"] }
+chrono = "0.4.46"
+chrono-tz = "0.10.4"
+data-encoding = "2"
+fancy-regex = "0.22"
+flate2 = "1.1"
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+hickory-resolver = "0.26.4"
+http-body-util = "0.1.5"
+hyper = { version = "1.13", features = ["http1", "server"] }
+hyper-util = { version = "0.1.22", features = ["tokio"] }
+lettre = { version = "0.11.26", default-features = false, features = ["builder", "smtp-transport", "tokio1", "tokio1-rustls", "ring", "rustls-native-certs", "hostname"] }
+libc = "0.2"
+mail-parser = { version = "1.0", features = ["full_encoding"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "stream", "gzip"] }
+ring = { version = "0.17.14", features = ["std"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-platform-verifier = "0.7"
+ryu-js = "1.0.4"
+scrypt = "0.12"
+serde = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
+tokio = { version = "1", features = ["rt", "macros", "net", "time", "sync", "io-util", "process", "signal", "fs"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+url = "2.5.9"
+x509-parser = "0.18.1"
+yaml-rust2 = "0.13"

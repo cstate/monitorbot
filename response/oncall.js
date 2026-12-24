@@ -56,7 +56,7 @@ export class OnCall {
     const values=input.preferences?.reminders || [];
     requireValue(Array.isArray(values) && values.every(n=>Number.isFinite(n) && n>=0&&n<=10080),'Reminders are minutes before the shift.');
     requireValue(!input.preferences?.longRunning || input.preferences.longRunning.every(n=>Number.isFinite(n)&&n>0),'Long-running thresholds are positive minutes.');
-    const member={...input,preferences:{shifts:true,changes:true,reminders:[],longRunning:[30,60],...input.preferences}};
+    const member={...input,preferences:{shifts:true,changes:true,reminders:[],longRunning:[30,60],...input.preferences,reminders:values,longRunning:input.preferences?.longRunning || [30,60]}};
     this.data.members[input.id]=member;return member;
   });}
   async schedule(input,principal){serviceAccess(principal,'control');return this.change(()=>{
@@ -237,10 +237,10 @@ export class OnCall {
             const gapKey=`gap:${schedule.id}:${!routed?'unrouted':!current?'current':gaps[0]?.start || 'now'}:${new Date(now).toISOString().slice(0,10)}`;
             for(const memberId of schedule.members)this.enqueue(memberId,'schedule.gap',!routed?`No paging route: ${schedule.name}`:`On-call gap: ${schedule.name}`,gapKey);
           }
-          const longest=Math.max(0,...schedule.members.flatMap(id=>this.data.members[id].preferences.reminders));
+          const longest=Math.max(0,...schedule.members.flatMap(id=>this.data.members[id].preferences.reminders || []));
           for(const shift of this.shifts(schedule,previous-7*86400000,now+(longest+1)*minute)){
             if(!shift.memberId)continue;
-            for(const before of this.data.members[shift.memberId].preferences.reminders){
+            for(const before of this.data.members[shift.memberId].preferences.reminders || []){
               const at=Date.parse(shift.start)-before*minute;
               if(at>previous&&at<=now)this.enqueue(shift.memberId,'shift.reminder',`Shift in ${before} min: ${schedule.name}`,`reminder:${schedule.id}:${shift.start}:${before}`);
             }
@@ -263,7 +263,7 @@ export class OnCall {
               page.repeated.push(i);
             }
           }
-          for(const id of page.recipients)for(const after of this.data.members[id].preferences.longRunning){
+          for(const id of page.recipients)for(const after of this.data.members[id].preferences.longRunning || []){
             if(now-page.createdAt>=after*minute)this.enqueue(id,'page.long-running',`Active ${after} min: ${page.title}`,`page:${page.id}:long:${after}`,page.id);
           }
         }

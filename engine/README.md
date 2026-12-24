@@ -70,6 +70,25 @@ A job that reports in (`heartbeat`) gets extra time before it counts as late: 10
 - `mac` makes the program that `cstate-macos/build.sh` puts into the app.
 - A release on GitHub needs these files from `dist/`: `cstate-monitor-linux-x86_64`, `cstate-monitor-linux-aarch64`, `cstate-monitor-macos` and `SHA256SUMS`. `install.sh` downloads them from the latest release.
 
-## Not here
+## MonitorBot in Rust
 
-On-call rotations, agent response, security scans and a public status page are in MonitorBot on Node.
+`cstate-monitor bot` is MonitorBot without Node: records, on-call, alerts, agents, integrations, cState Security and posts to a status page.
+The code is in `bot/`. The Mac app runs it for Security and for status pages from a git repository (`cstate-monitor desk`).
+
+```bash
+cstate-monitor bot init ./status
+cstate-monitor bot start --directory ./status
+cstate-monitor bot help
+```
+
+- It has the same commands, settings, API and state files as MonitorBot on Node. `bot start` does the work of `node index.js`.
+- You can change from one version to the other: stop one, then start the other with the same folder. Never run both with one folder.
+- It has its own monitors and its own port, apart from the monitors of the commands above.
+
+It differs from MonitorBot on Node here:
+
+- A check of a site fails when the site offers only old TLS ciphers (CBC, or a key exchange without ECDHE). Node accepts them.
+- Mail to a server that knows only `HELO` or `CRAM-MD5` does not go out.
+- Some error texts about broken JSON have other words.
+
+Each file in `bot/src` has the name of its file in the Node version. Change both together. `bot/src/security/providers.rs` holds the prices of `security/prices.json`.

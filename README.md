@@ -34,6 +34,10 @@ The cState MonitorBot is a Node.js-based monitoring tool that checks the status 
 *   **Security scanning (off by default):** Watches your code repositories for advisories in the packages you ship, outdated packages, secrets and known bad patterns. With your own AI key it also reads the code and reports findings that a second pass confirmed. Set `MONITORBOT_SECURITY_ENABLED=true`. See [docs/security-v7.md](docs/security-v7.md).
 *   **Extensible, e.g. for staff notifications (your own)**: Can act as push service for notifications if extended with custom code.
 
+## Without Node
+
+`cstate-monitor bot` is the same MonitorBot in Rust, in one file. It has the same commands, settings, API and state files. See [engine/README.md](engine/README.md#monitorbot-in-rust). The rest of this page is about MonitorBot on Node.
+
 ## Requirements
 
 MonitorBot can run continuously on a Linux server, in Docker, or as a scheduled one-shot job. See the [systemd deployment example](examples/systemd/README.md) for an explicit service unit and environment file. The cState page generator remains independent of this process.

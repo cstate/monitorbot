@@ -61,7 +61,7 @@ export class FixPrs {
   async open(id, principal) {
     const s = this.s, { finding, repo } = s.findFinding(id);
     s.assertWritable();
-    need(repo.host === 'github' && repo.auth_kind === 'app' && repo.github, 'Fix pull requests need a repository added through the GitHub App.', 409, 'fix_pr_not_linked');
+    need(repo?.host === 'github' && repo.auth_kind === 'app' && repo.github, 'Fix pull requests need a repository added through the GitHub App.', 409, 'fix_pr_not_linked');
     need(repo.fix_prs === true, 'Fix pull requests are off for this repository. An admin turns them on in the repository settings.', 409, 'fix_pr_off');
     need(finding.kind !== 'secret', 'A leaked secret needs to be revoked first. cState does not open a pull request for it.', 409, 'fix_pr_kind');
     need(finding.kind !== 'advisory', 'Update the package with your package manager. cState does not edit lockfiles.', 409, 'fix_pr_kind');

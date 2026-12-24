@@ -72,6 +72,10 @@ enum Command {
     #[command(hide = true)] Ensure,
     /// Run in the foreground, for a service manager or a container
     Serve(Serve),
+    /// Run MonitorBot: records, on-call, alerts, agents and cState Security, with its own API. See `bot help`
+    #[command(disable_help_flag = true)] Bot { #[arg(trailing_var_arg = true, allow_hyphen_values = true)] arguments: Vec<String> },
+    /// MonitorBot for one person on this Mac. The app starts it with a file of settings
+    #[command(hide = true)] Desk { file: Option<String> },
 }
 #[derive(Subcommand)]
 enum Service {
@@ -122,9 +126,19 @@ struct Add {
 
 fn main() {
     let cli = Cli::parse();
+    // MonitorBot has its own settings, its own API and its own arguments. It shares only the program.
+    match cli.command {
+        Command::Bot { arguments } => finish(monitorbot::cli::main(arguments)),
+        Command::Desk { file } => finish(monitorbot::desk::run(file.as_deref())),
+        _ => {}
+    }
     cstate_core::engine::checks::install_crypto();
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("no threads");
     if let Err(e) = runtime.block_on(run(cli)) { eprintln!("{e}"); std::process::exit(1); }
+}
+
+fn finish(work: impl Future<Output = i32>) -> ! {
+    std::process::exit(monitorbot::block_on(work).unwrap_or_else(|e| { eprintln!("{e}"); 1 }))
 }
 
 fn computer() -> String {
@@ -273,6 +287,7 @@ async fn run(cli: Cli) -> Result<()> {
     let show = |v: &Value, plain: &dyn Fn(&Value)| if cli.json { println!("{}", serde_json::to_string_pretty(v).unwrap_or_default()) } else { plain(v) };
     match cli.command {
         Command::Serve(options) => return serve(folder, options).await,
+        Command::Bot { .. } | Command::Desk { .. } => return Ok(()), // `main` ran it.
         Command::Ensure => { println!("{}", serde_json::to_string(&files::ensure(&folder).await?)?); return Ok(()); }
         Command::Stop => { println!("{}", if files::stop(&folder).await { "The monitor stopped. Nothing is watched from this computer now." } else { "No monitor runs here." }); return Ok(()); }
         Command::Service { action } => {

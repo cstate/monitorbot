@@ -1,8 +1,23 @@
 # Changelog
 
+## Unreleased MonitorBot in Rust — 2026-12-24
+
+- New: `cstate-monitor bot`, the whole MonitorBot in Rust, without Node. It has the same commands, settings, API and state files, so one version can take over from the other. See [engine/README.md](engine/README.md#monitorbot-in-rust). MonitorBot on Node stays.
+- The cState app for the Mac runs the Rust version for Security and for status pages from a git repository. It needs no Node.js any more.
+- Fixed: **Undo** on a response that still runs also stops its waiting steps. Before, a waiting step could run after the undo.
+- Fixed: a private key with Windows line ends is hidden in AI prompts and in excerpts, as other keys are.
+- Fixed: an error text of git hides the token of a secret in the form `login:token`.
+- Fixed: a person on call with `null` for the reminders or the long-running times no longer stops the on-call messages of everybody.
+- Fixed: an undo that fails now ends as **Needs you** with the reason. Before, the response said "Undone" while the step was still in place.
+- Fixed: a runner that you remove while it waits gets no more jobs.
+- Fixed: a scanned host can no longer hold up a scan of a domain with an upgrade answer or with a page of broken `<title` tags. A bad source map address no longer ends the check of a host.
+- Fixed: a refused change of a host changes nothing. A fix request for a finding of a server or a host answers 409 in place of 500.
+- Fixed: a certificate check works for an IP address, and a timeout with a fraction works.
+- Fixed: a Statuspage source with a wrong component no longer takes the first one. News feeds with several links per entry are read.
+
 ## Unreleased Security and git pages on a Mac — 2026-12-24
 
-- The cState app for the Mac runs this server itself, for Security and for status pages from a git repository. You install and configure nothing. `bin/desk.mjs` starts it.
+- The cState app for the Mac runs this server itself, for Security and for status pages from a git repository. You install and configure nothing.
 - `MONITORBOT_SITE_ADOPT=true` reads the systems and the posts of a cState site that exists already. An edit changes the file of the post and keeps its date and its other settings. `MONITORBOT_SITE_PULL=true` also gets new commits.
 - `MONITORBOT_ENGINE_FILE` sends Security alerts to the cState Monitor engine on the same computer, so they use its notifications and channels.
 - A repository can be a folder on this computer. A scan reads the last commit of the branch and changes nothing in the folder.
@@ -19,7 +34,6 @@
 - It checks websites, ports, ping, DNS, certificates, UDP and jobs that report in, opens incidents and sends alerts to the same channels.
 - Devices reach it directly with [iroh](https://iroh.computer), so a server needs no domain, no certificate and no open port. A one-time code or your account gives a device access.
 - A monitor can have backups. Another Mac or server goes on with the checks when the first one does not answer, and hands the results back.
-- MonitorBot on Node stays the choice for on-call rotations, response, security and a public status page. The engine has none of these.
 - An update keeps the options of the service, such as `--public-only`. `service install --reset` removes them.
 - A copy of a monitor starts paused, as in MonitorBot. `add --type ssl` obeys `--every`. An answer to a request says `canApprove: false`.
 

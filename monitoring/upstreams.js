@@ -16,7 +16,7 @@ export function parseUpstream(source,body,{now=Date.now()}={}){
   const selected=source.component?data.systems.find(s=>s.name===source.component):null;requireValue(!source.component || selected,'Upstream cState component not found.');return normalizeUpstream({...base,status:selected?.status || data.summaryStatus});
  }
  if(source.kind==='statuspage'){
-  const data=typeof body==='string'?JSON.parse(body):body,component=data.components?.find(c=>c.id===source.componentId || c.name===source.component);requireValue(component,'Choose a Statuspage component.');
+  const data=typeof body==='string'?JSON.parse(body):body,component=data.components?.find(c=>source.componentId&&c.id===source.componentId || source.component&&c.name===source.component);requireValue(component,'Choose a Statuspage component.');
   const mapped={operational:'ok',degraded_performance:'disrupted',partial_outage:'disrupted',major_outage:'down',under_maintenance:'notice'};return normalizeUpstream({...base,status:mapped[component.status] || 'unknown'});
  }
  requireValue(['rss','atom'].includes(source.kind),'Use cstate, statuspage, rss or atom.');requireValue(typeof body==='string'&&XMLValidator.validate(body)===true,'Invalid upstream XML.');

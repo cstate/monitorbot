@@ -60,7 +60,7 @@ export async function httpProbe(site, dependencies = {}, type = 'http-status') {
       delete options.auth;
     };
     // The library's timeout counts silence. The signal limits the whole answer, so an endless response cannot hold the other checks.
-    const timeout = site.timeout || 15000, signal = AbortSignal.timeout(timeout), start = performance.now();
+    const timeout = Math.ceil(site.timeout || 15000), signal = AbortSignal.timeout(timeout), start = performance.now();
     const response = await (dependencies.request || axios.request)({
       method: site.method || 'GET', timeout, signal, url: url.href, headers, beforeRedirect, responseType: 'text', transformResponse: [data => data],
       data: site.body, maxRedirects: site.followRedirect ? (site.maxRedirects ?? 5) : 0,

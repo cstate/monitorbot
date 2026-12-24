@@ -1,3 +1,4 @@
+import net from 'net';
 import tls from 'tls';
 import config from '../config/config.js';
 import { publishResult } from './probe.js';
@@ -45,11 +46,12 @@ async function sslMonitor(site, dependencies = {}) {
 	const connect = dependencies.connect || tls.connect;
 	const raw=site.url || site.host;
 	const target=new URL(/^https?:\/\//.test(raw)?raw:'https://'+raw);
-	const host=target.hostname;
+	const host=target.hostname.replace(/^\[|\]$/g,'');
 	const options = {
 		host,
 		port: Number(target.port) || 443,
-		servername: host,
+		// An IP address has no server name. Node then compares the certificate with the address.
+		servername: net.isIP(host) ? '' : host,
 	};
 	// Order: this monitor's own days (set in the console or the monitor JSON), then the global
 	// `sslMonitor` block (a JSON block replaces the built-in one, so it may carry none), then 14.

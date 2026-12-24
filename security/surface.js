@@ -11,7 +11,7 @@ import { mapLimit, need, nowISO, severityRank } from './util.js';
 const DAY = 86400000, HOUR = 3600000, BODY = 512 * 1024;
 const hostPattern = /^(?=.{1,253}$)(?:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
 export const isPrivate = ip => /^(0\.|10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|22[4-9]\.|23\d\.|24\d\.|25[0-5]\.)/.test(ip) || /^(::1?$|fe[89ab]|f[cd]|::ffff:)/i.test(ip);
-const title = body => (/<title[^>]*>([^<]{0,200})/i.exec(body)?.[1] || '').replace(/\s+/g, ' ').trim() || null;
+const title = body => (/<title[^>]{0,500}>([^<]{0,200})/i.exec(body)?.[1] || '').replace(/\s+/g, ' ').trim() || null;
 
 // One GET to one address. The name travels in Host and SNI, so DNS cannot change the target between two steps.
 export function get(host, path = '/', { ip, port = 443, secure = true, headers = {}, timeout = 10000, limit = BODY, trust = false } = {}) {
@@ -23,6 +23,8 @@ export function get(host, path = '/', { ip, port = 443, secure = true, headers =
       response.on('data', chunk => { size += chunk.length; chunks.push(chunk); if (size >= limit) { end(); request.destroy(); } }); response.on('end', end); response.on('close', end); response.on('error', end);
     });
     const timer = setTimeout(() => request.destroy(new Error('timeout')), timeout + 5000);
+    // A server may change to another protocol (101). Then there is no answer to wait for.
+    request.on('upgrade', (_, socket) => { socket.destroy(); clearTimeout(timer); reject(new Error('The server changed the protocol.')); });
     request.on('timeout', () => request.destroy(new Error('timeout'))); request.on('error', error => { clearTimeout(timer); reject(error); }); request.end();
   });
 }
@@ -82,11 +84,15 @@ export class Surface {
   remove(id, principal) { const domain = this.domain(id); for (const host of this.of(domain)) { this.hosts.delete(host.name); this.s.assets.drop(Assets.ref('host', host.name)); } delete this.domains[id]; this.s.log('domain removed', domain.name, principal); this.s.store.save(); return { deleted: true }; }
   updateHost(name, input, principal) {
     const host = this.host(name);
-    if ('public' in input) { need([true, false, null].includes(input.public), 'public must be true, false or null.'); host.public = input.public; if (input.public) for (const finding of this.s.assets.all(Assets.ref('host', name))) if (finding.rule === 'admin' && finding.state === 'open') { finding.state = 'dismissed'; finding.state_reason = 'Meant to be public'; finding.state_by = this.s.who(principal); finding.events.push({ at: nowISO(this.s.now), kind: 'dismissed', by: this.s.who(principal), note: 'Meant to be public' }); } }
-    if ('ignored' in input) { need(typeof input.ignored === 'boolean', 'ignored must be true or false.'); host.ignored = input.ignored; }
+    // Every field first: a refused change must change nothing.
+    if ('public' in input) need([true, false, null].includes(input.public), 'public must be true, false or null.');
+    if ('ignored' in input) need(typeof input.ignored === 'boolean', 'ignored must be true or false.');
+    if ('note' in input) need(typeof input.note === 'string' && input.note.length <= 500, 'The note is up to 500 characters.');
+    if ('public' in input) { host.public = input.public; if (input.public) for (const finding of this.s.assets.all(Assets.ref('host', name))) if (finding.rule === 'admin' && finding.state === 'open') { finding.state = 'dismissed'; finding.state_reason = 'Meant to be public'; finding.state_by = this.s.who(principal); finding.events.push({ at: nowISO(this.s.now), kind: 'dismissed', by: this.s.who(principal), note: 'Meant to be public' }); } }
+    if ('ignored' in input) host.ignored = input.ignored;
     // "Still needed?" comes back after 90 days.
     if (input.needed === true) host.needed_at = nowISO(this.s.now);
-    if ('note' in input) { need(typeof input.note === 'string' && input.note.length <= 500, 'The note is up to 500 characters.'); host.note = input.note; }
+    if ('note' in input) host.note = input.note;
     this.hosts.touch(name); this.s.log('host changed', name, principal); this.s.store.save();
     return this.hostSummary(host);
   }
@@ -165,7 +171,7 @@ export class Surface {
       if (host.quantum === false) add('quantum', 'tls', 'low', `${name} has no post-quantum key exchange`, `Traffic that someone stores today can be opened later with a quantum computer.${host.behind ? ` ${host.behind} answers this. Your own server was not checked.` : ''}`, host.behind ? `Turn on TLS 1.3 with X25519MLKEM768 at ${host.behind}, and at your own server.` : 'Turn on TLS 1.3 with the group X25519MLKEM768. nginx and Apache need OpenSSL 3.5 or newer. Keep X25519 beside it for old browsers.');
     }
     // Follow redirects on the same host only.
-    let shown = first; for (let hop = 0; hop < 3 && shown && [301, 302, 303, 307, 308].includes(shown.status); hop++) { let next; try { next = new URL(shown.headers.location, `http${web.secure ? 's' : ''}://${name}/`); } catch { break; } if (next.hostname !== name) break; if (next.protocol === 'https:' && !web.secure) break; shown = await page(next.pathname + next.search) || shown; if (shown === first) break; }
+    let shown = first; for (let hop = 0; hop < 3 && shown && [301, 302, 303, 307, 308].includes(shown.status); hop++) { if (!shown.headers.location) break; let next; try { next = new URL(shown.headers.location, `http${web.secure ? 's' : ''}://${name}/`); } catch { break; } if (next.hostname !== name) break; if (next.protocol === 'https:' && !web.secure) break; shown = await page(next.pathname + next.search) || shown; if (shown === first) break; }
     host.http = { status: first.status, title: title(shown.body), server: String(first.headers['server'] || '').slice(0, 80) || null, location: first.headers.location ? String(first.headers.location).slice(0, 300) : null };
     const all = JSON.stringify(shown.headers) + shown.body, product = products.find(([, pattern]) => pattern.test(all));
     host.sign_in = /<input[^>]+type=["']?password/i.test(shown.body); host.product = product?.[0] || null;
@@ -205,7 +211,7 @@ export class Surface {
     };
     look(shown.body, 'The page');
     await mapLimit(list, 4, async url => { const answer = await page(url.pathname + url.search, { limit: 3 * 1024 * 1024 }); if (answer?.status !== 200) return; look(answer.body, url.pathname);
-      const map = /sourceMappingURL=([^\s*]+\.map)\s*(?:\*\/)?\s*$/.exec(answer.body.slice(-400))?.[1]; if (map && !seen.has('map') && !map.startsWith('data:')) { const path = new URL(map, url).pathname, source = await page(path, { limit: 2048 }); if (source?.status === 200 && /"version"\s*:\s*3/.test(source.body)) { seen.add('map'); add('source-map', 'map', 'low', `${name} publishes the source of its scripts`, path, 'Do not upload source maps, or limit who can read them.'); } } });
+      const map = /sourceMappingURL=([^\s*]+\.map)\s*(?:\*\/)?\s*$/.exec(answer.body.slice(-400))?.[1]; if (map && !seen.has('map') && !map.startsWith('data:')) { let path; try { path = new URL(map, url).pathname; } catch { return; } const source = await page(path, { limit: 2048 }); if (source?.status === 200 && /"version"\s*:\s*3/.test(source.body)) { seen.add('map'); add('source-map', 'map', 'low', `${name} publishes the source of its scripts`, path, 'Do not upload source maps, or limit who can read them.'); } } });
   }
   async versions(name, first, add) {
     const rows = [...`${first.headers.server || ''} ${first.headers['x-powered-by'] || ''}`.matchAll(/(nginx|Apache|PHP|OpenSSL|Tomcat)\/(\d+\.\d+(?:\.\d+)?)/gi)].map(match => ({ ecosystem: 'Bitnami', name: match[1].toLowerCase(), version: match[2], label: match[1], where: name }));

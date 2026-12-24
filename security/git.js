@@ -90,11 +90,11 @@ export class Git {
     try {
       return (await run(this.binary, args, { cwd, env, timeout: this.timeout, maxBuffer: 16 * 1024 * 1024, signal })).stdout;
     } catch (error) {
-      let text = String(error.stderr || error.message).split('\n').filter(Boolean).slice(-2).join(' ').slice(0, 300);
-      // No token may reach an error text: not the one in use, and nothing shaped like a GitHub token.
-      if (secret && secret.length >= 8) text = text.split(secret).join('***');
+      let text = String(error.stderr || error.message).split('\n').filter(Boolean).slice(-2).join(' ');
+      // No token may reach an error text: not the one in use, alone or as `login:token`, and nothing shaped like a GitHub token.
+      for (const value of [secret, secret?.slice(secret.indexOf(':') + 1)]) if (value?.length >= 8) text = text.split(value).join('***');
       text = text.replace(/Authorization: Basic \S+/g, 'Authorization: ***').replace(/\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,})\b/g, '***').replace(/\/\/[^/@\s]+:[^/@\s]+@/g, '//***@');
-      throw new SecurityError(502, 'git failed: ' + text);
+      throw new SecurityError(502, 'git failed: ' + text.slice(0, 300));
     } finally { if (keyFile) fs.rmSync(keyFile, { force: true }); }
   }
   async keyFile(repo, secret) {

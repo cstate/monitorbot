@@ -66,7 +66,7 @@ function maskKeys(text) {
     if (at >= 0) { left = line.indexOf('-----END', at) < 0 ? 400 : 0; return line.slice(0, at) + line.slice(at).replace(keyText, '…'); }
     if (!left) return line;
     left = line.includes('-----END') || !keyRow.test(line) ? 0 : left - 1;
-    return left ? line.replace(/^((?:\d+: )?\s*).*$/, '$1…') : line.replace(keyText, '…');
+    return left ? line.replace(/^((?:\d+: )?\s*)[^\r]*?(\r?)$/, '$1…$2') : line.replace(keyText, '…');
   }).join('\n');
 }
 

@@ -442,7 +442,7 @@ export class SecurityService {
     let scans = Object.keys(this.store.main.repos).filter(id => !repo || id === repo).flatMap(id => this.store.repo(id).scans);
     if (kind) scans = scans.filter(scan => scan.kind === kind);
     if (state === 'running') scans = scans.filter(scan => !terminal.has(scan.state)); else if (state === 'ended') scans = scans.filter(scan => terminal.has(scan.state));
-    return scans.reverse().sort((a, b) => b.started_at.localeCompare(a.started_at)).slice(0, Math.min(100, Number(limit) || 20)).map(scan => this.scanSummary(scan));
+    return scans.reverse().sort((a, b) => b.started_at.localeCompare(a.started_at)).slice(0, Math.min(100, Math.max(1, Number(limit) || 20))).map(scan => this.scanSummary(scan));
   }
   async stopScan(id) {
     const scan = this.scan(id), run = this.running.get(scan.repo_id);

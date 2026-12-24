@@ -117,7 +117,8 @@ export class Runners {
   stop() { for (const waiter of [...this.waiting.values()]) waiter.done(); }
   take(runner) {
     this.expire();
-    if (runner.paused) return null;
+    // It can be removed while it waits.
+    if (runner.paused || !this.s.store.main.runners[runner.id]) return null;
     // A stopped plan starts nothing new. It may still take back what is in place.
     const only = this.s.planState() === 'stopped' ? job => job.undoing : () => true;
     // One long job and one short job run side by side, so an agent at work never holds up a containment command or an undo.

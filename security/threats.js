@@ -53,7 +53,7 @@ export class News {
   parse(source, text) {
     const document = this.parser.parse(text), rows = document.rss?.channel?.item || document.feed?.entry || document.RDF?.item || [], out = [];
     for (const row of (Array.isArray(rows) ? rows : [rows]).slice(0, 60)) {
-      const at = Date.parse(plain(row.pubDate || row.published || row.updated || row.date)), link = typeof row.link === 'object' ? row.link?.['@_href'] : plain(row.link);
+      const at = Date.parse(plain(row.pubDate || row.published || row.updated || row.date)), links = Array.isArray(row.link) ? row.link : [row.link], first = links.find(entry => !entry?.['@_rel'] || entry['@_rel'] === 'alternate') ?? links[0], link = typeof first === 'object' ? first?.['@_href'] : plain(first);
       if (Number.isFinite(at) && /^https?:\/\//.test(link || '')) out.push({ source, title: plain(row.title).slice(0, 240), text: plain(row.description || row.summary || row.encoded).slice(0, 600), url: String(link).slice(0, 500), at: new Date(at).toISOString() });
     }
     return out;
@@ -84,7 +84,7 @@ export class News {
         try {
           const response = await this.s.fetchImpl(url, { signal: AbortSignal.timeout(20000), headers: { 'User-Agent': 'cState-MonitorBot', Accept: 'application/rss+xml, application/xml, text/xml', ...(state.etag ? { 'If-None-Match': state.etag } : {}), ...(state.modified ? { 'If-Modified-Since': state.modified } : {}) } });
           if (response.status === 304) return; if (!response.ok) throw new Error(`answered ${response.status}`);
-          state.etag = response.headers.get('etag'); state.modified = response.headers.get('last-modified'); state.error = null; fresh.push(...this.parse(source, await response.text()));
+          fresh.push(...this.parse(source, await response.text())); state.etag = response.headers.get('etag'); state.modified = response.headers.get('last-modified'); state.error = null;
         } catch (error) { state.error = String(error.message).slice(0, 160); }
       });
       await this.take(fresh);
