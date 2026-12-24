@@ -1,0 +1,354 @@
+//! `cstate-monitor`: runs monitors on this computer and answers the apps and the terminal.
+
+use anyhow::{Result, anyhow, bail};
+use clap::{Args, Parser, Subcommand};
+use cstate_core::engine::{Engine, Options, api, files, store::Store};
+use cstate_core::net;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+
+#[derive(Parser)]
+#[command(name = "cstate-monitor", version, about = "Watches your sites, servers and jobs from this computer", disable_help_subcommand = true)]
+struct Cli {
+    /// The folder of this location
+    #[arg(long, global = true)] data: Option<PathBuf>,
+    /// Another location, by its name or id. See `locations`
+    #[arg(long, global = true)] at: Option<String>,
+    /// Print JSON
+    #[arg(long, global = true)] json: bool,
+    #[command(subcommand)] command: Command,
+}
+#[derive(Subcommand)]
+enum Command {
+    /// Add a monitor and check it at once
+    Add(Add),
+    /// List the monitors
+    #[command(alias = "ls")] List,
+    /// Check an address one time, without a monitor
+    Check { target: String },
+    /// Check a monitor now
+    Run { id: String },
+    Pause { id: String },
+    Resume { id: String },
+    /// Choose the computers that take over a monitor when this one sleeps or does not answer
+    Backup {
+        id: String,
+        /// Names or ids of locations, in the order in which they take over. Leave them out to see the backups
+        places: Vec<String>,
+        /// Use no backup any more
+        #[arg(long, conflicts_with = "places")] none: bool,
+    },
+    /// Archive a monitor. Its history stays
+    #[command(alias = "rm")] Remove { id: String },
+    /// Show the uptime of the last 7 days
+    History { id: String },
+    /// Show the incidents
+    Incidents,
+    /// Show this location
+    Status,
+    /// List the locations that this computer can reach
+    #[command(alias = "ls-locations")] Locations,
+    /// Make a one-time code, for a phone or for a server
+    Invite {
+        /// The code is for a server that this computer will manage
+        #[arg(long)] server: bool,
+        /// The other device belongs to another person
+        #[arg(long)] teammate: bool,
+        #[arg(long, default_value = "admin")] role: String,
+    },
+    /// Use a code from cState on another device, which then manages the monitors here
+    Join {
+        code: String,
+        /// Get access to the other device in place of giving access to this one
+        #[arg(long)] visit: bool,
+    },
+    /// Show or remove the devices that can use this location
+    Devices { #[arg(long)] remove: Option<String> },
+    /// Keep the monitor running after a restart of this computer
+    Service { #[command(subcommand)] action: Service },
+    /// Stop the monitor on this computer
+    Stop,
+    /// Start the monitor when it does not run, and print how to reach it
+    #[command(hide = true)] Ensure,
+    /// Run in the foreground, for a service manager or a container
+    Serve(Serve),
+}
+#[derive(Subcommand)]
+enum Service { Install { #[command(flatten)] options: Place }, Uninstall, Status }
+#[derive(Args, Clone, Default)]
+struct Place {
+    /// The name that people see for this location
+    #[arg(long)] name: Option<String>,
+    /// Refuse addresses inside of private networks
+    #[arg(long)] public_only: bool,
+    /// The address that other computers use for heartbeats
+    #[arg(long)] public_url: Option<String>,
+    /// Use this relay in place of the public ones. Repeat it for more
+    #[arg(long)] relay: Vec<String>,
+    /// Use no relay and no lookup, so only devices in the same network connect
+    #[arg(long)] local_only: bool,
+}
+#[derive(Args)]
+struct Serve {
+    #[command(flatten)] place: Place,
+    #[arg(long, default_value_t = 8972)] port: u16,
+    /// The address to listen on. Keep it local unless a proxy with TLS is in front
+    #[arg(long, default_value = "127.0.0.1")] host: String,
+}
+#[derive(Args)]
+struct Add {
+    /// https://example.com, db.example.com:5432 or a host name. Leave it out for --type heartbeat
+    target: Option<String>,
+    #[arg(long)] name: Option<String>,
+    /// http, tcp, ping, dns, ssl, udp or heartbeat. The address tells it when you leave it out
+    #[arg(long = "type")] kind: Option<String>,
+    /// Seconds between two checks, or between two signals
+    #[arg(long, default_value_t = 60)] every: u64,
+    /// Checks that must fail before people hear about it
+    #[arg(long, default_value_t = 2)] fail_after: u32,
+    /// Text that must be on the page
+    #[arg(long)] contains: Option<String>,
+    /// A location that takes over when this one does not answer. Repeat it for more
+    #[arg(long)] backup: Vec<String>,
+}
+
+fn main() {
+    let cli = Cli::parse();
+    cstate_core::engine::checks::install_crypto();
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().expect("no threads");
+    if let Err(e) = runtime.block_on(run(cli)) { eprintln!("{e}"); std::process::exit(1); }
+}
+
+fn computer() -> String {
+    let get = |program: &str, args: &[&str]| std::process::Command::new(program).args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).filter(|s| !s.is_empty());
+    (if cfg!(target_os = "macos") { get("scutil", &["--get", "ComputerName"]) } else { std::fs::read_to_string("/etc/hostname").ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) }).or_else(|| get("hostname", &[])).unwrap_or_else(|| "This computer".into())
+}
+
+async fn serve(folder: PathBuf, options: Serve) -> Result<()> {
+    files::prepare(&folder)?;
+    // Two engines with one folder would check everything twice.
+    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(folder.join("engine.lock"))?;
+    if lock.try_lock().is_err() { bail!("A monitor already runs with the folder {}.", folder.display()); }
+    let store = Store::open(&folder.join("monitor.sqlite"))?;
+    let port = match store.meta("port")?.and_then(|p| p.parse().ok()) { Some(p) if options.port == 8972 => p, _ => options.port };
+    // The port stays the same, because heartbeats use it. Another program can have it at the first start.
+    let listener = match tokio::net::TcpListener::bind((options.host.as_str(), port)).await { Ok(l) => l, Err(e) if options.port == 8972 => { eprintln!("Port {port}: {e}"); tokio::net::TcpListener::bind((options.host.as_str(), 0)).await? } Err(e) => return Err(e.into()) };
+    let port = listener.local_addr()?.port();
+    store.set_meta("port", &port.to_string())?;
+    let name = match options.place.name { Some(n) => { store.set_meta("name", &n)?; n } None => store.meta("name")?.unwrap_or_else(computer) };
+    let direct = std::env::var("CSTATE_MONITOR_DIRECT").as_deref() != Ok("0");
+    let engine = Engine::new(store, Options { name, public_only: options.place.public_only, public_url: options.place.public_url, net: net::Options { relays: options.place.relay, local_only: options.place.local_only, port: 0 }, direct })?;
+    engine.set_port(port);
+    if engine.options.direct && let Err(e) = engine.go_direct().await { eprintln!("{e} This location works for this computer only."); }
+    files::write_private(&files::running_file(&folder), &serde_json::to_string(&files::Running { port, token: engine.token.clone(), pid: std::process::id(), version: cstate_core::VERSION.into() })?)?;
+    println!("cState Monitor {} watches from \"{}\" on port {port}.", cstate_core::VERSION, engine.options.name);
+    tokio::spawn(engine.clone().run());
+    let signals = engine.clone();
+    tokio::spawn(async move {
+        #[cfg(unix)] {
+            let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("signals");
+            tokio::select! { _ = term.recv() => {}, _ = tokio::signal::ctrl_c() => {} }
+        }
+        #[cfg(not(unix))] let _ = tokio::signal::ctrl_c().await;
+        signals.stop.notify_one();
+    });
+    api::serve(engine, listener).await?;
+    let _ = std::fs::remove_file(files::running_file(&folder));
+    Ok(())
+}
+
+/// Talks to the engine of this computer, or through it to another location.
+struct Client { base: String, token: String, http: reqwest::Client }
+impl Client {
+    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
+        let mut r = self.http.request(method.parse()?, format!("{}{path}", self.base)).bearer_auth(&self.token);
+        if let Some(b) = body { r = r.header("Content-Type", "application/json").body(b.to_string()); }
+        let answer = r.send().await.map_err(|_| anyhow!("The monitor on this computer does not answer."))?;
+        let status = answer.status().as_u16();
+        let v: Value = serde_json::from_str(&answer.text().await?).unwrap_or_default();
+        if status >= 300 { bail!("{}", v["error"].as_str().unwrap_or("The monitor refused this.")); }
+        Ok(v)
+    }
+}
+async fn client(folder: &std::path::Path, at: Option<&str>) -> Result<Client> {
+    // A service of the system owns its folder. The command must not start a second engine as another user.
+    let running = match files::alive(folder).await { Some(r) => r, None => files::ensure(folder).await? };
+    let http = reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(60)).build()?;
+    let mut client = Client { base: format!("http://127.0.0.1:{}/v1", running.port), token: running.token, http };
+    if let Some(at) = at {
+        let list = client.call("GET", "/locations", None).await?;
+        let one = place(&list, at)?;
+        if one["self"] != true { client.base = format!("{}/at/{}/v1", client.base, one["id"].as_str().unwrap_or("")); }
+    }
+    Ok(client)
+}
+
+/// Makes the locations with these names the backups of a monitor. Each of them gets access to the monitors that name it, and to nothing else.
+async fn set_backups(folder: &std::path::Path, main: &Client, monitor: &str, names: &[String]) -> Result<Value> {
+    let root = client(folder, None).await?;
+    let list = root.call("GET", "/locations", None).await?;
+    let way = |l: &Value, path: &str| if l["self"] == true { path.to_owned() } else { format!("/at/{}/v1{path}", l["id"].as_str().unwrap_or("")) };
+    let about = main.call("GET", "/node", None).await?;
+    let mut chain: Vec<(Value, Value)> = vec![];
+    for name in names {
+        let l = place(&list, name)?;
+        if l["id"] == about["id"] { bail!("{} runs this monitor already.", text(&l["name"])); }
+        if chain.iter().any(|(other, _)| other["id"] == l["id"]) { bail!("{} is in the list two times.", text(&l["name"])); }
+        let node = root.call("GET", &way(l, "/node"), None).await.map_err(|e| anyhow!("{}: {e}", text(&l["name"])))?;
+        if node["engine"] != true { bail!("{} is not able to be a backup.", text(&l["name"])); }
+        chain.push((l.clone(), node));
+    }
+    let near = |node: &Value| json!({ "id": node["id"], "at": node["at"] });
+    for (i, (l, node)) in chain.iter().enumerate() {
+        let access = json!({ "id": l["id"], "name": l["name"], "role": "backup", "kind": node["kind"] });
+        main.call("POST", "/peers", Some(access.clone())).await?;
+        // A later backup must be able to ask the earlier ones.
+        for (first, _) in &chain[..i] { root.call("POST", &way(first, "/peers"), Some(access.clone())).await?; }
+        let near: Vec<Value> = std::iter::once(near(&about)).chain(chain[..i].iter().map(|(_, n)| near(n))).collect();
+        root.call("POST", &way(l, "/follows"), Some(json!({ "id": about["id"], "name": about["name"], "kind": about["kind"], "near": near }))).await?;
+    }
+    let backups: Vec<Value> = chain.iter().map(|(l, _)| json!({ "id": l["id"], "name": l["name"] })).collect();
+    main.call("PATCH", &format!("/monitors/{monitor}"), Some(json!({ "backups": backups }))).await
+}
+fn place<'a>(list: &'a Value, name: &str) -> Result<&'a Value> {
+    let found: Vec<&Value> = list["locations"].as_array().into_iter().flatten().filter(|l| l["id"] == name || l["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))).collect();
+    match found.as_slice() {
+        [] => bail!("There is no location with the name \"{name}\". See `locations`."),
+        [one] => Ok(one),
+        _ => bail!("More than one location has the name \"{name}\". Use its id."),
+    }
+}
+fn backups(m: &Value) -> String {
+    let list: Vec<String> = m["backups"].as_array().into_iter().flatten().map(|b| format!("{}{}", text(&b["name"]), match b["state"].as_str() { Some("away") => " (does not answer)", Some("unreachable") => " (cannot reach the address)", _ => "" })).collect();
+    if m["standbyOf"].is_object() { format!("in place of {}", text(&m["standbyOf"]["name"])) } else if list.is_empty() { String::new() } else { format!("then {}", list.join(", then ")) }
+}
+
+fn definition(a: &Add) -> Result<Value> {
+    let target = a.target.clone().unwrap_or_default();
+    let web = target.starts_with("http://") || target.starts_with("https://");
+    let port = target.rsplit_once(':').and_then(|(h, p)| Some((h.to_owned(), p.parse::<u16>().ok()?))).filter(|(h, _)| !web && !h.contains(':'));
+    let kind = a.kind.clone().unwrap_or_else(|| if web { "http" } else if port.is_some() { "tcp" } else if target.is_empty() { "heartbeat" } else { "http" }.into());
+    if target.is_empty() && kind != "heartbeat" { bail!("Add an address, such as https://example.com."); }
+    let ms = a.every * 1000;
+    let mut v = match kind.as_str() {
+        "http" | "api" | "website" => json!({ "url": if web { target.clone() } else { format!("https://{target}") }, "interval": ms }),
+        "tcp" | "port" => { let (h, p) = port.ok_or_else(|| anyhow!("Use host:port, such as db.example.com:5432."))?; json!({ "host": h, "portConfig": { "port": p }, "interval": ms }) }
+        "udp" => { let (h, p) = port.ok_or_else(|| anyhow!("Use host:port."))?; json!({ "host": h, "udpConfig": { "port": p }, "interval": ms }) }
+        "dns" => json!({ "dnsConfig": { "host": target, "recordType": "A" }, "interval": ms }),
+        "heartbeat" | "cron" => json!({ "period": a.every }),
+        "ssl" => json!({ "host": target.trim_start_matches("https://").trim_end_matches('/') }),
+        _ => json!({ "host": target, "interval": ms }),
+    };
+    let host = target.split("://").last().unwrap_or("").split(['/', ':']).next().unwrap_or("").trim_start_matches("www.").to_owned();
+    v["type"] = json!(kind);
+    v["name"] = json!(a.name.clone().unwrap_or(if host.is_empty() { "Job".into() } else { host }));
+    v["failAfter"] = json!(a.fail_after);
+    if let Some(text) = &a.contains { v["assertions"] = json!([{ "type": "body", "operator": "contains", "value": text }]); }
+    Ok(v)
+}
+fn word(m: &Value) -> String {
+    if m["paused"] == true { return "paused".into(); }
+    if m["offline"] == true { return "not watched, no internet".into(); }
+    match &m["last"] { Value::Null => "waiting".into(), _ if m["unknown"] == true => "not watched".into(), l if l["ok"] == true => match l["latencyMs"].as_i64() { Some(ms) => format!("up, {ms} ms"), None => "up".into() }, l => format!("down: {}", l["reason"].as_str().unwrap_or("")) }
+}
+fn table(rows: Vec<Vec<String>>) {
+    let width = |i: usize| rows.iter().map(|r| r[i].chars().count()).max().unwrap_or(0);
+    let widths: Vec<usize> = (0..rows.first().map(Vec::len).unwrap_or(0)).map(width).collect();
+    for r in &rows { println!("{}", r.iter().zip(&widths).map(|(t, w)| format!("{t}{}", " ".repeat(w - t.chars().count()))).collect::<Vec<_>>().join("  ").trim_end()); }
+}
+fn text(v: &Value) -> String { v.as_str().unwrap_or("").to_owned() }
+
+async fn run(cli: Cli) -> Result<()> {
+    let folder = cli.data.clone().unwrap_or_else(files::default_folder);
+    let show = |v: &Value, plain: &dyn Fn(&Value)| if cli.json { println!("{}", serde_json::to_string_pretty(v).unwrap_or_default()) } else { plain(v) };
+    match cli.command {
+        Command::Serve(options) => return serve(folder, options).await,
+        Command::Ensure => { println!("{}", serde_json::to_string(&files::ensure(&folder).await?)?); return Ok(()); }
+        Command::Stop => { println!("{}", if files::stop(&folder).await { "The monitor stopped. Nothing is watched from this computer now." } else { "No monitor runs here." }); return Ok(()); }
+        Command::Service { action } => {
+            match action {
+                Service::Install { options: o } => {
+                    let mut extra = vec![];
+                    for (flag, value) in [("--name", o.name), ("--public-url", o.public_url)] { if let Some(v) = value { extra.extend([flag.to_owned(), v]); } }
+                    for r in o.relay { extra.extend(["--relay".to_owned(), r]); }
+                    if o.public_only { extra.push("--public-only".into()); }
+                    if o.local_only { extra.push("--local-only".into()); }
+                    files::service::install(&folder, &extra).await?;
+                    println!("The monitor runs, and it starts again with this computer.");
+                }
+                Service::Uninstall => { files::service::uninstall(&folder).await?; println!("The monitor does not run any more. Its history stays in {}.", folder.display()); }
+                Service::Status => println!("{}", if files::service::installed() { "installed" } else { "not installed" }),
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
+    let c = client(&folder, cli.at.as_deref()).await?;
+    match cli.command {
+        Command::Add(a) => {
+            let v = c.call("POST", "/monitors", Some(definition(&a)?)).await?;
+            let id = text(&v["monitor"]["id"]);
+            if v["monitor"]["type"] == "heartbeat" {
+                let beat = c.call("GET", &format!("/monitors/{id}/heartbeat"), None).await?;
+                show(&beat, &|b| println!("Added {id}. Call this address at the end of the job:\n{}", text(&b["url"])));
+            } else {
+                if !a.backup.is_empty() && let Err(e) = set_backups(&folder, &c, &id, &a.backup).await { eprintln!("Added {id} without a backup: {e}"); }
+                let first = c.call("POST", &format!("/monitors/{id}/run"), None).await?;
+                show(&first, &|f| println!("Added {id}: {}.", word(&f["monitor"])));
+            }
+        }
+        Command::List => show(&c.call("GET", "/monitors", None).await?, &|v| {
+            let list = v["monitors"].as_array().cloned().unwrap_or_default();
+            if list.is_empty() { println!("No monitors yet. Add one: cstate monitor add https://example.com"); }
+            table(list.iter().map(|m| vec![text(&m["id"]), text(&m["target"]), word(m), backups(m)]).collect());
+        }),
+        Command::Check { target } => {
+            let v = c.call("POST", "/check", Some(definition(&Add { target: Some(target), name: None, kind: None, every: 60, fail_after: 1, contains: None, backup: vec![] })?)).await?;
+            show(&v, &|v| println!("{}", if v["ok"] == true { format!("up, {} ms", v["latencyMs"]) } else { format!("down: {}", text(&v["reason"])) }));
+            if v["ok"] != true { std::process::exit(2); }
+        }
+        Command::Run { id } => show(&c.call("POST", &format!("/monitors/{id}/run"), None).await?, &|v| println!("{}", word(&v["monitor"]))),
+        Command::Pause { id } => { c.call("POST", &format!("/monitors/{id}/pause"), None).await?; println!("Paused {id}."); }
+        Command::Resume { id } => { c.call("POST", &format!("/monitors/{id}/resume"), None).await?; println!("Resumed {id}."); }
+        Command::Backup { id, places, none } if none || !places.is_empty() => { set_backups(&folder, &c, &id, &places).await?; println!("{}", if none { format!("{id} has no backup now.") } else { format!("When this location does not answer, {id} goes to {}.", places.join(", then to ")) }); }
+        Command::Backup { id, .. } => show(&c.call("GET", "/monitors", None).await?["monitors"].as_array().into_iter().flatten().find(|m| m["id"] == id.as_str()).cloned().ok_or_else(|| anyhow!("There is no monitor {id}."))?, &|m| { let b = backups(m); println!("{}", if b.is_empty() { "No backup. Add one: cstate monitor backup <monitor> <location>".into() } else { b }) }),
+        Command::Remove { id } => { c.call("DELETE", &format!("/monitors/{id}"), None).await?; println!("Removed {id}. Its history stays."); }
+        Command::History { id } => show(&c.call("GET", &format!("/monitors/{id}/metrics"), None).await?, &|v| {
+            println!("{}: {}", text(&v["name"]), v["availability"].as_f64().map(|a| format!("{a:.3}% up of the watched time")).unwrap_or("no watched time yet".into()));
+            table(v["days"].as_array().into_iter().flatten().map(|d| { let (o, u) = (d["observedMs"].as_f64().unwrap_or(0.0), d["upMs"].as_f64().unwrap_or(0.0));
+                vec![text(&d["date"]), if o > 0.0 { format!("{:.2}%", u / o * 100.0) } else { "–".into() }, format!("watched {:.1} h", o / 3_600_000.0), format!("{} checks, {} failed", d["checks"], d["failures"])] }).collect());
+        }),
+        Command::Incidents => show(&c.call("GET", "/records", None).await?, &|v| {
+            let list = v["records"].as_array().cloned().unwrap_or_default();
+            if list.is_empty() { println!("No incidents."); }
+            table(list.iter().take(30).map(|r| vec![text(&r["date"]), text(&r["state"]), text(&r["title"]), text(&r["summary"])]).collect());
+        }),
+        Command::Status => { let v = c.call("GET", "/status", None).await?; let n = c.call("GET", "/monitors", None).await?["monitors"].as_array().map(Vec::len).unwrap_or(0);
+            show(&v, &|v| println!("{} runs {n} {}. cState Monitor {}.\nDevice id: {}", text(&v["name"]), if n == 1 { "monitor" } else { "monitors" }, text(&v["engine"]), v["id"].as_str().unwrap_or("none, the direct connection is off"))); }
+        Command::Locations => show(&c.call("GET", "/locations", None).await?, &|v| table(v["locations"].as_array().into_iter().flatten().map(|l| vec![text(&l["name"]), if l["self"] == true { "this computer".into() } else { l["path"].as_str().unwrap_or("not connected").into() }, text(&l["id"])]).collect())),
+        Command::Invite { server, teammate, role } => {
+            let v = c.call("POST", "/invites", Some(json!({ "purpose": if server { "location" } else { "device" }, "role": role, "person": if teammate { json!("new") } else { Value::Null } }))).await?;
+            show(&v, &|v| {
+                let code = text(&v["code"]);
+                if server { println!("Run this on the server in the next 10 minutes:\n\n  curl -fsSL https://cstate.app/install.sh | sh -s -- {code}\n"); }
+                else {
+                    if let Ok(qr) = qrcode::QrCode::with_error_correction_level(code.to_uppercase(), qrcode::EcLevel::L) { println!("{}", qr.render::<qrcode::render::unicode::Dense1x2>().dark_color(qrcode::render::unicode::Dense1x2::Light).light_color(qrcode::render::unicode::Dense1x2::Dark).build()); }
+                    println!("Scan it with cState on the phone, or paste this code there in the next 10 minutes:\n{code}");
+                }
+                if v["reachable"] != true { println!("\nNo relay answers, so only a device in the same network can use it."); }
+            });
+        }
+        Command::Join { code, visit } => {
+            let v = c.call("POST", "/join", Some(json!({ "code": code, "purpose": if visit { "device" } else { "location" } }))).await?;
+            show(&v, &|v| println!("{}", if visit { format!("Connected to {}.", text(&v["name"])) } else { format!("Connected. {} now manages the monitors on this computer.", text(&v["name"])) }));
+        }
+        Command::Devices { remove: Some(id) } => { c.call("DELETE", &format!("/peers/{id}"), None).await?; println!("Removed. The device has no access now."); }
+        Command::Devices { remove: None } => show(&c.call("GET", "/peers", None).await?, &|v| {
+            let list = v["peers"].as_array().cloned().unwrap_or_default();
+            if list.is_empty() { println!("No other device can use this location."); }
+            table(list.iter().map(|p| vec![text(&p["name"]), text(&p["role"]), text(&p["id"])]).collect());
+        }),
+        _ => unreachable!(),
+    }
+    Ok(())
+}

@@ -1,0 +1,346 @@
+//! Runs monitors on one computer: a Mac, a server or a container. It keeps the history, opens and closes incidents and tells people.
+
+pub mod alerts;
+pub mod api;
+pub mod backup;
+pub mod checks;
+pub mod definition;
+pub mod files;
+pub mod store;
+
+use crate::net::{self, Node};
+use crate::time::{iso, now_ms};
+use checks::Checker;
+use definition::{interval, timeout, watched};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::str::FromStr;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use store::{Sample, Store, Table};
+use tokio::sync::{Notify, OnceCell, Semaphore};
+
+/// A change that is not possible, with a sentence for the person.
+#[derive(Debug)]
+pub struct Refusal(pub u16, pub String);
+impl From<rusqlite::Error> for Refusal { fn from(e: rusqlite::Error) -> Self { eprintln!("Storage: {e}"); Self(500, "The history file could not be read or written.".into()) } }
+impl From<anyhow::Error> for Refusal { fn from(e: anyhow::Error) -> Self { Self(502, e.to_string()) } }
+
+pub struct Options {
+    pub name: String,
+    /// Refuses targets inside of private networks. For a location that runs monitors of people who do not trust each other.
+    pub public_only: bool,
+    /// The address that other computers use for heartbeats.
+    pub public_url: Option<String>,
+    pub net: net::Options,
+    pub direct: bool,
+}
+
+struct State {
+    site: Value,
+    paused: bool,
+    /// When the next check starts, in milliseconds since 1970.
+    next: i64,
+    running: bool,
+    fails: i64,
+    last: Option<Sample>,
+    /// This computer had no internet at the last check.
+    offline: bool,
+    /// It is down, and people know.
+    down: bool,
+    beat: Option<Beat>,
+}
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct Beat { at: i64, failed: bool, started: Option<i64> }
+
+pub struct Engine {
+    pub store: Store,
+    pub options: Options,
+    pub token: String,
+    checker: Checker,
+    states: Mutex<HashMap<String, State>>,
+    node: OnceCell<Arc<Node>>,
+    http: reqwest::Client,
+    slots: Arc<Semaphore>,
+    /// The computer slept or the engine started at this time.
+    awake_since: std::sync::atomic::AtomicI64,
+    memory: Mutex<backup::Memory>,
+    port: std::sync::atomic::AtomicU16,
+    pub stop: Notify,
+}
+
+impl Engine {
+    pub fn new(store: Store, options: Options) -> anyhow::Result<Arc<Self>> {
+        let checker = Checker::new(options.public_only)?;
+        let token = match store.meta("token")? { Some(t) => t, None => { let t = crate::random_token(32); store.set_meta("token", &t)?; t } };
+        let http = reqwest::Client::builder().timeout(Duration::from_secs(15)).redirect(reqwest::redirect::Policy::none()).user_agent("cState-Monitor").build()?;
+        let mut states = HashMap::new();
+        let open: Vec<Value> = store.all(Table::Records)?.into_iter().filter(|r| r["state"] == "active").collect();
+        for (i, (site, paused)) in store.monitors()?.into_iter().enumerate() {
+            let id = site["id"].as_str().unwrap_or("").to_owned();
+            let beat = store.meta(&format!("beat:{id}"))?.and_then(|b| serde_json::from_str(&b).ok());
+            let last = store.last_sample(&id)?;
+            // An incident that was open before the restart goes on. Another one would say the same thing twice.
+            let down = last.as_ref().is_some_and(|s| !s.ok) && open.iter().any(|r| r["monitorId"] == id.as_str());
+            states.insert(id, State { site, paused, next: now_ms() + 300 * i as i64, running: false, fails: 0, last, offline: false, down, beat });
+        }
+        Ok(Arc::new(Self { store, options, token, checker, states: Mutex::new(states), node: OnceCell::new(), http, slots: Arc::new(Semaphore::new(48)), awake_since: now_ms().into(), memory: Default::default(), port: 0.into(), stop: Notify::new() }))
+    }
+
+    /// Starts the direct connection. The engine also works without it, for this computer only.
+    pub async fn go_direct(self: &Arc<Self>) -> anyhow::Result<()> {
+        let key: [u8; 32] = match self.store.meta("key")? {
+            Some(hex) => data_encoding::HEXLOWER.decode(hex.as_bytes())?.try_into().map_err(|_| anyhow::anyhow!("The key of this location is damaged."))?,
+            None => { let mut raw = [0u8; 32]; getrandom::fill(&mut raw)?; self.store.set_meta("key", &data_encoding::HEXLOWER.encode(&raw))?; raw }
+        };
+        let engine = Arc::downgrade(self);
+        let handler: net::Handler = Arc::new(move |peer, request| {
+            let engine = engine.clone();
+            Box::pin(async move { match engine.upgrade() { Some(engine) => api::from_peer(&engine, peer, request).await, None => net::Response::error(503, "This location stops now.") } })
+        });
+        let port = self.store.meta("udp")?.and_then(|p| p.parse().ok()).unwrap_or(0);
+        let node = Node::start(key, net::Options { port, ..self.options.net.clone() }, Some(handler)).await?;
+        self.store.set_meta("udp", &node.port().to_string())?;
+        for id in self.store.locations()?.into_iter().map(|l| l.0).chain(self.follows().unwrap_or_default()) { if let Some(list) = self.store.meta(&format!("at:{id}"))? { node.hint(&id, &serde_json::from_str::<Vec<std::net::SocketAddr>>(&list).unwrap_or_default()).await; } }
+        let _ = self.node.set(node);
+        Ok(())
+    }
+    /// Writes down where a location is in this network, for a start without the internet.
+    pub async fn keep_address(&self, id: &str) {
+        let Some(node) = self.node.get() else { return };
+        let now = serde_json::to_string(&node.seen_at(id).await).unwrap_or_default();
+        let key = format!("at:{id}");
+        if now.len() > 2 && self.store.meta(&key).ok().flatten().as_deref() != Some(&now) { let _ = self.store.set_meta(&key, &now); }
+    }
+    pub fn node(&self) -> Result<&Arc<Node>, Refusal> { self.node.get().ok_or_else(|| Refusal(503, "The direct connection is off on this location.".into())) }
+    pub fn set_port(&self, port: u16) { self.port.store(port, std::sync::atomic::Ordering::Relaxed); }
+    pub fn url(&self) -> String { self.options.public_url.clone().unwrap_or_else(|| format!("http://127.0.0.1:{}", self.port.load(std::sync::atomic::Ordering::Relaxed))) }
+    fn states(&self) -> MutexGuard<'_, HashMap<String, State>> { self.states.lock().unwrap_or_else(|e| e.into_inner()) }
+
+    // MARK: running
+
+    pub async fn run(self: Arc<Self>) {
+        tokio::spawn(self.clone().stand_by());
+        let mut before = now_ms();
+        let mut tidied = 0;
+        loop {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let now = now_ms();
+            // The computer slept. The network needs a moment, and the time until now is not watched.
+            if now - before > 10_000 {
+                self.awake_since.store(now, std::sync::atomic::Ordering::Relaxed);
+                for s in self.states().values_mut() { s.next = s.next.max(now + 5_000); }
+                if let Some(node) = self.node.get() { node.network_changed().await; }
+            }
+            before = now;
+            if now - tidied > 3_600_000 { tidied = now; if let Err(e) = self.store.tidy() { eprintln!("Storage: {e}"); } }
+            let due: Vec<String> = self.states().iter_mut().filter(|(_, s)| !s.paused && !s.running && s.next <= now).map(|(id, s)| { s.running = true; id.clone() }).collect();
+            for id in due {
+                let (engine, slots) = (self.clone(), self.slots.clone());
+                tokio::spawn(async move { let _slot = slots.acquire_owned().await; engine.check(&id).await; });
+            }
+        }
+    }
+
+    /// Runs one check now and writes down what it found. `None` when the monitor is gone or has nothing to say yet.
+    pub async fn check(&self, id: &str) -> Option<Sample> {
+        let (site, beat) = { let states = self.states(); let s = states.get(id)?; (s.site.clone(), s.beat.clone()) };
+        let at = now_ms();
+        let (result, latency, offline) = if site["type"] == "heartbeat" {
+            match self.missed(&site, beat.as_ref(), at) { None => { self.finish(id, at, interval(&site)); return None; } Some(result) => (result, None, false) }
+        } else {
+            let o = self.checker.run(&site).await;
+            (o.result, o.latency, o.offline)
+        };
+        if offline {
+            if let Some(s) = self.states().get_mut(id) { s.offline = true; }
+            self.finish(id, at, interval(&site).min(20_000));
+            return None;
+        }
+        let sample = Sample { at, ok: result.is_ok(), latency_ms: latency, reason: result.err() };
+        let limit = if site["type"] == "heartbeat" { 1 } else { site["failAfter"].as_i64().unwrap_or(2) };
+        let waits = !sample.ok && self.waits_for_backups(&site);
+        let (change, next) = {
+            let mut states = self.states();
+            // Deleted while the check ran.
+            let s = states.get_mut(id)?;
+            s.offline = false;
+            s.last = Some(sample.clone());
+            s.fails = if sample.ok { 0 } else { s.fails + 1 };
+            let change = if sample.ok && s.down { s.down = false; Some(false) } else if !sample.ok && !s.down && s.fails >= limit && !waits { s.down = true; Some(true) } else { None };
+            // A first failure is checked again soon, so a real problem is known fast and a single lost packet wakes nobody.
+            (change, if !sample.ok && !s.down { interval(&s.site).min(10_000) } else { interval(&s.site) })
+        };
+        if let Err(e) = self.store.add_sample(id, &sample, watched(&site)) { eprintln!("Storage: {e}"); }
+        self.finish(id, at, next);
+        let told = match change { Some(true) => self.went_down(&site, &sample, true), Some(false) => self.came_back(&site, &sample), None => Ok(()) };
+        if let Err(Refusal(_, text)) = told { eprintln!("{id}: {text}"); }
+        Some(sample)
+    }
+    fn finish(&self, id: &str, at: i64, wait: i64) { if let Some(s) = self.states().get_mut(id) { s.running = false; s.next = (at + wait).max(now_ms() + 250); } }
+
+    /// Whether a job missed its signal. `None` until the first signal.
+    fn missed(&self, site: &Value, beat: Option<&Beat>, now: i64) -> Option<Result<(), String>> {
+        let beat = beat?;
+        if beat.failed { return Some(Err("The job said that it failed".into())); }
+        let grace = (site["grace"].as_f64().unwrap_or(0.0) * 1000.0) as i64;
+        let period = (site["period"].as_f64().unwrap_or(60.0) * 1000.0) as i64;
+        let due = match site["schedule"].as_str().and_then(|s| croner::Cron::from_str(s).ok()) {
+            Some(plan) => {
+                let zone: chrono_tz::Tz = site["timezone"].as_str().and_then(|z| z.parse().ok()).unwrap_or(chrono_tz::UTC);
+                let last = chrono::DateTime::from_timestamp_millis(beat.at)?.with_timezone(&zone);
+                plan.find_next_occurrence(&last, false).ok()?.timestamp_millis()
+            }
+            None => beat.at + period,
+        } + grace;
+        if let (Some(from), Some(most)) = (beat.started, site["maxRuntime"].as_f64()) && now - from > (most * 1000.0) as i64 { return Some(Err("The job runs longer than it may".into())); }
+        // Signals that came while this computer slept are lost. So a job gets one more period after that.
+        let awake = self.awake_since.load(std::sync::atomic::Ordering::Relaxed);
+        Some(if now > due.max(awake + period.min(3_600_000) + grace) { Err(format!("No signal since {}", iso(beat.at))) } else { Ok(()) })
+    }
+    /// A signal from a job. False when the id or the secret is wrong; the answer does not say which.
+    pub fn beat(self: &Arc<Self>, id: &str, secret: &str, kind: &str) -> Result<bool, Refusal> {
+        let now = now_ms();
+        let beat = {
+            let mut states = self.states();
+            let Some(s) = states.get_mut(id).filter(|s| s.site["type"] == "heartbeat" && crate::same_secret(s.site["secret"].as_str().unwrap_or(""), secret)) else { return Ok(false) };
+            let old = s.beat.clone();
+            let beat = match kind {
+                "start" => Beat { started: Some(now), ..old.unwrap_or(Beat { at: now, failed: false, started: None }) },
+                kind => Beat { at: now, failed: kind == "fail", started: None },
+            };
+            s.beat = Some(beat.clone());
+            s.next = 0;
+            beat
+        };
+        self.store.set_meta(&format!("beat:{id}"), &serde_json::to_string(&beat).unwrap_or_default())?;
+        Ok(true)
+    }
+
+    // MARK: incidents
+
+    /// `tells` is false when a backup already told people.
+    fn went_down(&self, site: &Value, sample: &Sample, tells: bool) -> Result<(), Refusal> {
+        let (id, name) = (site["id"].as_str().unwrap_or(""), site["name"].as_str().unwrap_or(""));
+        let reason = sample.reason.clone().unwrap_or_default();
+        if site["incidents"] != false {
+            let stamp: String = iso(sample.at).chars().filter(char::is_ascii_digit).collect();
+            let record = json!({ "id": format!("{}-{stamp}", id.chars().take(60).collect::<String>().trim_end_matches('-')), "recordType": "incident", "kind": "incident", "title": format!("{name} is down"), "date": iso(sample.at),
+                "state": "active", "severity": "down", "affected": [name], "summary": reason, "body": format!("{reason}."), "pin": false, "revision": 1, "updatedAt": iso(sample.at), "resolvedAt": null, "monitorId": id, "space": site["space"], "automated": true });
+            self.store.save(Table::Records, &record)?;
+        }
+        let level = site["alertLevel"].as_str().unwrap_or(if site["pagesOnCall"] == false { "normal" } else { "time-sensitive" });
+        self.open(json!({ "key": format!("monitor:{id}"), "title": format!("{name} is down"), "message": reason, "level": level, "monitorId": id, "space": site["space"], "page": site["pagesOnCall"] != false, "source": self.options.name, "via": site["standbyOf"]["id"] }), tells)?;
+        Ok(())
+    }
+    fn came_back(&self, site: &Value, sample: &Sample) -> Result<(), Refusal> {
+        let id = site["id"].as_str().unwrap_or("");
+        for mut record in self.store.all(Table::Records)?.into_iter().filter(|r| r["monitorId"] == id && r["state"] == "active") {
+            let body = record["body"].as_str().unwrap_or("").to_owned();
+            record["body"] = json!(format!("{body}\n\nIt works again."));
+            record["state"] = json!("completed");
+            record["resolvedAt"] = json!(iso(sample.at));
+            record["updatedAt"] = record["resolvedAt"].clone();
+            record["revision"] = json!(record["revision"].as_i64().unwrap_or(1) + 1);
+            self.store.save(Table::Records, &record)?;
+        }
+        self.resolve_key(&format!("monitor:{id}"))
+    }
+
+    // MARK: monitors
+
+    pub fn list(&self) -> Result<Vec<Value>, Refusal> {
+        let monitors = self.store.monitors()?;
+        let states = self.states();
+        // The copies that run here for another computer come last.
+        let copies = states.values().filter(|s| s.site["standbyOf"].is_object()).map(|s| (&s.site, false, s));
+        Ok(monitors.iter().filter_map(|(site, paused)| states.get(site["id"].as_str()?).map(|s| (site, *paused, s))).chain(copies).map(|(site, paused, s)| self.with_backups(Self::public(site, paused, s), site)).collect())
+    }
+    pub fn find(&self, id: &str) -> Result<Value, Refusal> {
+        self.states().get(id).map(|s| s.site.clone()).ok_or_else(|| Refusal(404, "This monitor does not exist.".into()))
+    }
+    pub fn describe(&self, id: &str) -> Result<Value, Refusal> {
+        self.states().get(id).map(|s| self.with_backups(Self::public(&s.site, s.paused, s), &s.site)).ok_or_else(|| Refusal(404, "This monitor does not exist.".into()))
+    }
+    fn public(site: &Value, paused: bool, s: &State) -> Value {
+        let beat = site["type"] == "heartbeat";
+        let old = |s: &State| s.last.as_ref().is_some_and(|l| now_ms() - l.at > watched(site));
+        json!({ "id": site["id"], "name": site["name"], "type": site["type"], "space": site["space"], "target": definition::target(site), "paused": paused, "unknown": !paused && (s.offline || old(s)), "offline": s.offline,
+            "interval": if beat { json!(site["period"].as_f64().unwrap_or(60.0) * 1000.0) } else { json!(interval(site)) }, "failAfter": site["failAfter"].as_i64().unwrap_or(2),
+            "pagesOnCall": site["pagesOnCall"] != false, "showOnPage": site["showOnPage"] != false, "down": s.down, "last": s.last, "lastBeat": s.beat.as_ref().map(|b| b.at) })
+    }
+    pub fn add(&self, site: Value) -> Result<Value, Refusal> {
+        let site = definition::validate(site)?;
+        let id = site["id"].as_str().unwrap_or("").to_owned();
+        if self.store.has_monitor(&id)? { return Err(Refusal(409, format!("A monitor with the id \"{id}\" already exists."))); }
+        if self.states().len() >= 1000 { return Err(Refusal(422, "One location runs up to 1000 monitors.".into())); }
+        self.store.save_monitor(&site)?;
+        self.states().insert(id.clone(), State { site, paused: false, next: now_ms(), running: false, fails: 0, last: None, offline: false, down: false, beat: None });
+        self.describe(&id)
+    }
+    /// A copy that runs here for another computer changes there.
+    fn own(&self, id: &str) -> Result<Value, Refusal> {
+        let site = self.find(id)?;
+        if site["standbyOf"].is_object() { return Err(Refusal(409, format!("This monitor belongs to {}. Change it when that computer answers again.", site["standbyOf"]["name"].as_str().unwrap_or("another computer")))); }
+        Ok(site)
+    }
+    pub fn change(&self, id: &str, patch: Value) -> Result<Value, Refusal> {
+        let mut site = self.own(id)?;
+        let Some(fields) = patch.as_object() else { return Err(Refusal(400, "Expected a JSON object.".into())) };
+        for (key, value) in fields {
+            if key == "id" && value != &site["id"] { return Err(Refusal(400, "The id of a monitor cannot change.".into())); }
+            if value.is_null() { site.as_object_mut().unwrap().remove(key); } else { site[key] = value.clone(); }
+        }
+        let site = definition::validate(site)?;
+        self.store.save_monitor(&site)?;
+        if let Some(s) = self.states().get_mut(id) { s.site = site; s.next = now_ms(); s.fails = 0; }
+        self.describe(id)
+    }
+    pub fn pause(&self, id: &str, on: bool) -> Result<Value, Refusal> {
+        self.own(id)?;
+        self.store.pause_monitor(id, on)?;
+        if let Some(s) = self.states().get_mut(id) { s.paused = on; s.next = now_ms(); s.fails = 0; }
+        self.describe(id)
+    }
+    /// The history stays. An open incident of this monitor is closed, because nobody watches it any more.
+    pub fn archive(&self, id: &str) -> Result<(), Refusal> {
+        let site = self.own(id)?;
+        self.store.archive_monitor(id)?;
+        let state = self.states().remove(id);
+        if state.is_some_and(|s| s.down) {
+            for mut r in self.store.all(Table::Records)?.into_iter().filter(|r| r["monitorId"] == site["id"] && r["state"] == "active") {
+                r["state"] = json!("completed"); r["resolvedAt"] = json!(iso(now_ms())); r["revision"] = json!(r["revision"].as_i64().unwrap_or(1) + 1);
+                self.store.save(Table::Records, &r)?;
+            }
+            self.resolve_key(&format!("monitor:{id}"))?;
+        }
+        Ok(())
+    }
+    pub fn restore(&self, id: &str) -> Result<Value, Refusal> {
+        let (site, paused) = self.store.restore_monitor(id)?.ok_or_else(|| Refusal(404, "This monitor is not in the archive.".into()))?;
+        let last = self.store.last_sample(id)?;
+        self.states().insert(id.into(), State { site, paused, next: now_ms(), running: false, fails: 0, last, offline: false, down: false, beat: None });
+        self.describe(id)
+    }
+    /// One check without a monitor, so a person sees the result before saving.
+    pub async fn try_out(&self, site: Value) -> Result<Value, Refusal> {
+        let mut site = site;
+        if site["id"].is_null() { site["id"] = json!("try"); }
+        if site["name"].is_null() { site["name"] = json!("Try"); }
+        let mut site = definition::validate(site)?;
+        site["timeout"] = json!(timeout(&site).min(15_000));
+        let _slot = self.slots.acquire().await;
+        let o = self.checker.run(&site).await;
+        Ok(json!({ "ok": o.result.is_ok(), "latencyMs": o.latency, "reason": if o.offline { Some("This computer has no internet now".to_owned()) } else { o.result.err() }, "offline": o.offline }))
+    }
+    pub fn metrics(&self, id: &str, from: Option<i64>) -> Result<Value, Refusal> {
+        let site = self.find(id)?;
+        let to = now_ms();
+        let from = from.unwrap_or(to - 7 * 86_400_000).clamp(to - 400 * 86_400_000, to);
+        let samples = self.store.samples(id, from, to, 2000)?;
+        let days = self.store.days(id, from)?;
+        let total = |key: &str| days.iter().map(|d| d[key].as_i64().unwrap_or(0)).sum::<i64>();
+        let (observed, up) = (total("observedMs"), total("upMs"));
+        Ok(json!({ "id": id, "name": site["name"], "from": iso(from), "to": iso(to), "availability": if observed > 0 { Some(up as f64 / observed as f64 * 100.0) } else { None }, "observedMs": observed, "days": days, "last": samples.last(), "samples": samples }))
+    }
+}

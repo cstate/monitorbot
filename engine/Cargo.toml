@@ -1,0 +1,52 @@
+[package]
+name = "cstate-monitor"
+version = "0.1.0"
+edition = "2024"
+license = "ISC"
+description = "cState Monitor: checks, history, incidents and direct connections in one program"
+publish = false
+
+[lib]
+name = "cstate_core"
+crate-type = ["rlib", "staticlib"]
+
+[[bin]]
+name = "cstate-monitor"
+path = "src/main.rs"
+required-features = ["engine"]
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8.9", optional = true }
+chrono = { version = "0.4.46", optional = true }
+chrono-tz = { version = "0.10.4", optional = true }
+clap = { version = "4.6.10", features = ["derive"], optional = true }
+croner = { version = "5.1.2", optional = true }
+data-encoding = "2"
+getrandom = "0.4.4"
+hickory-resolver = { version = "0.26.4", optional = true }
+iroh = "1"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "stream"], optional = true }
+rusqlite = { version = "0.44.0", features = ["bundled"], optional = true }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12", "logging"], optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11.3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util", "process", "signal", "fs"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"], optional = true }
+url = { version = "2.5.9", optional = true }
+rustls-platform-verifier = { version = "0.7", optional = true }
+qrcode = { version = "0.14", default-features = false, optional = true }
+x509-parser = { version = "0.18.1", optional = true }
+futures-util = { version = "0.3.34", default-features = false, features = ["std"], optional = true }
+
+[features]
+default = ["engine"]
+# Everything that runs monitors. The phone app builds the library without it: keys, connections and merging only.
+engine = ["dep:rusqlite", "dep:axum",  "dep:reqwest", "dep:hickory-resolver", "dep:tokio-rustls", "dep:rustls", "dep:x509-parser", "dep:croner", "dep:chrono", "dep:chrono-tz", "dep:rustls-platform-verifier","dep:qrcode", "dep:url", "dep:clap", "dep:futures-util"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "symbols"
+panic = "unwind"
