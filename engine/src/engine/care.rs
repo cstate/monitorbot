@@ -80,7 +80,11 @@ impl Engine {
         }
         // What ends within a week, or should have happened, is said once.
         let Ok(items) = self.care_items(now) else { return };
-        for i in items.iter().filter(|i| i.due - now < 7 * DAY) { let _ = self.raise(json!({ "key": format!("care:{}", i.id), "title": i.title, "message": i.note, "level": "normal", "source": self.options.name })); }
+        let near: Vec<String> = items.iter().filter(|i| i.due - now < 7 * DAY).map(|i| i.id.clone()).collect();
+        let told: Vec<String> = self.care_data()["told"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_owned)).collect();
+        if near != told { let _ = self.edit_care(|d| { d["told"] = json!(near); Ok(()) }); }
+        // An alert that a person ended does not come back while its reason is the same.
+        for i in items.iter().filter(|i| near.contains(&i.id) && !told.contains(&i.id)) { let _ = self.raise(json!({ "key": format!("care:{}", i.id), "title": i.title, "message": i.note, "level": "normal", "source": self.options.name })); }
         let keep: BTreeSet<String> = items.iter().map(|i| format!("care:{}", i.id)).collect();
         for a in self.store.all(super::store::Table::Alerts).unwrap_or_default() { if a["state"] != "resolved" && let Some(key) = a["key"].as_str().filter(|k| k.starts_with("care:") && !keep.contains(*k)) { let _ = self.resolve_key(key); } }
     }

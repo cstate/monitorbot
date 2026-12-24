@@ -130,7 +130,7 @@ impl Engine {
             let Some(parent) = Self::parent_of(states, &at) else { break };
             let p = states.get_mut(&parent).unwrap();
             if p.paused { break; }
-            if p.down || p.fails > 0 || p.offline { return Verdict::Held(p.site["name"].as_str().unwrap_or(&parent).to_owned()); }
+            if p.down || p.fails > 0 || p.offline || p.held.is_some() { return Verdict::Held(p.site["name"].as_str().unwrap_or(&parent).to_owned()); }
             if p.site["type"] != "heartbeat" && p.last.as_ref().is_none_or(|l| l.at < since) { p.next = p.next.min(now_ms()); return Verdict::Later; }
             at = p.site.clone();
         }
@@ -176,7 +176,7 @@ impl Engine {
         let (since, mut others, beat) = {
             let states = self.states();
             let s = site["id"].as_str().and_then(|id| states.get(id));
-            (s.and_then(|s| s.since), states.values().filter(|o| o.down && o.site["id"] != site["id"]).map(|o| o.site["name"].as_str().unwrap_or("").to_owned()).collect::<Vec<_>>(), s.and_then(|s| s.beat.clone()))
+            (s.and_then(|s| s.since), states.values().filter(|o| o.down && o.site["id"] != site["id"] && o.site["space"] == site["space"]).map(|o| o.site["name"].as_str().unwrap_or("").to_owned()).collect::<Vec<_>>(), s.and_then(|s| s.beat.clone()))
         };
         others.sort();
         let mut text = vec![reason.trim_end_matches('.').to_owned()];
@@ -216,7 +216,7 @@ impl Engine {
         let want = input["level"].as_str().unwrap_or("normal").to_owned();
         let Some(ring) = input["ringAfter"].as_i64() else { return (want, Value::Null) };
         let set = self.alerting();
-        let night = set["night"]["level"].as_str().filter(|_| is_night(&set["night"], now));
+        let night = set["night"]["level"].as_str().filter(|_| LOUD.contains(&want.as_str()) && is_night(&set["night"], now));
         let level = night.unwrap_or(&want).to_owned();
         if !LOUD.contains(&level.as_str()) { return (level, Value::Null); }
         let mut steps = vec![];
@@ -230,6 +230,8 @@ impl Engine {
             let steps = a["steps"].as_array().cloned().unwrap_or_default();
             let (due, rest): (Vec<Value>, Vec<Value>) = steps.into_iter().partition(|s| s["at"].as_i64().unwrap_or(0) <= now);
             let Some(step) = due.last() else { continue };
+            // Somebody works on it. The step waits until the work is over.
+            if a["monitorId"].as_str().is_some_and(|id| self.work_on(id).is_some()) { continue; }
             a["level"] = step["level"].clone();
             a["steps"] = if rest.is_empty() { Value::Null } else { json!(rest) };
             // The words are about now, with the time and the others that failed since.
@@ -237,8 +239,8 @@ impl Engine {
                 let reason = self.states().get(a["monitorId"].as_str().unwrap_or("")).and_then(|s| s.last.as_ref()?.reason.clone());
                 if let Some(reason) = reason { a["message"] = json!(self.story(&site, &reason)); }
             }
-            self.store.save(Table::Alerts, &a)?;
-            self.tell(&a, "alert.louder");
+            // Somebody can take or end the alert in this moment. Then their word stays.
+            if self.store.save_open(&a)? { self.tell(&a, "alert.louder"); }
         }
         Ok(())
     }

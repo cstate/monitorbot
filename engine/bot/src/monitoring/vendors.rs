@@ -103,6 +103,7 @@ impl Vendors {
                 (text::cut(text::trim(name.s()), 100).to_string(), page.trim_end_matches('/').to_string(), V::Null, 200)
             }
         };
+        need!(!self.upstreams.sources.some(|source| source.get("id") == *id), format!("The server reads \"{id}\" as an upstream source already."), 409);
         let short = |key: &str, max: usize| -> Result<V> {
             let one = input.get(key);
             need!(one.falsy() || one.as_str().is_some_and(|text| text::len(text) <= max), format!("{key} is a text of up to {max} characters."));
@@ -198,8 +199,10 @@ impl Vendors {
         }
         if open.get("postedAt").falsy() {
             // A post that is hours older than the problem is about something else.
-            let from = if open.get("seenAt").truthy() { date::parse(&open.get("seenAt").text()) - 7_200_000.0 } else { 0.0 };
-            let post = posts.map(|posts| posts.filter(|post| date::parse(&post.get("posted").text()) >= from).at(-1)).unwrap_or_default();
+            let from = if open.get("seenAt").truthy() { date::parse(&open.get("seenAt").text()) - 7_200_000.0 } else { js::now() - 86_400_000.0 };
+            // Their newest post is first. When we saw it before them, the first post since then is the one.
+            let at = if open.get("seenAt").truthy() { -1 } else { 0 };
+            let post = posts.map(|posts| posts.filter(|post| date::parse(&post.get("posted").text()) >= from).at(at)).unwrap_or_default();
             if post.truthy() && (bad || down) {
                 open.assign(&obj! { "postedAt": post.get("posted"), "title": post.get("title") });
             } else if bad {
@@ -228,6 +231,8 @@ impl Vendors {
             let mut read = None;
             if poll {
                 match self.read(&one).await {
+                    // A person can remove the vendor while its page loads.
+                    Ok(_) if !self.mine().has(&id.text()) => continue,
                     Ok(answer) => read = Some(answer),
                     // The page of the vendor can be down with the vendor. The last word stays, with its time.
                     Err(error) => log_error!("The status page of {} did not answer: {error}", one.get("name").text()),

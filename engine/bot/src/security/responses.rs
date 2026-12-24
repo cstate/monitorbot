@@ -599,7 +599,7 @@ impl Responses {
         let (one, name) = (steps.len() == 1, response.get("title"));
         let title = if one { format!("{name}?") } else { format!("{name}: {} steps?", steps.len()) };
         let detail = if one && steps.idx(0).get("action") != "command" { V::Null } else { steps.list().iter().enumerate().map(|(at, step)| format!("{}. {}", at + 1, step.get("title"))).collect::<Vec<_>>().join("\n").into() };
-        let (title, detail) = if steps.some(|step| step.get("gate").truthy()) { self.gate_question(response) } else { (title, detail) };
+        let (title, detail) = if steps.some(|step| step.get("gate").truthy()) { self.gate_question(response, steps) } else { (title, detail) };
         let input = obj! { "title": text::cut(&title, 200), "detail": detail, "agent": "cState Security", "kind": "approval", "expiresIn": 86_400 };
         let (s, response, steps) = (self.s(), response.clone(), steps.clone());
         spawn(async move {

@@ -156,7 +156,7 @@ impl Engine {
             Err(Miss { text, again }) => {
                 eprintln!("Channel {}: {text}", s.channel);
                 // A channel that says no three times does not change its mind. One that cannot be reached gets the message later.
-                let wait = match s.tries { 1 => 5_000, 2 => 30_000, _ if !again || ["alert.acknowledged", "alert.louder"].contains(&s.event.as_str()) => return self.store.sent(s), 3..=6 => 60_000, _ => 600_000 };
+                let wait = match s.tries { 1 => 5_000, 2 => 30_000, _ if !again || s.event == "alert.acknowledged" => return self.store.sent(s), 3..=6 => 60_000, _ => 600_000 };
                 self.store.later(s, now_ms() + wait)
             }
         }
@@ -281,7 +281,7 @@ async fn send(http: &reqwest::Client, channel: &Value, alert: &Value, event: &st
             let topic = address.path().trim_matches('/').to_owned();
             let mut base = address.clone();
             base.set_path("/");
-            let request = http.post(base).body(json!({ "topic": topic, "title": head, "message": if body.is_empty() { head.clone() } else { body.clone() }, "priority": if event == "test.quiet" { 1 } else if alert["level"] == "normal" || !["alert.created", "alert.louder"].contains(&event) { 3 } else { 5 } }).to_string());
+            let request = http.post(base).body(json!({ "topic": topic, "title": head, "message": if body.is_empty() { head.clone() } else { body.clone() }, "priority": if event == "test.quiet" { 1 } else if alert["level"] == "normal" || alert["level"] == "quiet" || !["alert.created", "alert.louder"].contains(&event) { 3 } else { 5 } }).to_string());
             match config["token"].as_str() { Some(token) => request.bearer_auth(token), None => request }
         }
         _ => {

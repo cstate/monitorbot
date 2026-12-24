@@ -396,6 +396,8 @@ impl MonitorRuntime {
         V::from_list(self.store.get("records").values()).find(|record| {
             let at = |key: &str| date::parse(&record.get(key).text());
             record.get("kind") == "maintenance" && record.get("affected").includes(&name) && at("scheduledStart") <= now && now < at("scheduledEnd")
+                // Work that ended early is over.
+                && !(at("resolvedAt") >= at("scheduledStart"))
         })
     }
     /// The monitors of a call: ids or names. An empty list means all of them.

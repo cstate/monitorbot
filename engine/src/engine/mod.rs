@@ -251,7 +251,8 @@ impl Engine {
     fn missed(&self, site: &Value, beat: Option<&Beat>, now: i64) -> Option<Result<(), String>> {
         let beat = beat?;
         if beat.failed { return Some(Err("The job said that it failed".into())); }
-        if beat.started.is_none() && let Some(problem) = beat.problem.clone() { return Some(Err(problem)); }
+        // It stays wrong until a run ends well. A new start proves nothing yet.
+        if let Some(problem) = beat.problem.clone() { return Some(Err(problem)); }
         let period = (site["period"].as_f64().unwrap_or(60.0) * 1000.0) as i64;
         // A job does not take the same time each day, so it gets some time more.
         let grace = site["grace"].as_f64().map(|g| (g * 1000.0) as i64).unwrap_or_else(|| (period / 10).clamp(60_000, 3_600_000));

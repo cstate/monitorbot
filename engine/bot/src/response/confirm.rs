@@ -86,6 +86,9 @@ impl Confirm {
                 // A failure here leaves the answer as it is, so the next look tries again.
                 self.act(&key, ask.get("state") == "approved", &ask).await?;
                 self.remember(&key, v("done")).await?;
+            } else if known != "done" && (ask.falsy() || matches!(ask.get("state").s(), "expired" | "withdrawn")) {
+                // Nobody answered in time, and the question is still open. The next look asks again.
+                self.remember(&key, V::Undefined).await?;
             }
         }
         for (key, id) in self.store.get("postAsks").entries() {

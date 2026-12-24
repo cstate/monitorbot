@@ -177,6 +177,10 @@ impl Store {
     }
     pub fn delete(&self, table: Table, id: &str) -> rusqlite::Result<bool> { Ok(self.db().execute(&format!("DELETE FROM {} WHERE id=?1", table.name()), [id])? > 0) }
     /// The alert that is not over yet for this problem.
+    /// Saves an alert only while it is open. False when somebody took it or ended it.
+    pub fn save_open(&self, v: &Value) -> rusqlite::Result<bool> {
+        Ok(self.db().execute("UPDATE alerts SET data=?2 WHERE id=?1 AND state='open'", params![v["id"].as_str(), v.to_string()])? > 0)
+    }
     pub fn open_alert(&self, key: &str) -> rusqlite::Result<Option<Value>> {
         self.db().query_row("SELECT data FROM alerts WHERE key=?1 AND state<>'resolved' ORDER BY created DESC LIMIT 1", [key], |r| Ok(text(r.get(0)?))).optional()
     }

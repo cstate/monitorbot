@@ -168,23 +168,27 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
             Ok(reply(202, json!({ "accepted": true })))
         }
         // The list belongs to the owner of the location. A person with access to one workspace does not see the bills.
-        ("GET", ["care"]) => { need!(space.is_none(), "The care list belongs to the owner of this location."); ok(json!({ "care": engine.care(query.get("days").and_then(|d| d.parse().ok()).unwrap_or(30))? })) }
+        ("GET", ["care"]) => { need!(space.is_none(), "The care list belongs to the owner of this location."); 
+            let mut care = engine.care(query.get("days").and_then(|d| d.parse().ok()).unwrap_or(30))?;
+            // The address of a number has its secret.
+            if who.need("admin").is_err() { for n in care["numbers"].as_array_mut().into_iter().flatten() { n["url"] = json!(""); } }
+            ok(json!({ "care": care })) }
         ("POST", ["care"]) => { who.need("admin")?; Ok(reply(201, json!({ "item": engine.add_care(body()?)? }))) }
         ("POST", ["care", "look"]) => { who.need("admin")?; engine.clone().look_after().await; ok(json!({ "care": engine.care(30)? })) }
         ("POST", ["care", id, "done"]) => { who.need("admin")?; engine.care_done(&id.replace("%3A", ":"))?; done() }
         ("POST", ["numbers"]) => { who.need("admin")?; Ok(reply(201, json!({ "number": engine.add_number(body()?)? }))) }
         ("DELETE", ["numbers", id]) => { who.need("admin")?; engine.remove_number(id)?; done() }
-        ("GET", ["quiet"]) => ok(json!({ "quiet": engine.quiet_times() })),
+        ("GET", ["quiet"]) => ok(json!({ "quiet": engine.quiet_times().into_iter().filter(|q| engine.sees_quiet(q, &|s: &Value| sees(s))).collect::<Vec<_>>() })),
         ("POST", ["quiet"]) => { who.need("write")?; let quiet = engine.be_quiet(&body()?, &|s: &Value| sees(s))?; Ok(reply(201, json!({ "quiet": quiet }))) }
-        ("DELETE", ["quiet", id]) => { who.need("write")?; ok(engine.end_quiet(id).await?) }
+        ("DELETE", ["quiet", id]) => { who.need("write")?; need!(engine.quiet_times().iter().filter(|q| q["id"] == *id).all(|q| engine.sees_quiet(q, &|s: &Value| sees(s))), "This work belongs to another workspace."); ok(engine.end_quiet(id).await?) }
         ("GET", ["alerting"]) => ok(json!({ "alerting": engine.alerting() })),
         ("PATCH", ["alerting"]) => { who.need("admin")?; ok(json!({ "alerting": engine.set_alerting(body()?)? })) }
-        ("GET", ["survive"]) => ok(json!({ "survive": engine.survive(query.get("page").map(|p| p.as_str()).unwrap_or("")).await? })),
+        ("GET", ["survive"]) => { need!(space.is_none(), "This belongs to the owner of this location."); ok(json!({ "survive": engine.survive(query.get("page").map(|p| p.as_str()).unwrap_or("")).await? })) }
         ("GET", ["connectors"]) => { who.need("admin")?; ok(engine.channels()?) }
         ("POST", ["connectors"]) => { who.need("admin")?; Ok(reply(201, json!({ "connector": engine.save_channel(None, body()?).await? }))) }
-        ("PATCH", ["connectors", id]) => { who.need("admin")?; ok(json!({ "connector": engine.save_channel(Some(id), body()?).await? })) }
+        ("PATCH", ["connectors", id]) => { who.need("admin")?; let saved = engine.save_channel(Some(id), body()?).await?; if saved["enabled"] == false { engine.resolve_key(&format!("channel:{id}"))?; } ok(json!({ "connector": saved })) }
         ("POST", ["connectors", id, "test"]) => { who.need("admin")?; ok(json!({ "connector": engine.test_channel(id).await? })) }
-        ("DELETE", ["connectors", id]) => { who.need("admin")?; if engine.store.delete(Table::Channels, id)? { ok(json!({ "removed": true })) } else { Err(gone()) } }
+        ("DELETE", ["connectors", id]) => { who.need("admin")?; if engine.store.delete(Table::Channels, id)? { engine.resolve_key(&format!("channel:{id}"))?; ok(json!({ "removed": true })) } else { Err(gone()) } }
 
         // MARK: agents that ask
         ("GET", ["asks"]) => ok(json!({ "asks": asks(engine, who, query.get("state").is_some_and(|s| s == "all"))? })),

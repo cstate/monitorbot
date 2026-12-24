@@ -16,9 +16,13 @@ impl Engine {
         let now = now_ms();
         let at = |r: &Value, k: &str| r[k].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.timestamp_millis());
         self.store.all(Table::Records).ok()?.into_iter()
-            .find(|r| r["kind"] == "maintenance" && r["space"] == space && r["affected"].as_array().is_some_and(|a| a.contains(&name)) && at(r, "scheduledStart").is_some_and(|t| t <= now) && at(r, "scheduledEnd").is_some_and(|t| now < t))
+            .find(|r| r["kind"] == "maintenance" && r["space"] == space && r["affected"].as_array().is_some_and(|a| a.contains(&name)) && at(r, "scheduledStart").is_some_and(|t| t <= now) && at(r, "scheduledEnd").is_some_and(|t| now < t)
+                // Work that ended early is over.
+                && at(r, "resolvedAt").is_none_or(|t| Some(t) < at(r, "scheduledStart")))
             .map(|r| r["title"].as_str().unwrap_or("planned work").to_owned())
     }
+    /// Whether a person may see each monitor of a quiet time.
+    pub fn sees_quiet(&self, q: &Value, sees: &dyn Fn(&Value) -> bool) -> bool { let states = self.states(); q["monitors"].as_array().into_iter().flatten().filter_map(|m| states.get(m.as_str()?)).all(|s| sees(&s.site)) }
     pub fn be_quiet(&self, input: &Value, sees: &dyn Fn(&Value) -> bool) -> Result<Value, Refusal> {
         let minutes = if input["minutes"].is_null() { 30.0 } else { input["minutes"].as_f64().unwrap_or(0.0) };
         need!((1.0..=1440.0).contains(&minutes), "A quiet time is 1 to 1440 minutes.");

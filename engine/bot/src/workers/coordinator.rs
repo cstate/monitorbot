@@ -261,7 +261,10 @@ impl WorkerCoordinator {
             next.assign(&obj! { "failures": previous.get("failures"), "outages": previous.get("outages"), "seenAt": previous.get("seenAt") });
             return obj! { "next": next, "write": V::Null };
         }
-        next.set("okSince", V::Null);
+        // One place that still fails alone does not stop the clock of the others.
+        if ok || failing >= needed {
+            next.set("okSince", V::Null);
+        }
         if ok {
             next.set("waiting", false);
             if answer.truthy() {

@@ -200,6 +200,10 @@ impl IncidentManager {
         let mode = self.output_mode(kind, site);
         let key = self.state_key(kind, site, &mode)?;
         self.finish_pending(&key).await?;
+        let way = self.choice(site, "publishModes", "publish", kind).or(self.config.get("publish")).or("auto");
+        if way == "never" && mode != "incident" {
+            return Ok(());
+        }
         match mode.as_str() {
             "experiment" => return self.create_or_update_experiment(kind, title, description, severity, site).await,
             "announcement" | "maintenance" => return self.create_or_update_informational(kind, title, description, site, &mode).await,
@@ -207,7 +211,6 @@ impl IncidentManager {
             _ => return self.write_operational(kind, title, description, site, &mode, false).await,
         }
         let previous = self.state.get(&key).or_else(V::obj);
-        let way = self.choice(site, "publishModes", "publish", kind).or(self.config.get("publish")).or("auto");
         // A person said that this is a false alarm. It stays so until the checks pass again.
         if previous.get("denied").truthy() || way == "never" && previous.get("incidentCreated").falsy() {
             return Ok(());

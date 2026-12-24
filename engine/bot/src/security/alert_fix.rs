@@ -134,12 +134,14 @@ impl super::responses::Responses {
         Ok(obj! { ..base, "kind": "apply", "repo": target, "deliver": step.get("deliver"), "of": made.get("job_id"), "want_runner": made.get("runner_id"), "message": text::cut(&message.text(), 100), "minutes": 30 })
     }
     /// The question that a person reads before a change goes out.
-    pub(super) fn gate_question(&self, response: &V) -> (String, V) {
+    pub(super) fn gate_question(&self, response: &V, steps: &V) -> (String, V) {
         let result = response.get("steps").find(|step| step.get("action") == "agent").get("result");
         let part = |label: &str, value: V| if value.truthy() { format!("{label}: {value}") } else { String::new() };
         let files = result.get("files").slice(0, Some(5)).join(", ");
         let failed: V = result.get("checks").filter(|check| check.get("ok") != true).map(|check| check.get("name"));
-        let lines = [part("Cause", response.get("cause")), part("Fix", response.get("fix")), part("Files", v(files)), part("Failed checks", v(failed.join(", ")))];
+        let lines = [part("Cause", response.get("cause")), part("Fix", response.get("fix")), part("Files", v(files)), part("Failed checks", v(failed.join(", "))),
+            // One yes is for all of these steps, so each one is named.
+            if steps.len() > 1 { format!("A yes does this:\n{}", steps.list().iter().enumerate().map(|(at, step)| format!("{}. {}", at + 1, step.get("title"))).collect::<Vec<_>>().join("\n")) } else { String::new() }];
         (format!("Apply the fix for {}?", response.dig("signal.check.name")), v(lines.into_iter().filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n")))
     }
     /// The agent is done: what broke, what it changed, and the words for the page.
