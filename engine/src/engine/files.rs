@@ -72,6 +72,7 @@ pub mod service {
     use super::*;
     use std::process::Command;
     const LABEL: &str = "app.cstate.monitor";
+    const OPTIONS: &str = "# options: ";
 
     fn agent() -> PathBuf { PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(format!("Library/LaunchAgents/{LABEL}.plist")) }
     fn unit() -> PathBuf {
@@ -84,6 +85,17 @@ pub mod service {
         let out = c.args(args).output().context("This system has no systemd. Start `cstate-monitor serve` with your own service manager")?;
         if !out.status.success() { bail!("systemctl {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()); }
         Ok(())
+    }
+    /// A service that root installed, seen by another user who has no access to its folder.
+    pub fn of_the_system(folder: &Path) -> bool { cfg!(target_os = "linux") && !is_root() && folder == default_folder() && std::env::var_os("CSTATE_MONITOR_DATA").is_none() && Path::new("/etc/systemd/system/cstate-monitor.service").exists() }
+    /// The options that the installed service starts with.
+    pub fn options() -> Vec<String> {
+        if cfg!(target_os = "macos") {
+            let text = std::fs::read_to_string(agent()).unwrap_or_default();
+            let list = text.split("<key>ProgramArguments</key><array>").nth(1).and_then(|t| t.split("</array>").next()).unwrap_or("");
+            return list.split("<string>").skip(5).map(|a| a.trim_end_matches("</string>").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")).collect();
+        }
+        std::fs::read_to_string(unit()).unwrap_or_default().lines().find_map(|l| serde_json::from_str(l.strip_prefix(OPTIONS)?).ok()).unwrap_or_default()
     }
     pub fn installed() -> bool { if cfg!(target_os = "macos") { agent().exists() } else { unit().exists() } }
 
@@ -111,7 +123,7 @@ pub mod service {
             args.extend(extra.iter().map(|a| quote(a)));
             // The system makes a user without rights for the service, and only its own folder can be written.
             let limits = if is_root() { "DynamicUser=yes\nStateDirectory=cstate-monitor\nStateDirectoryMode=0700\nEnvironment=CSTATE_MONITOR_DATA=/var/lib/cstate-monitor\nAmbientCapabilities=CAP_NET_RAW\nCapabilityBoundingSet=CAP_NET_RAW\nProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\nPrivateDevices=yes\nProtectKernelTunables=yes\nProtectKernelModules=yes\nProtectControlGroups=yes\nRestrictSUIDSGID=yes\nLockPersonality=yes\nMemoryMax=512M\n".to_owned() } else { format!("Environment={}\n", quote(&format!("CSTATE_MONITOR_DATA={}", folder.display()))) };
-            let text = format!("[Unit]\nDescription=cState Monitor\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nExecStart={}\nRestart=always\nRestartSec=3\n{limits}\n[Install]\nWantedBy={}\n", args.join(" "), if is_root() { "multi-user.target" } else { "default.target" });
+            let text = format!("{OPTIONS}{}\n[Unit]\nDescription=cState Monitor\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nExecStart={}\nRestart=always\nRestartSec=3\n{limits}\n[Install]\nWantedBy={}\n", serde_json::to_string(extra)?, args.join(" "), if is_root() { "multi-user.target" } else { "default.target" });
             std::fs::create_dir_all(unit().parent().unwrap())?;
             std::fs::write(unit(), text)?;
             systemctl(&["daemon-reload"])?;

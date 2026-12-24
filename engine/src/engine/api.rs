@@ -108,7 +108,7 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
             Ok(reply(201, json!({ "monitor": engine.add(site)?, "dryRun": false })))
         }
         ("POST", ["check"]) => { who.need("monitors")?; ok(engine.try_out(body()?).await?) }
-        ("GET", ["monitors", id]) => { who.need("monitors")?; ok(json!({ "monitor": engine.find(id)?, "state": engine.describe(id)? })) }
+        ("GET", ["monitors", id]) => { who.need("monitors")?; let mut site = engine.find(id)?; if let Some(o) = site.as_object_mut() { o.remove("secret"); } ok(json!({ "monitor": site, "state": engine.describe(id)? })) }
         ("PATCH", ["monitors", id]) => { who.need("monitors")?; ok(json!({ "monitor": engine.change(id, { let mut patch = body()?; if let Some(space) = &space && patch.is_object() { patch["space"] = json!(space); } patch })?, "dryRun": false })) }
         ("DELETE", ["monitors", id]) => { who.need("monitors")?; engine.archive(id)?; done() }
         ("GET", ["monitors", id, "metrics"]) => ok(engine.metrics(id, query.get("from").and_then(|f| normal(f)).and_then(|f| chrono::DateTime::parse_from_rfc3339(&f).ok()).map(|d| d.timestamp_millis()))?),
@@ -132,7 +132,9 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
                     while engine.store.has_monitor(&new)? { new = format!("{base}-{n}"); n += 1; }
                     site["name"] = json!(format!("{} copy", site["name"].as_str().unwrap_or(""))); site["id"] = json!(new);
                     if site["type"] == "heartbeat" { site["secret"] = json!(crate::random_token(32)); }
-                    Ok(reply(201, json!({ "monitor": engine.add(site)?, "dryRun": false })))
+                    // A copy still has the address of the first one, so it waits until somebody has changed it. MonitorBot does the same.
+                    engine.add(site)?;
+                    Ok(reply(201, json!({ "monitor": engine.pause(&new, true)?, "dryRun": false })))
                 }
                 _ => Err(gone()),
             }
@@ -203,7 +205,7 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
             need!(["approve", "deny"].contains(&decision), "The decision is approve or deny.");
             let mut ask = asks(engine, who, true)?.into_iter().find(|a| a["id"] == *id).ok_or_else(gone)?;
             if ask["state"] != "pending" { return Err(Refusal(409, format!("This request is already {}.", ask["state"].as_str().unwrap_or("closed")))); }
-            ask["state"] = json!(if decision == "approve" { "approved" } else { "denied" }); ask["answeredAt"] = json!(iso(now_ms())); ask["answeredBy"] = json!(who.name); ask["note"] = v["note"].clone();
+            ask["state"] = json!(if decision == "approve" { "approved" } else { "denied" }); ask["answeredAt"] = json!(iso(now_ms())); ask["answeredBy"] = json!(who.name); ask["note"] = v["note"].clone(); ask["canApprove"] = json!(false);
             engine.store.save(Table::Asks, &ask)?;
             ok(json!({ "ask": ask }))
         }

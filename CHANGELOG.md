@@ -7,6 +7,8 @@
 - Devices reach it directly with [iroh](https://iroh.computer), so a server needs no domain, no certificate and no open port. A one-time code or your account gives a device access.
 - A monitor can have backups. Another Mac or server goes on with the checks when the first one does not answer, and hands the results back.
 - MonitorBot on Node stays the choice for on-call rotations, response, security and a public status page. The engine has none of these.
+- An update keeps the options of the service, such as `--public-only`. `service install --reset` removes them.
+- A copy of a monitor starts paused, as in MonitorBot. `add --type ssl` obeys `--every`. An answer to a request says `canApprove: false`.
 
 ## Unreleased monitors for editors — 2026-12-23
 

@@ -13,7 +13,7 @@ curl -fsSL https://cstate.app/install.sh | sh
 
 With a code from the app (**Add a server**), put it at the end: `| sh -s -- <code>`. The server then shows up in the app.
 `install.sh` checks the download against `SHA256SUMS` and installs a systemd service with its own user.
-`--uninstall` removes the service and the program. The history stays in `/var/lib/cstate-monitor`.
+`--uninstall` removes the service and the program. The history and the key of the server stay in `/var/lib/private/cstate-monitor`. An update keeps the options of the service, such as `--public-only`. `service install --reset` removes them.
 
 ## Commands
 

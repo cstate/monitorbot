@@ -74,7 +74,15 @@ enum Command {
     Serve(Serve),
 }
 #[derive(Subcommand)]
-enum Service { Install { #[command(flatten)] options: Place }, Uninstall, Status }
+enum Service {
+    Install {
+        #[command(flatten)] options: Place,
+        /// Drop the options of an earlier installation. Without this they stay when you give no new ones
+        #[arg(long)] reset: bool,
+    },
+    Uninstall,
+    Status,
+}
 #[derive(Args, Clone, Default)]
 struct Place {
     /// The name that people see for this location
@@ -103,7 +111,7 @@ struct Add {
     /// http, tcp, ping, dns, ssl, udp or heartbeat. The address tells it when you leave it out
     #[arg(long = "type")] kind: Option<String>,
     /// Seconds between two checks, or between two signals
-    #[arg(long, default_value_t = 60)] every: u64,
+    #[arg(long)] every: Option<u64>,
     /// Checks that must fail before people hear about it
     #[arg(long, default_value_t = 2)] fail_after: u32,
     /// Text that must be on the page
@@ -172,7 +180,7 @@ impl Client {
 }
 async fn client(folder: &std::path::Path, at: Option<&str>) -> Result<Client> {
     // A service of the system owns its folder. The command must not start a second engine as another user.
-    let running = match files::alive(folder).await { Some(r) => r, None => files::ensure(folder).await? };
+    let running = match files::alive(folder).await { Some(r) => r, None if files::service::of_the_system(folder) => bail!("The monitor of this server is a service of the system. Run this command as root, for example with sudo."), None => files::ensure(folder).await? };
     let http = reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(60)).build()?;
     let mut client = Client { base: format!("http://127.0.0.1:{}/v1", running.port), token: running.token, http };
     if let Some(at) = at {
@@ -229,14 +237,16 @@ fn definition(a: &Add) -> Result<Value> {
     let port = target.rsplit_once(':').and_then(|(h, p)| Some((h.to_owned(), p.parse::<u16>().ok()?))).filter(|(h, _)| !web && !h.contains(':'));
     let kind = a.kind.clone().unwrap_or_else(|| if web { "http" } else if port.is_some() { "tcp" } else if target.is_empty() { "heartbeat" } else { "http" }.into());
     if target.is_empty() && kind != "heartbeat" { bail!("Add an address, such as https://example.com."); }
-    let ms = a.every * 1000;
+    let every = a.every.unwrap_or(60);
+    let ms = every * 1000;
     let mut v = match kind.as_str() {
         "http" | "api" | "website" => json!({ "url": if web { target.clone() } else { format!("https://{target}") }, "interval": ms }),
         "tcp" | "port" => { let (h, p) = port.ok_or_else(|| anyhow!("Use host:port, such as db.example.com:5432."))?; json!({ "host": h, "portConfig": { "port": p }, "interval": ms }) }
         "udp" => { let (h, p) = port.ok_or_else(|| anyhow!("Use host:port."))?; json!({ "host": h, "udpConfig": { "port": p }, "interval": ms }) }
         "dns" => json!({ "dnsConfig": { "host": target, "recordType": "A" }, "interval": ms }),
-        "heartbeat" | "cron" => json!({ "period": a.every }),
-        "ssl" => json!({ "host": target.trim_start_matches("https://").trim_end_matches('/') }),
+        "heartbeat" | "cron" => json!({ "period": every }),
+        // A certificate changes seldom, so without a choice it is checked each hour.
+        "ssl" => { let host = target.trim_start_matches("https://").trim_end_matches('/'); match a.every { Some(_) => json!({ "host": host, "interval": ms }), None => json!({ "host": host }) } }
         _ => json!({ "host": target, "interval": ms }),
     };
     let host = target.split("://").last().unwrap_or("").split(['/', ':']).next().unwrap_or("").trim_start_matches("www.").to_owned();
@@ -267,16 +277,21 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Stop => { println!("{}", if files::stop(&folder).await { "The monitor stopped. Nothing is watched from this computer now." } else { "No monitor runs here." }); return Ok(()); }
         Command::Service { action } => {
             match action {
-                Service::Install { options: o } => {
+                Service::Install { options: o, reset } => {
                     let mut extra = vec![];
                     for (flag, value) in [("--name", o.name), ("--public-url", o.public_url)] { if let Some(v) = value { extra.extend([flag.to_owned(), v]); } }
                     for r in o.relay { extra.extend(["--relay".to_owned(), r]); }
                     if o.public_only { extra.push("--public-only".into()); }
                     if o.local_only { extra.push("--local-only".into()); }
+                    // An update installs the service again. Options from before must not get lost then, above all --public-only.
+                    let kept = extra.is_empty() && !reset;
+                    if kept { extra = files::service::options(); }
                     files::service::install(&folder, &extra).await?;
                     println!("The monitor runs, and it starts again with this computer.");
+                    if kept && !extra.is_empty() { println!("It keeps its options: {}. To remove them, use --reset.", extra.join(" ")); }
                 }
-                Service::Uninstall => { files::service::uninstall(&folder).await?; println!("The monitor does not run any more. Its history stays in {}.", folder.display()); }
+                // systemd keeps the folder of a service without a fixed user behind a link, so name the real one.
+                Service::Uninstall => { files::service::uninstall(&folder).await?; println!("The monitor does not run any more. Its history and its key stay in {}.", folder.canonicalize().unwrap_or(folder).display()); }
                 Service::Status => println!("{}", if files::service::installed() { "installed" } else { "not installed" }),
             }
             return Ok(());
@@ -303,7 +318,7 @@ async fn run(cli: Cli) -> Result<()> {
             table(list.iter().map(|m| vec![text(&m["id"]), text(&m["target"]), word(m), backups(m)]).collect());
         }),
         Command::Check { target } => {
-            let v = c.call("POST", "/check", Some(definition(&Add { target: Some(target), name: None, kind: None, every: 60, fail_after: 1, contains: None, backup: vec![] })?)).await?;
+            let v = c.call("POST", "/check", Some(definition(&Add { target: Some(target), name: None, kind: None, every: None, fail_after: 1, contains: None, backup: vec![] })?)).await?;
             show(&v, &|v| println!("{}", if v["ok"] == true { format!("up, {} ms", v["latencyMs"]) } else { format!("down: {}", text(&v["reason"])) }));
             if v["ok"] != true { std::process::exit(2); }
         }
