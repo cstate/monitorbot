@@ -45,7 +45,9 @@ export function normalizeRecord(input, previous, forcedType) {
     affected: [...new Set(affected)], summary: string(value.summary ?? '', 'summary', 2000, true),
     body: string(value.body ?? '', 'body', 100000, true), revision: (previous?.revision || 0) + 1,
     updatedAt: new Date().toISOString(),
-    resolvedAt: type === 'incident' && state !== 'active' ? (previous?.resolvedAt || input.resolvedAt || new Date().toISOString()) : null };
+    resolvedAt: type === 'incident' && state !== 'active' ? (previous?.resolvedAt || input.resolvedAt || new Date().toISOString()) : null,
+    // A post that was in the site before Monitor. Only setup/site.js sets these.
+    ...(previous?.file ? { file: previous.file, front: previous.front || {} } : {}) };
 }
 export function recordMarkdown(record) {
   const frontmatter = { title: record.title, date: record.date, id: record.id,
@@ -59,10 +61,13 @@ export function recordMarkdown(record) {
   } else {
     frontmatter.recordType = record.recordType; frontmatter.state = record.state;
   }
+  // The date and the unknown settings stay as the person wrote them.
+  Object.assign(frontmatter, record.front);
   // JSON is valid YAML frontmatter and cannot be escaped by a quoted title or newline.
   return `---\n${JSON.stringify(frontmatter, null, 2)}\n---\n\n${record.body}\n`;
 }
 export function contentPath(record) {
+  if (record.file) return record.file;
   return `content/${recordSections[record.recordType]}/monitorbot-${record.id}.md`;
 }
 export class RecordService {

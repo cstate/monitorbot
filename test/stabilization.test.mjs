@@ -348,7 +348,7 @@ test('multi-monitor hook holds the runtime, resumes unstarted checks, and expose
 
 test('single mode exits nonzero for publication failures but published outages remain successful', { timeout: 10000 }, async t => {
   const root = directory(), copy = path.join(root, 'bot'), source = fileURLToPath(new URL('..', import.meta.url));
-  fs.cpSync(source, copy, { recursive: true, filter: value => !['node_modules', '.git'].includes(path.basename(value)) });
+  fs.cpSync(source, copy, { recursive: true, filter: value => !['node_modules', '.git', 'engine', 'tmp'].includes(path.basename(value)) });
   fs.symlinkSync(path.join(source, 'node_modules'), path.join(copy, 'node_modules'));
   let healthyProbe = false;
   const server = http.createServer((_req, res) => { res.writeHead(healthyProbe ? 200 : 503); res.end(); });

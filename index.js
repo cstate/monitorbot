@@ -35,6 +35,8 @@ import { createSubscriberDelivery } from './response/subscriber-delivery.js';
 import { PublicMetrics } from './monitoring/public-metrics.js';
 import { SecurityService } from './security/service.js';
 import { PlanLimits } from './api/limits.js';
+import { Site } from './setup/site.js';
+import { engineNotifier } from './response/this-computer.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -85,21 +87,27 @@ const publicMetrics = new PublicMetrics({store,runtime,deployer:new Deployer(),d
 const upstreams=new Upstreams({store,deployer:new Deployer(),dryRun:config.testMode,sources:apiConfig.upstreamSources,pollSeconds:apiConfig.upstreamPollSeconds,autoPublish:apiConfig.upstreamAutoPublish});
 // Plan limits from cState Cloud. A MonitorBot that never received any has none.
 const plan = new PlanLimits({ directory: store.directory });
-const security = apiConfig.security.enabled ? new SecurityService({ directory: path.join(store.directory, 'security'), events, oncall, notify: cloudNotify, plan, asks, runtime, cloud: { url: apiConfig.cloudWebhookUrl, secret: apiConfig.cloudWebhookSecret } }) : null;
+// On the Mac of one person the cState app starts this server. The alerts then go through the monitor that has the channels of that person.
+const engineNotify = apiConfig.engineFile && !config.testMode ? engineNotifier({ file: apiConfig.engineFile }) : null;
+const securityNotify = engineNotify ? (...news) => { cloudNotify(...news); engineNotify(...news); } : cloudNotify;
+// A site with posts of its own: the apps show them next to the posts that Monitor wrote.
+const site = apiConfig.site.adopt ? new Site({ folder: path.resolve(process.env.LOCAL_CSTATE_PATH || '.'), store, records, components, pull: apiConfig.site.pull, remote: process.env.GIT_REMOTE || 'origin', branch: process.env.GIT_BRANCH || 'main' }) : null;
+const security = apiConfig.security.enabled ? new SecurityService({ directory: path.join(store.directory, 'security'), events, oncall, notify: securityNotify, plan, asks, runtime, cloud: { url: apiConfig.cloudWebhookUrl, secret: apiConfig.cloudWebhookSecret } }) : null;
 let server, scheduler, outbox;
 let stopping = false;
 async function stop() {
   if (stopping) return; stopping = true;
-  clearInterval(scheduler); clearInterval(outbox); asks.stop(); oncall.stopping=true; subscribers.stopping=true; publicMetrics.stopping=true; slack.stopping=true; upstreams.stopping=true;
+  clearInterval(scheduler); clearInterval(outbox); asks.stop(); oncall.stopping=true; subscribers.stopping=true; publicMetrics.stopping=true; slack.stopping=true; upstreams.stopping=true; if(site)site.stopping=true;
   await security?.stop();
   if (server) await new Promise(resolve => { server.close(resolve); server.closeIdleConnections(); });
   await store.tail;
-  while (runtime.running || events.running || oncall.running || subscribers.running || publicMetrics.running || records.running || workers.running || maintenance.running || slack.running || upstreams.running) await new Promise(resolve => setTimeout(resolve, 50));
+  while (runtime.running || events.running || oncall.running || subscribers.running || publicMetrics.running || records.running || workers.running || maintenance.running || slack.running || upstreams.running || site?.running) await new Promise(resolve => setTimeout(resolve, 50));
   unlock();
 }
 process.once('SIGTERM', () => { stop().then(() => process.exit(0)); });
 process.once('SIGINT', () => { stop().then(() => process.exit(0)); });
 try {
+  await site?.read().catch(error => console.error('The status site was not read: ' + error.message));
   if (apiConfig.enabled) {
     if (!Number.isInteger(apiConfig.port) || apiConfig.port < 1 || apiConfig.port > 65535) throw new Error('Invalid API port.');
     server = createApiServer({ config: apiConfig, records, runtime, store, oncall,components,siteDesign,subscribers,publicMetrics,coordination,maintenance,slack,upstreams,team,workers,asks,skills,security,devices,connectors,limits:plan,alerts });
@@ -130,6 +138,7 @@ try {
     asks.tick().catch(() => console.error('Ask expiry failed; inspect the private state.'));
     subscribers.flush().catch(() => console.error('Subscriber delivery remains queued; inspect private delivery configuration.'));
     publicMetrics.tick().catch(() => console.error('Metric collection failed; existing public data was retained.'));
+    site?.tick().catch(error => console.error('The status site was not read: ' + error.message));
     security?.tick().catch(() => console.error('Security watch failed; inspect the security state directory.'));
   }, 1000);
 } catch (error) { console.error('MonitorBot startup failed:', error.message); await stop(); process.exitCode = 1; }

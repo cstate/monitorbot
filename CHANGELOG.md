@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased Security and git pages on a Mac — 2026-12-24
+
+- The cState app for the Mac runs this server itself, for Security and for status pages from a git repository. You install and configure nothing. `bin/desk.mjs` starts it.
+- `MONITORBOT_SITE_ADOPT=true` reads the systems and the posts of a cState site that exists already. An edit changes the file of the post and keeps its date and its other settings. `MONITORBOT_SITE_PULL=true` also gets new commits.
+- `MONITORBOT_ENGINE_FILE` sends Security alerts to the cState Monitor engine on the same computer, so they use its notifications and channels.
+- A repository can be a folder on this computer. A scan reads the last commit of the branch and changes nothing in the folder.
+- Fewer false alarms: SQL that is built from a variable is no longer a finding. SQL that is built from request input is. A secret in test code is low.
+- A scan of a large repository no longer blocks the server, and leaves out files after 1 GB.
+
 ## Unreleased new license — 2026-12-24
 
 - cState Monitor, with the engine, now has the MPL-2.0 license in place of MIT and ISC. If you pass on a changed version, you share the files that you changed. A copy that you got under MIT keeps it.

@@ -19,6 +19,8 @@ export class StoppedError extends Error {}
 export class WaitingError extends Error {}
 export class BatchError extends Error {}
 
+// No visitor reaches the code of a test, so a bad pattern there wakes nobody up.
+const testCode = /(?:^|\/)(?:tests?|__tests__|specs?|fixtures?)\/|[._-](?:test|spec)\.[a-z]+$/i;
 const secretSeverity = rule => /aws|private-key|stripe|anthropic|openai|github|gitlab/.test(rule) ? 'critical' : 'high';
 // The files of a scan with every secret hidden. Excerpts and prompts are cut from this, never from the files themselves:
 // a cut can hold the middle of a private key without the line that names it. The last files stay in memory.
@@ -81,7 +83,7 @@ export class Scanner {
         });
         let inv;
         await step('inventory', async () => {
-          inv = inventory(directory, s.limits); ctx.inv = inv;
+          inv = await inventory(directory, s.limits); ctx.inv = inv;
           const old = data.inventory.hashes; ctx.changed = scan.kind === 'incremental' && Object.keys(old).length ? new Set(inv.files.filter(file => old[file.path] !== file.hash).map(file => file.path)) : null;
           if (inv.limit) ctx.partial = inv.limit;
           return { note: `${inv.files.length} files, ${Object.keys(inv.languages).slice(0, 4).join(', ') || 'no source'}${inv.limit ? '; stopped at the ' + inv.limit.replace('limit_', '') + ' limit' : ''}` };
@@ -186,7 +188,7 @@ export class Scanner {
       const rule = ruleById(hit.rule);
       if (!rule || rule.confidence !== 'high') continue;
       const excerpt = excerptOf(viewOf(ctx).lines(hit.file), hit.line);
-      ctx.found.push({ kind: 'pattern', rule: rule.id, severity: rule.severity, title: `${rule.title} in ${hit.file}`, cwe: rule.cwe, file: hit.file, engine: hit.source, start_line: hit.line, end_line: hit.line, excerpt, fix: rule.fix || null,
+      ctx.found.push({ kind: 'pattern', rule: rule.id, severity: testCode.test(hit.file) ? 'low' : rule.severity, title: `${rule.title} in ${hit.file}`, cwe: rule.cwe, file: hit.file, engine: hit.source, start_line: hit.line, end_line: hit.line, excerpt, fix: rule.fix || null,
         fingerprint: sha(repo.id, 'pattern', rule.id, hit.file, hit.text.replace(/\s+/g, ' ')) });
     }
     for (const hit of aiToolFiles(inv, ctx.secretValues)) {

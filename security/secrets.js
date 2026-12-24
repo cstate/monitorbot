@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { mask } from './util.js';
+import { breather, mask } from './util.js';
 
 const run = promisify(execFile);
 
@@ -104,8 +104,9 @@ export class Secrets {
       } catch (error) { return { hits: [], values: this.known(inv), note: 'Gitleaks failed: ' + String(error.message).slice(0, 120), failed: true }; }
       finally { fs.rmSync(report, { force: true }); if (moved) try { fs.renameSync(aside, ignore); } catch { /* the next fetch restores the checkout */ } }
     }
-    const hits = [];
+    const hits = [], breathe = breather();
     for (const file of inv.files) {
+      await breathe();
       if (!file.language && !secretFile.test(file.path)) continue;
       const text = inv.text(file.path);
       if (secretFile.test(file.path)) for (const { line, secret } of envSecrets(text)) hits.push({ rule: 'env-secret', title: 'Secret value in an environment file', file: file.path, line, secret });

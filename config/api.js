@@ -47,6 +47,9 @@ export default {
     directory: process.env.MONITORBOT_SKILLS_DIR || path.join(process.env.MONITORBOT_STATE_DIR || path.resolve('.monitorbot'), 'skills'),
     environment: (process.env.MONITORBOT_ENVIRONMENT || '').trim() || null },
   security: { enabled: process.env.MONITORBOT_SECURITY_ENABLED === 'true' },
+  // The Mac app sets these. See setup/site.js and response/this-computer.js.
+  site: { adopt: process.env.MONITORBOT_SITE_ADOPT === 'true' && !!process.env.LOCAL_CSTATE_PATH, pull: process.env.MONITORBOT_SITE_PULL === 'true' },
+  engineFile: setting('MONITORBOT_ENGINE_FILE') || null,
   upstreamSources: json('MONITORBOT_UPSTREAM_SOURCES', []),
   upstreamPollSeconds: Number(process.env.MONITORBOT_UPSTREAM_POLL_SECONDS || 0),
   upstreamAutoPublish:process.env.MONITORBOT_UPSTREAM_AUTO_PUBLISH==='true',

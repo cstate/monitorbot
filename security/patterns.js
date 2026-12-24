@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { rules } from './rules.js';
+import { breather } from './util.js';
 
 const run = promisify(execFile);
 const rulesFile = fileURLToPath(new URL('./rules/cstate.yaml', import.meta.url));
@@ -18,8 +19,9 @@ export class Patterns {
   get installed() { return !!this.binary && fs.existsSync(this.binary); }
 
   async scan(directory, inv) {
-    const hits = [];
+    const hits = [], breathe = breather();
     for (const file of inv.files) {
+      await breathe();
       const language = file.language || (file.path.endsWith('.env') ? 'env' : null);
       if (!language) continue;
       const applicable = rules.filter(rule => rule.languages.includes(language));

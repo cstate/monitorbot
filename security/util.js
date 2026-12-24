@@ -65,3 +65,9 @@ export class SecurityError extends Error {
   constructor(status, message, code) { super(message); this.status = status; if (code) this.code = code; }
 }
 export const need = (condition, message, status = 400, code) => { if (!condition) throw new SecurityError(status, message, code); };
+
+// A scan reads thousands of files in one go. Call this between files, so the API answers while a scan runs.
+export function breather(every = 25) {
+  let last = Date.now();
+  return async () => { if (Date.now() - last < every) return; await new Promise(resolve => setImmediate(resolve)); last = Date.now(); };
+}

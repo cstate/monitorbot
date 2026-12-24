@@ -2,6 +2,8 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { isBinary } from './inventory.js';
+import { isLockfile } from './lockfiles.js';
 import { mapLimit, SecurityError } from './util.js';
 
 const run = promisify(execFile);
@@ -114,6 +116,7 @@ export class Git {
   fetch(repo, secret, directory, { signal } = {}) { return this.guard(directory, signal, limited => this.update(repo, secret, directory, limited)); }
   async update(repo, secret, directory, signal) {
     const url = remoteUrl(repo);
+    if (repo.auth_kind === 'local') return this.borrow(repo, directory, signal);
     if (fs.existsSync(path.join(directory, '.git'))) {
       await this.git(['fetch', '--depth', '1', '--no-tags', '--no-recurse-submodules', url, repo.default_branch], { cwd: directory, repo, secret, signal });
       await this.git(['reset', '--hard', 'FETCH_HEAD'], { cwd: directory, repo, secret, signal });
@@ -123,6 +126,40 @@ export class Git {
       await this.git(['clone', '--depth', '1', '--no-tags', '--single-branch', '--no-recurse-submodules', '--branch', repo.default_branch, '--', url, directory], { repo, secret, signal });
     }
     return (await this.git(['rev-parse', 'HEAD'], { cwd: directory, signal })).trim();
+  }
+
+  // A folder on this computer. The checkout borrows its objects, so a repository of many gigabytes is not copied.
+  // A file that no scan reads becomes an empty hole of the same size: the scan still sees that it exists.
+  async borrow(repo, directory, signal) {
+    const source = path.resolve(repo.url), options = { cwd: directory, repo, signal }, big = 512 * 1024;
+    if (!fs.existsSync(path.join(directory, '.git'))) {
+      fs.mkdirSync(path.dirname(directory), { recursive: true });
+      await this.git(['clone', '--shared', '--no-checkout', '--no-tags', '--single-branch', '--no-recurse-submodules', '--branch', repo.default_branch, '--', source, directory], { repo, signal });
+    }
+    await this.git(['fetch', '--quiet', '--no-tags', '--no-recurse-submodules', source, repo.default_branch], options);
+    const commit = (await this.git(['rev-parse', 'FETCH_HEAD'], options)).trim(), holes = [];
+    // mode, type, hash, size, then a tab and the name
+    for (const row of (await this.git(['ls-tree', '-r', '-l', '-z', '--full-tree', commit], options)).split('\0').filter(Boolean)) {
+      const tab = row.indexOf('\t'), [mode, type, , size] = row.slice(0, tab).split(/ +/), name = row.slice(tab + 1);
+      if (type === 'blob' && mode !== '120000' && (Number(size) > big || Number(size) && isBinary(path.basename(name))) && !(Number(size) <= 8 * 1024 * 1024 && isLockfile(path.basename(name)))) holes.push([name, Number(size)]);
+    }
+    await this.git(['update-ref', '--no-deref', 'HEAD', commit], options);
+    await this.git(['read-tree', '--reset', commit], options);
+    if (holes.length) await this.input(['update-index', '-z', '--skip-worktree', '--stdin'], holes.map(([name]) => name + '\0').join(''), options);
+    await this.git(['checkout-index', '--all', '--force', '--quiet'], options);
+    await this.git(['clean', '-fdxq'], options);
+    for (const [name, size] of holes) {
+      const file = path.join(directory, name);
+      try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.rmSync(file, { force: true }); fs.closeSync(fs.openSync(file, 'wx')); fs.truncateSync(file, size); } catch { /* the scan then does not know this file */ }
+    }
+    return commit;
+  }
+  // The same as git(), for a command that reads a long list.
+  input(args, text, { cwd, repo, signal }) {
+    return new Promise((resolve, reject) => {
+      const child = execFile(this.binary, args, { cwd, env: environment(repo || {}, ''), timeout: this.timeout, maxBuffer: 1024 * 1024, signal }, error => error ? reject(new SecurityError(502, 'git failed: ' + String(error.message).slice(0, 300))) : resolve());
+      child.stdin.on('error', () => { /* the callback has the reason */ }); child.stdin.end(text);
+    });
   }
 
   // Pull request checks. A small repository of its own holds the objects of the commits to check.

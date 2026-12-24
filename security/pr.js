@@ -159,8 +159,8 @@ export class PrChecks {
         const baseEntries = [...changed.filter(file => file.status !== 'added').map(file => ({ from: file.previous_filename || file.filename, to: file.filename })), ...beside.map(name => ({ from: name, to: name }))];
         const head = await s.git.materialize(objects, pr.head_sha, headEntries, headDir, { maxBytes: s.limits.max_file_bytes, bigNames: big, signal });
         await s.git.materialize(objects, baseSha, baseEntries, baseDir, { maxBytes: s.limits.max_file_bytes, bigNames: big, signal });
-        ctx.inv = inventory(headDir, s.limits); ctx.directory = headDir;
-        baseCtx.inv = inventory(baseDir, s.limits); baseCtx.directory = baseDir;
+        ctx.inv = await inventory(headDir, s.limits); ctx.directory = headDir;
+        baseCtx.inv = await inventory(baseDir, s.limits); baseCtx.directory = baseDir;
         const read = new Set(ctx.inv.files.map(file => file.path)), missed = changed.map(file => file.filename).filter(name => !read.has(name)), list = names => names.slice(0, 5).map(name => clean(name, 120)).join(', ') + (names.length > 5 ? ` and ${names.length - 5} more` : '');
         const locks = missed.filter(name => isLockfile(path.posix.basename(name))), sources = missed.filter(name => isSource(name) && !/\.min\.js$/.test(name));
         if (locks.length) gaps.change.push(`Lockfile not read (too large or not a regular file): ${list(locks)}.`);
