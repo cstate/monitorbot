@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased Alerts you can trust — 2026-12-25
+
+- New: **Let an agent look** (`POST /v1/security/responses` with a monitor). An agent finds the cause of a failed check and writes a fix. A person approves it, and the same check decides.
+- New in the engine: monitors that depend on another one, one alert when most monitors fail, rings only when a fault lasts, a weekly quiet test of each channel, and rules for the result of a job. See [engine/README.md](engine/README.md#alerts).
+- Changed: an alert of a monitor is a normal message first. It gets loud after 2 minutes. `ringAfter: 0` brings the old way back.
+
 ## Unreleased MonitorBot in Rust — 2026-12-24
 
 - New: `cstate-monitor bot`, the whole MonitorBot in Rust, without Node. It has the same commands, settings, API and state files, so one version can take over from the other. See [engine/README.md](engine/README.md#monitorbot-in-rust). MonitorBot on Node stays.

@@ -7,6 +7,7 @@ pub mod checks;
 pub mod definition;
 pub mod files;
 pub mod store;
+pub mod trust;
 
 use crate::net::{self, Node};
 use crate::time::{iso, now_ms};
@@ -49,16 +50,26 @@ struct State {
     /// It is down, and people know.
     down: bool,
     beat: Option<Beat>,
+    /// The first check of this failure.
+    since: Option<i64>,
+    /// The name of the monitor that is the reason. This one waits, and the time does not count.
+    held: Option<String>,
+    /// The other monitors were asked to look again for this failure.
+    asked: bool,
 }
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
-struct Beat { at: i64, failed: bool, started: Option<i64> }
+struct Beat { at: i64, failed: bool, started: Option<i64>,
+    /// What the job said about its last result, and the last result that was good.
+    #[serde(default)] result: trust::Yield, #[serde(default)] good: trust::Yield,
+    /// Why the last result is not good. The job runs, but gives nothing.
+    #[serde(default)] problem: Option<String> }
 
 /// The incident that a failed monitor opens. The same outage always gets the same id.
-fn incident(site: &Value, sample: &Sample) -> Value {
+fn incident(site: &Value, sample: &Sample, title: &str) -> Value {
     let (id, name) = (site["id"].as_str().unwrap_or(""), site["name"].as_str().unwrap_or(""));
     let reason = sample.reason.clone().unwrap_or_default();
     let stamp: String = iso(sample.at).chars().filter(char::is_ascii_digit).collect();
-    json!({ "id": format!("{}-{stamp}", id.chars().take(60).collect::<String>().trim_end_matches('-')), "recordType": "incident", "kind": "incident", "title": format!("{name} is down"), "date": iso(sample.at),
+    json!({ "id": format!("{}-{stamp}", id.chars().take(60).collect::<String>().trim_end_matches('-')), "recordType": "incident", "kind": "incident", "title": title, "date": iso(sample.at),
         "state": "active", "severity": "down", "affected": [name], "summary": reason, "body": format!("{reason}."), "pin": false, "revision": 1, "updatedAt": iso(sample.at), "resolvedAt": null, "monitorId": id, "space": site["space"], "automated": true })
 }
 fn end(record: &mut Value, at: i64) {
@@ -101,7 +112,7 @@ impl Engine {
             // An incident that was open before the restart goes on. Another one would say the same thing twice.
             // The alert counts too: a person can close the incident early, and an alert that nobody closes hides the next outage.
             let down = last.as_ref().is_some_and(|s| !s.ok) && open.iter().any(|r| r["monitorId"] == id.as_str()) || store.open_alert(&format!("monitor:{id}"))?.is_some();
-            states.insert(id, State { site, paused, next: now_ms() + 300 * i as i64, running: false, fails: 0, last, offline: false, down, beat });
+            states.insert(id, State { site, paused, next: now_ms() + 300 * i as i64, running: false, fails: 0, last, offline: false, down, beat, since: None, held: None, asked: false });
         }
         Ok(Arc::new(Self { store, options, token, checker, states: Mutex::new(states), node: OnceCell::new(), http, slots: Arc::new(Semaphore::new(48)), awake_since: now_ms().into(), post: true.into(), memory: Default::default(), port: 0.into(), stop: Notify::new() }))
     }
@@ -143,7 +154,7 @@ impl Engine {
     pub async fn run(self: Arc<Self>) {
         tokio::spawn(self.clone().stand_by());
         let mut before = now_ms();
-        let (mut tidied, mut sent) = (0, 0);
+        let (mut tidied, mut sent, mut minute, mut climbed) = (0, 0, 0, 0);
         loop {
             tokio::time::sleep(Duration::from_millis(200)).await;
             let now = now_ms();
@@ -164,6 +175,8 @@ impl Engine {
             }
             before = now;
             if self.post.swap(false, std::sync::atomic::Ordering::Relaxed) || now - sent > 1_000 { sent = now; if let Err(e) = self.send_due() { eprintln!("Storage: {e}"); } }
+            if now - minute > 60_000 || now < minute { self.each_minute(now, minute); minute = now; }
+            if now - climbed > 1_000 || now < climbed { climbed = now; if let Err(Refusal(_, e)) = self.climb(now) { eprintln!("Alerts: {e}"); } }
             if now - tidied > 3_600_000 { tidied = now; if let Err(e) = self.store.tidy() { eprintln!("Storage: {e}"); } }
             let due: Vec<String> = self.states().iter_mut().filter(|(_, s)| !s.paused && !s.running && s.next <= now).map(|(id, s)| { s.running = true; id.clone() }).collect();
             for id in due {
@@ -188,6 +201,7 @@ impl Engine {
             self.finish(id, at, interval(&site).min(20_000));
             return None;
         }
+        if result.is_err() && self.hold(id, at) { self.finish(id, at, interval(&site).min(20_000)); return None; }
         let sample = Sample { at, ok: result.is_ok(), latency_ms: latency, reason: result.err() };
         let limit = if site["type"] == "heartbeat" { 1 } else { site["failAfter"].as_i64().unwrap_or(2) };
         let waits = !sample.ok && self.waits_for_backups(&site);
@@ -197,10 +211,16 @@ impl Engine {
             let s = states.get_mut(id)?;
             s.offline = false;
             s.last = Some(sample.clone());
+            s.held = None;
             s.fails = if sample.ok { 0 } else { s.fails + 1 };
-            let change = if sample.ok && s.down { s.down = false; Some(false) } else if !sample.ok && !s.down && s.fails >= limit && !waits { s.down = true; Some(true) } else { None };
+            if sample.ok { s.since = None; s.asked = false; }
+            let ready = !sample.ok && !s.down && s.fails >= limit && !waits;
+            let since = s.since.unwrap_or(at);
+            let ready = ready && (site["type"] == "heartbeat" && !site["dependsOn"].is_string() || matches!(Self::verdict(&mut states, id, since, true), trust::Verdict::Counts));
+            let s = states.get_mut(id)?;
+            let change = if sample.ok && s.down { s.down = false; Some(false) } else if ready { s.down = true; Some(true) } else { None };
             // A first failure is checked again soon, so a real problem is known fast and a single lost packet wakes nobody.
-            (change, if !sample.ok && !s.down { interval(&s.site).min(10_000) } else { interval(&s.site) })
+            (change, if !sample.ok && !s.down { interval(&s.site).min(if s.fails >= limit { 3_000 } else { 10_000 }) } else { interval(&s.site) })
         };
         if let Err(e) = self.store.add_sample(id, &sample, watched(&site)) { eprintln!("Storage: {e}"); }
         self.finish(id, at, next);
@@ -208,12 +228,24 @@ impl Engine {
         if let Err(Refusal(_, text)) = told { eprintln!("{id}: {text}"); }
         Some(sample)
     }
+    /// A monitor that this one depends on fails. Then this one says nothing: one cause gives one alert.
+    fn hold(&self, id: &str, at: i64) -> bool {
+        let mut states = self.states();
+        let Some(s) = states.get_mut(id) else { return false };
+        if s.down { return false; }
+        let since = *s.since.get_or_insert(at);
+        let trust::Verdict::Held(name) = Self::verdict(&mut states, id, since, false) else { return false };
+        let Some(s) = states.get_mut(id) else { return false };
+        s.held = Some(name); s.fails = 0; s.since = None; s.asked = false;
+        true
+    }
     fn finish(&self, id: &str, at: i64, wait: i64) { if let Some(s) = self.states().get_mut(id) { let now = now_ms(); s.running = false; s.next = (at + wait).clamp(now + 250, now + wait.max(250)); } }
 
     /// Whether a job missed its signal. `None` until the first signal.
     fn missed(&self, site: &Value, beat: Option<&Beat>, now: i64) -> Option<Result<(), String>> {
         let beat = beat?;
         if beat.failed { return Some(Err("The job said that it failed".into())); }
+        if beat.started.is_none() && let Some(problem) = beat.problem.clone() { return Some(Err(problem)); }
         let period = (site["period"].as_f64().unwrap_or(60.0) * 1000.0) as i64;
         // A job does not take the same time each day, so it gets some time more.
         let grace = site["grace"].as_f64().map(|g| (g * 1000.0) as i64).unwrap_or_else(|| (period / 10).clamp(60_000, 3_600_000));
@@ -233,18 +265,26 @@ impl Engine {
         let due = match beat.started { Some(from) => { let run = most.unwrap_or(period); (from + run).min(next + run) } None => next } + grace;
         // Signals that came while this computer slept are lost. So a job gets one more period after that.
         let awake = self.awake_since.load(std::sync::atomic::Ordering::Relaxed);
-        Some(if now > due.max(awake + period.min(3_600_000) + grace) { Err(format!("No signal since {}", iso(beat.at))) } else { Ok(()) })
+        Some(if now > due.max(awake + period.min(3_600_000) + grace) { Err(match site["event"].as_str() { Some(event) => format!("No {event} for {}. Normal is {}", trust::long((now - beat.at) as f64 / 1000.0), trust::long(period as f64 / 1000.0)), None => format!("No signal since {}", iso(beat.at)) }) } else { Ok(()) })
     }
     /// A signal from a job. False when the id or the secret is wrong; the answer does not say which.
-    pub fn beat(self: &Arc<Self>, id: &str, secret: &str, kind: &str) -> Result<bool, Refusal> {
+    pub fn beat(self: &Arc<Self>, id: &str, secret: &str, kind: &str, result: trust::Yield) -> Result<bool, Refusal> {
         let now = now_ms();
         let beat = {
             let mut states = self.states();
             let Some(s) = states.get_mut(id).filter(|s| s.site["type"] == "heartbeat" && crate::same_secret(s.site["secret"].as_str().unwrap_or(""), secret)) else { return Ok(false) };
             let old = s.beat.clone();
             let beat = match kind {
-                "start" => Beat { started: Some(now), ..old.unwrap_or(Beat { at: now, failed: false, started: None }) },
-                kind => Beat { at: now, failed: kind == "fail", started: None },
+                "start" => Beat { started: Some(now), ..old.unwrap_or(Beat { at: now, failed: false, started: None, result: Default::default(), good: Default::default(), problem: None }) },
+                kind => {
+                    let (good, from) = old.map(|b| (b.good, b.started)).unwrap_or_default();
+                    let mut result = result;
+                    // The job sent its start, so its time is known.
+                    if result.seconds.is_none() { result.seconds = from.map(|f| (now - f) as f64 / 1000.0); }
+                    let problem = if kind == "fail" || s.site["event"].is_string() { None } else { result.problem(&s.site["expect"], Some(&good)) };
+                    let good = if kind == "fail" || problem.is_some() { good } else { trust::Yield { log: None, ..result.clone() } };
+                    Beat { at: now, failed: kind == "fail", started: None, result, good, problem }
+                }
             };
             s.beat = Some(beat.clone());
             s.next = 0;
@@ -258,11 +298,20 @@ impl Engine {
 
     /// `tells` is false when a backup already told people.
     fn went_down(&self, site: &Value, sample: &Sample, tells: bool) -> Result<(), Refusal> {
-        let (id, name) = (site["id"].as_str().unwrap_or(""), site["name"].as_str().unwrap_or(""));
-        let reason = sample.reason.clone().unwrap_or_default();
-        if site["incidents"] != false { self.store.save(Table::Records, &incident(site, sample))?; }
+        let title = self.title_of(site);
+        if site["incidents"] != false { self.store.save(Table::Records, &incident(site, sample, &title))?; }
+        // Most monitors failed in the same minute. One alert says so.
+        let since = site["id"].as_str().and_then(|id| self.states().get(id).and_then(|s| s.since)).unwrap_or(sample.at);
+        if tells && self.view_is_broken(site, since)? { return Ok(()); }
+        self.alert_for(site, sample, tells)
+    }
+    fn title_of(&self, site: &Value) -> String { trust::title(site, site["id"].as_str().and_then(|id| self.states().get(id).and_then(|s| s.beat.clone())).as_ref()) }
+    fn alert_for(&self, site: &Value, sample: &Sample, tells: bool) -> Result<(), Refusal> {
+        let id = site["id"].as_str().unwrap_or("");
+        let reason = self.story(site, sample.reason.as_deref().unwrap_or(""));
+        let ring = site["ringAfter"].as_i64().or_else(|| self.alerting()["ringAfter"].as_i64());
         let level = site["alertLevel"].as_str().unwrap_or(if site["pagesOnCall"] == false { "normal" } else { "time-sensitive" });
-        self.open(json!({ "key": format!("monitor:{id}"), "title": format!("{name} is down"), "message": reason, "level": level, "monitorId": id, "space": site["space"], "page": site["pagesOnCall"] != false, "source": self.options.name, "via": site["standbyOf"]["id"] }), tells)?;
+        self.open(json!({ "key": format!("monitor:{id}"), "title": self.title_of(site), "message": reason, "ringAfter": ring, "level": level, "monitorId": id, "space": site["space"], "page": site["pagesOnCall"] != false, "source": self.options.name, "via": site["standbyOf"]["id"] }), tells)?;
         Ok(())
     }
     fn came_back(&self, site: &Value, sample: &Sample) -> Result<(), Refusal> {
@@ -271,7 +320,10 @@ impl Engine {
             end(&mut record, sample.at);
             self.store.save(Table::Records, &record)?;
         }
-        self.resolve_key(&format!("monitor:{id}"))
+        // What waited for this one can be looked at again now.
+        for s in self.states().values_mut().filter(|s| s.held.is_some()) { s.next = s.next.min(now_ms()); }
+        self.resolve_key(&format!("monitor:{id}"))?;
+        self.view_works()
     }
 
     // MARK: monitors
@@ -292,17 +344,20 @@ impl Engine {
     fn public(site: &Value, paused: bool, s: &State) -> Value {
         let beat = site["type"] == "heartbeat";
         let old = |s: &State| s.last.as_ref().is_some_and(|l| now_ms() - l.at > watched(site));
-        json!({ "id": site["id"], "name": site["name"], "type": site["type"], "space": site["space"], "target": definition::target(site), "paused": paused, "unknown": !paused && (s.offline || old(s)), "offline": s.offline,
+        json!({ "id": site["id"], "name": site["name"], "type": site["type"], "space": site["space"], "target": definition::target(site), "paused": paused, "unknown": !paused && (s.offline || s.held.is_some() || old(s)), "offline": s.offline,
             "interval": if beat { json!(site["period"].as_f64().unwrap_or(60.0) * 1000.0) } else { json!(interval(site)) }, "failAfter": site["failAfter"].as_i64().unwrap_or(2),
-            "pagesOnCall": site["pagesOnCall"] != false, "showOnPage": site["showOnPage"] != false, "down": s.down, "last": s.last, "lastBeat": s.beat.as_ref().map(|b| b.at) })
+            "pagesOnCall": site["pagesOnCall"] != false, "showOnPage": site["showOnPage"] != false, "down": s.down, "last": s.last, "lastBeat": s.beat.as_ref().map(|b| b.at),
+            "dependsOn": site["dependsOn"], "heldBy": s.held, "since": s.since.map(iso), "ringAfter": site["ringAfter"], "event": site["event"], "expect": site["expect"],
+            "result": s.beat.as_ref().filter(|b| !b.result.is_empty()).map(|b| &b.result), "givesNothing": s.beat.as_ref().and_then(|b| b.problem.as_ref()) })
     }
     pub fn add(&self, site: Value) -> Result<Value, Refusal> {
         let site = definition::validate(site)?;
+        self.check_parent(&site)?;
         let id = site["id"].as_str().unwrap_or("").to_owned();
         if self.store.has_monitor(&id)? { return Err(Refusal(409, format!("A monitor with the id \"{id}\" already exists."))); }
         if self.states().len() >= 1000 { return Err(Refusal(422, "One location runs up to 1000 monitors.".into())); }
         self.store.save_monitor(&site)?;
-        self.states().insert(id.clone(), State { site, paused: false, next: now_ms(), running: false, fails: 0, last: None, offline: false, down: false, beat: None });
+        self.states().insert(id.clone(), State { site, paused: false, next: now_ms(), running: false, fails: 0, last: None, offline: false, down: false, beat: None, since: None, held: None, asked: false });
         self.describe(&id)
     }
     /// A copy that runs here for another computer changes there.
@@ -319,14 +374,15 @@ impl Engine {
             if value.is_null() { site.as_object_mut().unwrap().remove(key); } else { site[key] = value.clone(); }
         }
         let site = definition::validate(site)?;
+        self.check_parent(&site)?;
         self.store.save_monitor(&site)?;
-        if let Some(s) = self.states().get_mut(id) { s.site = site; s.next = now_ms(); s.fails = 0; }
+        if let Some(s) = self.states().get_mut(id) { s.site = site; s.next = now_ms(); s.fails = 0; s.since = None; s.held = None; s.asked = false; }
         self.describe(id)
     }
     pub fn pause(&self, id: &str, on: bool) -> Result<Value, Refusal> {
         self.own(id)?;
         self.store.pause_monitor(id, on)?;
-        if let Some(s) = self.states().get_mut(id) { s.paused = on; s.offline = false; s.next = now_ms(); s.fails = 0; }
+        if let Some(s) = self.states().get_mut(id) { s.paused = on; s.offline = false; s.next = now_ms(); s.fails = 0; s.since = None; s.held = None; s.asked = false; }
         self.describe(id)
     }
     /// The history stays. An open incident of this monitor is closed, because nobody watches it any more.
@@ -346,7 +402,7 @@ impl Engine {
     pub fn restore(&self, id: &str) -> Result<Value, Refusal> {
         let (site, paused) = self.store.restore_monitor(id)?.ok_or_else(|| Refusal(404, "This monitor is not in the archive.".into()))?;
         let last = self.store.last_sample(id)?;
-        self.states().insert(id.into(), State { site, paused, next: now_ms(), running: false, fails: 0, last, offline: false, down: false, beat: None });
+        self.states().insert(id.into(), State { site, paused, next: now_ms(), running: false, fails: 0, last, offline: false, down: false, beat: None, since: None, held: None, asked: false });
         self.describe(id)
     }
     /// One check without a monitor, so a person sees the result before saving.

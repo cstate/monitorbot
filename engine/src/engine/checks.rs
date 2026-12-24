@@ -118,6 +118,11 @@ impl Checker {
             None => Ok(()),
         }
     }
+    /// The records of one kind. Empty when there are none.
+    pub async fn records(&self, host: &str, kind: &str) -> Vec<String> {
+        let Ok(kind) = kind.parse() else { return vec![] };
+        self.resolver.lookup(host, kind).await.map(|f| f.answers().iter().filter(|r| r.record_type() == kind).map(|r| r.data.to_string().trim_end_matches('.').to_lowercase()).collect()).unwrap_or_default()
+    }
     /// Reads the certificate and checks its name, its chain and the days that are left.
     async fn ssl(&self, host: &str, site: &Value) -> Check {
         let (name, port) = match host.rsplit_once(':') { Some((h, p)) if p.parse::<u16>().is_ok() && !h.contains(':') => (h, p.parse().unwrap()), _ => (host, site["port"].as_u64().unwrap_or(443) as u16) };

@@ -22,12 +22,12 @@ impl Engine {
     pub(super) fn open(&self, input: Value, tells: bool) -> Result<(Value, bool), Refusal> {
         let title = input["title"].as_str().unwrap_or("").trim().to_owned();
         need!(!title.is_empty() && title.chars().count() <= 200, "An alert needs a title of up to 200 characters.");
-        let level = input["level"].as_str().unwrap_or("normal");
-        need!(LEVELS.contains(&level), "The level is quiet, normal, time-sensitive, critical or alarm.");
+        need!(LEVELS.contains(&input["level"].as_str().unwrap_or("normal")), "The level is quiet, normal, time-sensitive, critical or alarm.");
         if let Some(key) = input["key"].as_str() && let Some(open) = self.store.open_alert(key)? { return Ok((public(&open), false)); }
         let now = now_ms();
         let id = crate::random_token(10);
-        let alert = json!({ "id": id, "key": input["key"], "title": title, "message": input["message"], "level": level, "state": "open", "source": input["source"], "monitorId": input["monitorId"], "space": input["space"], "via": input["via"],
+        let (level, steps) = self.ladder(&input, now);
+        let alert = json!({ "id": id, "key": input["key"], "title": title, "message": input["message"], "level": level, "steps": steps, "state": "open", "source": input["source"], "monitorId": input["monitorId"], "space": input["space"], "via": input["via"],
             "page": input["page"], "createdMs": now, "createdAt": iso(now), "acknowledgedAt": null, "acknowledgedBy": null, "resolvedAt": null });
         self.store.save(Table::Alerts, &alert)?;
         if tells { self.tell(&alert, "alert.created"); }
@@ -126,7 +126,7 @@ impl Engine {
     }
 
     /// Writes down one message for every channel. They wait in the file, so a restart or an hour without internet loses none.
-    fn tell(&self, alert: &Value, event: &'static str) {
+    pub(super) fn tell(&self, alert: &Value, event: &'static str) {
         let id = alert["id"].as_str().unwrap_or("");
         let main = alert["via"].as_str().unwrap_or("");
         let own = self.store.all(Table::Channels).unwrap_or_default();
@@ -149,17 +149,45 @@ impl Engine {
         // The channel or the alert is gone, or the channel is off now.
         let (Some(channel), Some(alert)) = (channel.filter(|c| c["enabled"] == true), self.store.one(Table::Alerts, &s.alert)?) else { return self.store.sent(s) };
         // It is over, and that message says so. The older one would come too late.
+        if s.event == "alert.louder" && alert["state"] != "open" { return self.store.sent(s); }
         if s.event != "alert.resolved" && s.tries > 1 && alert["state"] == "resolved" { return self.store.sent(s); }
         match send(&self.http, &channel, &alert, &s.event).await {
-            Ok(()) => self.store.sent(s),
+            Ok(()) => { if s.via.is_empty() && channel["kind"] != "cstate" { self.reached(&s.channel)?; } self.store.sent(s) }
             Err(Miss { text, again }) => {
                 eprintln!("Channel {}: {text}", s.channel);
                 // A channel that says no three times does not change its mind. One that cannot be reached gets the message later.
-                let wait = match s.tries { 1 => 5_000, 2 => 30_000, _ if !again || s.event == "alert.acknowledged" => return self.store.sent(s), 3..=6 => 60_000, _ => 600_000 };
+                let wait = match s.tries { 1 => 5_000, 2 => 30_000, _ if !again || ["alert.acknowledged", "alert.louder"].contains(&s.event.as_str()) => return self.store.sent(s), 3..=6 => 60_000, _ => 600_000 };
                 self.store.later(s, now_ms() + wait)
             }
         }
     }
+}
+impl Engine {
+    /// A real message arrived. That is the best proof, so the weekly test waits.
+    fn reached(&self, id: &str) -> rusqlite::Result<()> {
+        let Some(mut channel) = self.store.one(Table::Channels, id)? else { return Ok(()) };
+        channel["provenMs"] = json!(now_ms()); channel["last"] = json!({ "ok": true });
+        self.store.save(Table::Channels, &channel)
+    }
+}
+/// The weekly test. It makes no sound where the channel can do that. An error says whether another try can help.
+pub(super) async fn quiet_test(http: &reqwest::Client, channel: &Value, name: &str) -> Result<(), (String, bool)> {
+    let alert = json!({ "id": "test", "title": "Weekly test", "message": format!("Alerts from {name} arrive here."), "level": "quiet", "state": "open", "createdMs": now_ms(), "createdAt": iso(now_ms()) });
+    send(http, channel, &alert, "test.quiet").await.map_err(|m| (m.text, !m.again))
+}
+/// Who cState Cloud reached through this key, and when. An error holds the status of the answer.
+pub(super) async fn reach(http: &reqwest::Client, channel: &Value) -> Result<Vec<Value>, Option<u16>> {
+    let answer = http.get(format!("{}/reach", cloud())).bearer_auth(channel["config"]["key"].as_str().unwrap_or("")).header("Accept", "application/json").send().await.map_err(|_| None)?;
+    let status = answer.status().as_u16();
+    if status != 200 { return Err(Some(status)); }
+    let v: Value = serde_json::from_str(&answer.text().await.map_err(|_| None)?).map_err(|_| None)?;
+    let ms = |t: &Value| t.as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.timestamp_millis());
+    Ok(v["people"].as_array().into_iter().flatten().map(|p| json!({ "name": p["name"], "signedOut": p["signed_out"], "reachedMs": ms(&p["reached_at"]) })).collect())
+}
+pub(super) async fn alive(http: &reqwest::Client, channel: &Value, name: &str) -> Result<(), String> {
+    let answer = http.post(format!("{}/alive", cloud())).bearer_auth(channel["config"]["key"].as_str().unwrap_or("")).header("Accept", "application/json").header("Content-Type", "application/json")
+        .body(json!({ "name": name, "every": 300 }).to_string()).send().await.map_err(|_| "cState Cloud cannot be reached".to_owned())?;
+    if answer.status().is_success() { Ok(()) } else { Err(format!("cState Cloud answered with status {}", answer.status().as_u16())) }
 }
 /// Why a message did not arrive. `again`: a later try can work.
 struct Miss { text: String, again: bool }
@@ -168,14 +196,18 @@ impl From<&str> for Miss { fn from(text: &str) -> Self { Self { text: text.into(
 fn public(alert: &Value) -> Value {
     let mut a = alert.clone();
     if let Some(key) = a["space"].as_str().and_then(|s| a["key"].as_str()?.strip_prefix(&space_key(s, ""))).map(str::to_owned) { a["key"] = json!(key); }
-    if let Some(o) = a.as_object_mut() { o.remove("page"); o.remove("via"); }
+    if let Some(o) = a.as_object_mut() { o.remove("page"); o.remove("via");
+        // When it gets louder, for the apps.
+        let next = o.remove("steps").and_then(|s| Some(json!({ "at": iso(s[0]["at"].as_i64()?), "level": s[0]["level"] })));
+        o.insert("louder".into(), if o["state"] == "open" { next.unwrap_or(Value::Null) } else { Value::Null });
+    }
     a
 }
 /// The key of an alert that a person with access to one workspace opened. It never meets a key of another workspace.
 fn space_key(space: &str, key: &str) -> String { format!("space:{space}:{key}") }
 /// The key that a client sent, for one workspace or for all of the location.
 pub fn client_key(space: Option<&str>, key: &str) -> Result<String, Refusal> {
-    need!(!["monitor:", "away:", "device:", "space:"].iter().any(|own| key.starts_with(own)), "A key cannot start with monitor:, away:, device: or space:. The location uses these itself.");
+    need!(!["monitor:", "away:", "device:", "space:", "view:", "channel:"].iter().any(|own| key.starts_with(own)), "A key cannot start with monitor:, away:, device:, space:, view: or channel:. The location uses these itself.");
     Ok(match space { Some(space) => space_key(space, key), None => key.into() })
 }
 /// A channel without its secrets. The host of the address is enough to know which one it is.
@@ -184,6 +216,8 @@ fn public_channel(channel: &Value) -> Value {
     let hint = config["url"].as_str().and_then(|u| url::Url::parse(u).ok()).and_then(|u| u.host_str().map(str::to_owned)).or_else(|| config["chat"].as_str().map(str::to_owned));
     let mut c = json!({ "id": channel["id"], "kind": channel["kind"], "name": channel["name"], "enabled": channel["enabled"], "events": ["checks"], "hint": hint });
     if channel["last"].is_object() { c["last"] = channel["last"].clone(); }
+    c["reachedAt"] = channel["provenMs"].as_i64().map(iso).into();
+    if let Some(people) = channel["people"].as_array() { c["people"] = people.iter().map(|p| json!({ "name": p["name"], "signedOut": p["signedOut"], "reachedAt": p["reachedMs"].as_i64().map(iso) })).collect(); }
     c
 }
 /// The form of each kind of channel.
@@ -213,6 +247,7 @@ async fn send(http: &reqwest::Client, channel: &Value, alert: &Value, event: &st
     let title = alert["title"].as_str().unwrap_or("");
     let (head, body) = match event {
         "alert.resolved" => (title.strip_suffix(" is down").map(|n| format!("✅ {n} is up again")).unwrap_or_else(|| format!("✅ Over: {title}")), format!("It took {}.", ago(alert["resolvedMs"].as_i64().unwrap_or(0) - alert["createdMs"].as_i64().unwrap_or(0)))),
+        "test.quiet" => (title.into(), alert["message"].as_str().unwrap_or("").into()),
         "alert.acknowledged" => (format!("👀 {title}"), format!("{} looks at it.", alert["acknowledgedBy"].as_str().unwrap_or("Someone"))),
         _ => {
             let (message, age) = (alert["message"].as_str().unwrap_or("").to_owned(), now_ms() - alert["createdMs"].as_i64().unwrap_or_else(now_ms));
@@ -225,6 +260,8 @@ async fn send(http: &reqwest::Client, channel: &Value, alert: &Value, event: &st
     let request = match kind {
         // The person already reacted, so the phones stay quiet.
         "cstate" if event == "alert.acknowledged" => return Ok(()),
+        // A chat got the message at the start. Only what can ring hears it again.
+        kind if event == "alert.louder" && !["cstate", "ntfy", "webhook"].contains(&kind) => return Ok(()),
         "cstate" => {
             let base = cloud();
             let message: Option<String> = Some(body.chars().take(2000).collect()).filter(|m: &String| !m.is_empty());
@@ -234,17 +271,17 @@ async fn send(http: &reqwest::Client, channel: &Value, alert: &Value, event: &st
             request.bearer_auth(config["key"].as_str().unwrap_or("")).header("Accept", "application/json")
         }
         "slack" | "mattermost" => http.post(url).body(json!({ "text": text(if kind == "slack" { "*" } else { "**" }) }).to_string()),
-        "discord" => http.post(url).body(json!({ "content": text("**"), "allowed_mentions": { "parse": [] } }).to_string()),
+        "discord" => http.post(url).body(json!({ "content": text("**"), "allowed_mentions": { "parse": [] }, "flags": if event == "test.quiet" { 4096 } else { 0 } }).to_string()),
         "google-chat" => http.post(url).body(json!({ "text": text("*") }).to_string()),
         "teams" => http.post(url).body(json!({ "type": "message", "attachments": [{ "contentType": "application/vnd.microsoft.card.adaptive", "content": { "type": "AdaptiveCard", "$schema": "http://adaptivecards.io/schemas/adaptive-card.json", "version": "1.4",
             "body": [{ "type": "TextBlock", "text": head, "weight": "Bolder", "wrap": true }, { "type": "TextBlock", "text": body, "wrap": true }] } }] }).to_string()),
-        "telegram" => http.post(format!("https://api.telegram.org/bot{}/sendMessage", config["token"].as_str().unwrap_or(""))).body(json!({ "chat_id": config["chat"], "text": text("") }).to_string()),
+        "telegram" => http.post(format!("https://api.telegram.org/bot{}/sendMessage", config["token"].as_str().unwrap_or(""))).body(json!({ "chat_id": config["chat"], "text": text(""), "disable_notification": event == "test.quiet" }).to_string()),
         "ntfy" => {
             let address = url::Url::parse(&url).map_err(|e| Miss { text: e.to_string(), again: false })?;
             let topic = address.path().trim_matches('/').to_owned();
             let mut base = address.clone();
             base.set_path("/");
-            let request = http.post(base).body(json!({ "topic": topic, "title": head, "message": if body.is_empty() { head.clone() } else { body.clone() }, "priority": if alert["level"] == "normal" || event != "alert.created" { 3 } else { 5 } }).to_string());
+            let request = http.post(base).body(json!({ "topic": topic, "title": head, "message": if body.is_empty() { head.clone() } else { body.clone() }, "priority": if event == "test.quiet" { 1 } else if alert["level"] == "normal" || !["alert.created", "alert.louder"].contains(&event) { 3 } else { 5 } }).to_string());
             match config["token"].as_str() { Some(token) => request.bearer_auth(token), None => request }
         }
         _ => {

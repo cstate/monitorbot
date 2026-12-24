@@ -144,7 +144,7 @@ impl Engine {
         // An outage that began and ended while this computer was away.
         for o in run["over"].as_array().into_iter().flatten().filter(|_| site["incidents"] != false) {
             let (Ok(down), Some(until)) = (serde_json::from_value::<Down>(o.clone()), o["until"].as_i64()) else { continue };
-            let mut record = super::incident(site, &down.sample());
+            let mut record = super::incident(site, &down.sample(), &super::trust::title(site, None));
             if self.store.one(Table::Records, record["id"].as_str().unwrap_or(""))?.is_some() { continue; }
             super::end(&mut record, until);
             self.store.save(Table::Records, &record)?;
@@ -291,7 +291,7 @@ impl Engine {
             let told = self.memory().told.iter().filter(|((main, _), _)| main == id).find_map(|(_, down)| down.get(monitor).cloned());
             let here = open.contains_key(monitor);
             let last = self.store.last_sample(&own)?;
-            self.states().insert(own, State { site: site.clone(), paused: false, next: now_ms(), running: false, fails: 0, last, offline: false, down: c.down || here || told.is_some(), beat: None });
+            self.states().insert(own, State { site: site.clone(), paused: false, next: now_ms(), running: false, fails: 0, last, offline: false, down: c.down || here || told.is_some(), beat: None, since: None, held: None, asked: false });
             if let Some(d) = told && !here { self.went_down(&site, &d.sample(), false)?; }
         }
         // A Mac that sleeps is normal. A server that does not answer is not.

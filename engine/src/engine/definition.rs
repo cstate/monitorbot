@@ -82,6 +82,7 @@ pub fn validate(mut site: Value) -> Result<Value, Refusal> {
         "dns" => need!(site["dnsConfig"]["host"].is_string() && ["A", "AAAA", "MX", "TXT", "CNAME", "NS", "SRV", "PTR", "SOA", "CAA"].contains(&site["dnsConfig"]["recordType"].as_str().unwrap_or("")), "Add a domain and a type of DNS record."),
         _ => need!(host(&site), "Add a host name."),
     }
+    super::trust::validate(&site)?;
     Ok(site)
 }
 

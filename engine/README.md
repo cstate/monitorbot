@@ -48,6 +48,37 @@ A server that goes silent opens an alert. A Mac that sleeps does not. A monitor 
 A message that does not go out waits up to 24 hours and is sent again, in the order of the events.
 A job that reports in (`heartbeat`) gets extra time before it counts as late: 10% of its period, at least one minute and at most one hour.
 
+### One cause, one alert
+
+- `dependsOn` names another monitor. While that one fails, this one waits: no alert, and no downtime in its history.
+- When most monitors (three or more) fail in the same minute, one alert says "Our view may be broken" and names them.
+- An alert says why, for how long, and what else is down.
+
+### How loud
+
+`PATCH /v1/alerting` sets this for the location. `ringAfter` in a monitor wins over the setting.
+
+| Setting | Use |
+| --- | --- |
+| `ringAfter` | Seconds before an alert is loud. Default 120. Until then it is a normal message. Chats get it at once |
+| `alarmAfter` | Seconds after that, when nobody reacted, until it is an alarm. Default: never |
+| `night` | `{"from":"22:00","to":"07:00","zone":"Europe/Vilnius","level":"alarm"}`: another level at night |
+| `weeklyTest` | A quiet test of each chat channel that got no message for a week. Default on |
+| `watched` | A sign of life to cState Cloud every 5 minutes. When it stops, Cloud alerts your people. Default off, because a Mac sleeps |
+
+`GET /v1/connectors` gives `reachedAt` for each channel, and `people` for cState Cloud. After 14 days without proof an alert says so.
+
+### The result of a job
+
+A signal can carry `count`, `size` (bytes), `age` (seconds), `seconds` and `log`, as JSON or in the query. `cstate job` in the CLI sends them.
+
+- `expect` holds the rules: `count` and `size` are the least, `age` the most, `seconds` the shortest run, `shrink` the largest drop in percent against the last good result.
+- Zero items or zero bytes is never good, unless `allowZero` is true. A value that has a rule and is missing is not good.
+- Such a job "runs, but gives nothing". It is not green.
+- `event` turns the monitor around: it waits for sales or sign-ups. `{"type":"heartbeat","event":"sale","period":7200}` says "No sale for 9 hours. Normal is 2 hours."
+
+`GET /v1/survive?page=https://status.example.com` compares the server, DNS and domain of a page with those of the watched websites.
+
 ## Environment
 
 | Variable | Use |
