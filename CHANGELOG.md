@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased new license — 2026-12-24
+
+- cState Monitor, with the engine, now has the AGPL-3.0 license in place of MIT and ISC. It is a share-alike license: a changed version that you pass on or run for others stays open. A copy that you got under MIT keeps it.
+
 ## Unreleased cState Monitor engine — 2026-12-24
 
 - New: `engine/`, a program in Rust that runs monitors on a Mac or a Linux server without Node. The Mac app brings it. It keeps everything in one SQLite file. See [engine/README.md](engine/README.md).

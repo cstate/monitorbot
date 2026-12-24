@@ -329,7 +329,9 @@ Contributions are welcome! If you find a bug or want to add a new feature, pleas
 
 ## License
 
-This project is licensed under the MIT License.
+cState Monitor is free software under the [GNU Affero General Public License, version 3](LICENSE) (`AGPL-3.0-only`). If you pass on a changed version, or let others use it over a network, you share its source under the same license. You can run it without changes and publish nothing.
+
+Changes before 24 December 2026, including those of other contributors, were published under the MIT License, and a copy from that time keeps it.
 
 ## Optional v7 write API and integrations (#198)
 
