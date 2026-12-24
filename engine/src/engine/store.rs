@@ -36,6 +36,7 @@ impl Store {
             CREATE TABLE IF NOT EXISTS invites(hash TEXT PRIMARY KEY, purpose TEXT NOT NULL, name TEXT NOT NULL, role TEXT NOT NULL, person TEXT NOT NULL, expires INTEGER NOT NULL, space TEXT) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS library(person TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS answers(key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, status INTEGER NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS sends(alert TEXT NOT NULL, event TEXT NOT NULL, channel TEXT NOT NULL, via TEXT NOT NULL, at INTEGER NOT NULL, next INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(alert, event, via, channel)) WITHOUT ROWID;
             PRAGMA user_version=1;")?;
         Ok(Self { db: Mutex::new(db) })
     }
@@ -84,15 +85,22 @@ impl Store {
         tx.execute("INSERT OR REPLACE INTO samples VALUES(?1,?2,?3,?4,?5)", params![monitor, s.at, s.ok, s.latency_ms, s.reason])?;
         tx.execute("INSERT INTO days VALUES(?1,?2,0,0,1,?3,?4) ON CONFLICT DO UPDATE SET checks=checks+1, fails=fails+?3, latency=latency+?4", params![monitor, s.at.div_euclid(DAY), !s.ok, s.latency_ms.unwrap_or(0)])?;
         // The state of the earlier check holds until this one. A longer silence is time nobody watched.
-        if let Some((from, ok)) = before.filter(|(from, _)| s.at - from <= limit) {
+        let span = |from: i64, to: i64, ok: bool, sign: i64| -> rusqlite::Result<()> {
             let mut at = from;
-            while at < s.at {
+            while at < to && to - from <= limit {
                 let day = at.div_euclid(DAY);
-                let end = s.at.min((day + 1) * DAY);
-                tx.execute("INSERT INTO days VALUES(?1,?2,?3,?4,0,0,0) ON CONFLICT DO UPDATE SET observed=observed+?3, up=up+?4", params![monitor, day, end - at, if ok { end - at } else { 0 }])?;
+                let end = to.min((day + 1) * DAY);
+                let (time, up) = ((end - at) * sign, if ok { (end - at) * sign } else { 0 });
+                tx.execute("INSERT INTO days VALUES(?1,?2,max(0,?3),max(0,?4),0,0,0) ON CONFLICT DO UPDATE SET observed=max(0,observed+?3), up=max(0,up+?4)", params![monitor, day, time, up])?;
                 at = end;
             }
-        }
+            Ok(())
+        };
+        // A backup sends its checks late, between two that are here. The time between those two counted with the state of the first one.
+        let after: Option<i64> = tx.query_row("SELECT at FROM samples WHERE monitor=?1 AND at>?2 ORDER BY at LIMIT 1", params![monitor, s.at], |r| r.get(0)).optional()?;
+        if let (Some((from, ok)), Some(to)) = (before, after) { span(from, to, ok, -1)?; }
+        if let Some((from, ok)) = before { span(from, s.at, ok, 1)?; }
+        if let Some(to) = after { span(s.at, to, s.ok, 1)?; }
         tx.commit()
     }
     pub fn last_sample(&self, monitor: &str) -> rusqlite::Result<Option<Sample>> {
@@ -137,6 +145,7 @@ impl Store {
         db.execute("DELETE FROM days WHERE day<?1", [now / DAY - 731])?;
         db.execute("DELETE FROM alerts WHERE state='resolved' AND created<?1", [now - SAMPLE_DAYS * DAY])?;
         db.execute("DELETE FROM answers WHERE at<?1", [now - DAY])?;
+        db.execute("DELETE FROM sends WHERE at<?1", [now - DAY])?;
         db.execute("DELETE FROM invites WHERE expires<?1", [now])?;
         db.execute("DELETE FROM asks WHERE expires<?1", [now - 30 * DAY])?;
         Ok(())
@@ -171,6 +180,23 @@ impl Store {
     pub fn open_alert(&self, key: &str) -> rusqlite::Result<Option<Value>> {
         self.db().query_row("SELECT data FROM alerts WHERE key=?1 AND state<>'resolved' ORDER BY created DESC LIMIT 1", [key], |r| Ok(text(r.get(0)?))).optional()
     }
+
+    // MARK: messages that wait
+
+    pub fn post(&self, alert: &str, event: &str, channel: &str, via: &str) -> rusqlite::Result<()> {
+        let now = now_ms();
+        self.db().execute("INSERT OR IGNORE INTO sends(alert, event, channel, via, at, next) VALUES(?1,?2,?3,?4,?5,?5)", params![alert, event, channel, via, now]).map(|_| ())
+    }
+    /// Takes the messages that are due. Each one comes again after `lease`, unless `sent` or `later` says something else.
+    pub fn due(&self, now: i64, lease: i64) -> rusqlite::Result<Vec<Send>> {
+        let db = self.db();
+        // A clock that went back must not hold a message for hours. And "it is over" waits until "it is down" had its first try.
+        let mut q = db.prepare_cached("UPDATE sends SET next=?1+?2, tries=tries+1 WHERE (next<=?1 OR next>?1+3600000)
+            AND NOT (event<>'alert.created' AND ?1-at<20000 AND EXISTS(SELECT 1 FROM sends c WHERE c.alert=sends.alert AND c.channel=sends.channel AND c.via=sends.via AND c.event='alert.created' AND c.tries<2)) RETURNING alert, event, channel, via, at, tries")?;
+        q.query_map([now, lease], |r| Ok(Send { alert: r.get(0)?, event: r.get(1)?, channel: r.get(2)?, via: r.get(3)?, at: r.get(4)?, tries: r.get(5)? }))?.collect()
+    }
+    pub fn sent(&self, s: &Send) -> rusqlite::Result<()> { self.db().execute("DELETE FROM sends WHERE alert=?1 AND event=?2 AND channel=?3 AND via=?4", params![s.alert, s.event, s.channel, s.via]).map(|_| ()) }
+    pub fn later(&self, s: &Send, next: i64) -> rusqlite::Result<()> { self.db().execute("UPDATE sends SET next=?5 WHERE alert=?1 AND event=?2 AND channel=?3 AND via=?4", params![s.alert, s.event, s.channel, s.via, next]).map(|_| ()) }
 
     // MARK: people and devices
 
@@ -222,6 +248,9 @@ impl Store {
         self.db().execute("INSERT OR REPLACE INTO answers VALUES(?1,?2,?3,?4,?5)", params![key, fingerprint, status, body, now_ms()]).map(|_| ())
     }
 }
+
+/// One message to one channel. `via` is the computer whose channel it is, when this one stands in for it.
+pub struct Send { pub alert: String, pub event: String, pub channel: String, pub via: String, pub at: i64, pub tries: i64 }
 
 #[derive(Clone, Copy)]
 pub enum Table { Records, Alerts, Channels, Asks }

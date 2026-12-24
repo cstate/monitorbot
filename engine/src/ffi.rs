@@ -60,7 +60,7 @@ async fn start(key: String, options: String, ask: Option<AskApp>) -> anyhow::Res
     let raw: serde_json::Value = serde_json::from_str(&options).unwrap_or_default();
     let relays = raw["relays"].as_array().map(|l| l.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
     let handler: Option<net::Handler> = ask.map(|ask| Arc::new(move |peer: String, request: net::Request| -> net::Answer { Box::pin(ask_app(ask, peer, request)) }) as net::Handler);
-    let node = net::Node::start(key, net::Options { relays, local_only: raw["localOnly"] == true, port: raw["port"].as_u64().unwrap_or(0) as u16 }, handler).await?;
+    let node = net::Node::start(key, net::Options { relays, local_only: raw["localOnly"] == true, port: raw["port"].as_u64().unwrap_or(0) as u16 }, handler, None).await?;
     let about = (node.id(), node.port());
     *slot = Some(node);
     Ok(about)

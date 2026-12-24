@@ -77,7 +77,8 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
             ["monitors", _, "restore"] => who.space.is_none(),
             ["monitors", id, ..] => engine.find(id).is_ok_and(|s| sees(&s)),
             ["records", id, ..] | ["incidents", id, ..] => own(Table::Records, id)?,
-            ["alerts", "resolve"] | ["devices", ..] => who.space.is_none(),
+            ["alerts", "resolve"] => true,
+            ["devices", ..] => who.space.is_none(),
             ["alerts", id, ..] | ["oncall", "pages", id, ..] => own(Table::Alerts, id)?,
             _ => true,
         };
@@ -95,6 +96,7 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
         ("POST", ["monitors"]) => {
             who.need("monitors")?;
             let mut site = body()?;
+            need!(site.is_object(), "Expected a JSON object.");
             if site["id"].is_null() {
                 let base = slug(site["name"].as_str().unwrap_or(""));
                 let mut id = base.clone(); let mut n = 2;
@@ -107,7 +109,7 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
         }
         ("POST", ["check"]) => { who.need("monitors")?; ok(engine.try_out(body()?).await?) }
         ("GET", ["monitors", id]) => { who.need("monitors")?; ok(json!({ "monitor": engine.find(id)?, "state": engine.describe(id)? })) }
-        ("PATCH", ["monitors", id]) => { who.need("monitors")?; ok(json!({ "monitor": engine.change(id, { let mut patch = body()?; if let Some(space) = &space { patch["space"] = json!(space); } patch })?, "dryRun": false })) }
+        ("PATCH", ["monitors", id]) => { who.need("monitors")?; ok(json!({ "monitor": engine.change(id, { let mut patch = body()?; if let Some(space) = &space && patch.is_object() { patch["space"] = json!(space); } patch })?, "dryRun": false })) }
         ("DELETE", ["monitors", id]) => { who.need("monitors")?; engine.archive(id)?; done() }
         ("GET", ["monitors", id, "metrics"]) => ok(engine.metrics(id, query.get("from").and_then(|f| normal(f)).and_then(|f| chrono::DateTime::parse_from_rfc3339(&f).ok()).map(|d| d.timestamp_millis()))?),
         ("GET", ["monitors", id, "heartbeat"]) => {
@@ -140,8 +142,8 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
         ("GET", ["records"]) => ok(json!({ "records": engine.store.all(Table::Records)?.into_iter().filter(|r| sees(r)).collect::<Vec<_>>() })),
         ("GET", ["records", id]) => ok(json!({ "record": engine.store.one(Table::Records, id)?.ok_or_else(gone)? })),
         ("POST", ["records" | "incidents"]) => { who.need("write")?; let mut record = record(body()?, None)?; if let Some(space) = &space { record["space"] = json!(space); } let id = record["id"].as_str().unwrap_or(""); if engine.store.one(Table::Records, id)?.is_some() { return Err(Refusal(409, "This incident already exists.".into())); } engine.store.save(Table::Records, &record)?; Ok(reply(201, json!({ "record": record, "dryRun": false }))) }
-        ("PATCH", ["records", id]) => { who.need("write")?; update(engine, request, id, body()?) }
-        ("POST", ["incidents", id, "resolve"]) => { who.need("write")?; let mut patch = body()?; patch["state"] = json!("completed"); update(engine, request, id, patch) }
+        ("PATCH", ["records", id]) => { who.need("write")?; let mut patch = body()?; if let Some(space) = &space && patch.is_object() { patch["space"] = json!(space); } update(engine, request, id, patch) }
+        ("POST", ["incidents", id, "resolve"]) => { who.need("write")?; let mut patch = body()?; need!(patch.is_object(), "Expected a JSON object."); patch["state"] = json!("completed"); if let Some(space) = &space { patch["space"] = json!(space); } update(engine, request, id, patch) }
         ("GET", ["components"]) => ok(json!({ "systems": engine.list()?.iter().filter(|m| sees(m) && m["showOnPage"] == true).map(|m| json!({ "name": m["name"], "category": null })).collect::<Vec<_>>() })),
 
         // MARK: people who react
@@ -153,8 +155,8 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
         ("GET", ["oncall", "calendar"]) => ok(json!({ "events": [] })),
         ("POST", ["oncall", "pages", id, action @ ("acknowledge" | "resolve")]) => { who.need("respond")?; engine.act_on_alert(id, action, &who.name)?; done() }
         ("GET", ["alerts"]) => ok(json!({ "alerts": engine.alerts(query.get("state").is_none_or(|s| s != "all"), |a| sees(a))? })),
-        ("POST", ["alerts"]) => { who.need("respond")?; let mut input = body()?; if let Some(space) = &space { input["space"] = json!(space); } let (alert, new) = engine.raise(input)?; Ok(reply(if new { 201 } else { 200 }, json!({ "alert": alert }))) }
-        ("POST", ["alerts", "resolve"]) => { who.need("respond")?; engine.resolve_key(body()?["key"].as_str().unwrap_or(""))?; done() }
+        ("POST", ["alerts"]) => { who.need("respond")?; let mut input = body()?; need!(input.is_object(), "Expected a JSON object."); if let Some(space) = &space { input["space"] = json!(space); } if let Some(key) = input["key"].as_str() { input["key"] = json!(super::alerts::client_key(who.space.as_deref(), key)?); } input["via"] = Value::Null; let (alert, new) = engine.raise(input)?; Ok(reply(if new { 201 } else { 200 }, json!({ "alert": alert }))) }
+        ("POST", ["alerts", "resolve"]) => { who.need("respond")?; engine.resolve_key(&super::alerts::client_key(who.space.as_deref(), body()?["key"].as_str().unwrap_or(""))?)?; done() }
         ("POST", ["alerts", id, action @ ("acknowledge" | "resolve")]) => { who.need("respond")?; ok(json!({ "alert": engine.act_on_alert(id, action, &who.name)? })) }
         ("POST", ["devices", "alerts"]) => {
             who.need("respond")?;
@@ -218,7 +220,7 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
         }
 
         // MARK: devices and places
-        ("GET", ["peers"]) => { who.need("admin")?; ok(json!({ "peers": engine.store.peers()? })) }
+        ("GET", ["peers"]) => { who.need("admin")?; ok(json!({ "peers": engine.store.peers()?, "you": who.id })) }
         ("POST", ["peers"]) => {
             who.need("admin")?;
             let v = body()?;
@@ -288,7 +290,12 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
             done()
         }
         ("PATCH", ["locations", id]) if who.local => { need!(engine.store.locations()?.iter().any(|l| l.0 == *id), "This location does not exist."); engine.store.save_location(id, &short(&body()?["name"], "Location"))?; done() }
-        ("DELETE", ["locations", id]) if who.local => { if engine.store.delete_location(id)? { done() } else { Err(gone()) } }
+        ("DELETE", ["locations", id]) if who.local => {
+            if !engine.store.delete_location(id)? { return Err(gone()); }
+            // This computer is no backup of a location that the person removed, and its alert goes with it.
+            if engine.follows()?.iter().any(|f| f == id) { engine.unfollow(id)?; }
+            done()
+        }
         // Another location, through the direct connection of this one. Only this computer may do that.
         (_, ["at", id, ..]) if who.local => {
             need!(engine.store.locations()?.iter().any(|l| l.0 == *id), "This location does not exist.");

@@ -1,11 +1,11 @@
 //! What people hear: one alert for each problem, sent to every channel when it starts and when it is over.
 
-use super::store::Table;
+use super::store::{Send, Table};
 use super::definition::{need, slug};
 use super::{Engine, Refusal};
 use crate::time::{iso, now_ms};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::sync::Arc;
 
 pub const LEVELS: [&str; 5] = ["quiet", "normal", "time-sensitive", "critical", "alarm"];
 const KINDS: [&str; 9] = ["cstate", "slack", "discord", "teams", "google-chat", "mattermost", "telegram", "ntfy", "webhook"];
@@ -122,26 +122,62 @@ impl Engine {
     }
     async fn test(&self, channel: &Value) -> Result<(), String> {
         let now = now_ms();
-        send(&self.http, channel, &json!({ "id": "test", "title": "This is a test", "message": format!("{} can reach this channel.", self.options.name), "level": "normal", "state": "open", "createdMs": now, "createdAt": iso(now), "test": true }), "alert.created").await
+        send(&self.http, channel, &json!({ "id": "test", "title": "This is a test", "message": format!("{} can reach this channel.", self.options.name), "level": "normal", "state": "open", "createdMs": now, "createdAt": iso(now), "test": true }), "alert.created").await.map_err(|m| m.text)
     }
 
-    /// Sends to every channel. Each one tries three times on its own, so a slow channel does not hold the others.
+    /// Writes down one message for every channel. They wait in the file, so a restart or an hour without internet loses none.
     fn tell(&self, alert: &Value, event: &'static str) {
-        let Ok(mut channels) = self.store.all(Table::Channels) else { return };
-        if let Some(main) = alert["via"].as_str() { for c in self.channels_of(main) { if !channels.iter().any(|own| own["config"] == c["config"]) { channels.push(c); } } }
-        for channel in channels.into_iter().filter(|c| c["enabled"] == true) {
-            let (http, alert) = (self.http.clone(), alert.clone());
-            tokio::spawn(async move {
-                for wait in [0, 5, 30] {
-                    tokio::time::sleep(Duration::from_secs(wait)).await;
-                    match send(&http, &channel, &alert, event).await { Ok(()) => return, Err(e) => eprintln!("Channel {}: {e}", channel["id"].as_str().unwrap_or("")) }
-                }
-            });
+        let id = alert["id"].as_str().unwrap_or("");
+        let main = alert["via"].as_str().unwrap_or("");
+        let own = self.store.all(Table::Channels).unwrap_or_default();
+        let theirs: Vec<Value> = if main.is_empty() { vec![] } else { self.channels_of(main).into_iter().filter(|c| !own.iter().any(|o| o["config"] == c["config"])).collect() };
+        for (channel, via) in own.iter().map(|c| (c, "")).chain(theirs.iter().map(|c| (c, main))).filter(|(c, _)| c["enabled"] == true) {
+            if let Err(e) = self.store.post(id, event, channel["id"].as_str().unwrap_or(""), via) { eprintln!("Storage: {e}"); }
+        }
+        self.post.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    /// Sends what waits. Each message goes on its own, so a slow channel does not hold the others.
+    pub(super) fn send_due(self: &Arc<Self>) -> rusqlite::Result<()> {
+        for s in self.store.due(now_ms(), 60_000)? {
+            let engine = self.clone();
+            tokio::spawn(async move { if let Err(e) = engine.deliver(&s).await { eprintln!("Storage: {e}"); } });
+        }
+        Ok(())
+    }
+    async fn deliver(&self, s: &Send) -> rusqlite::Result<()> {
+        let channel = if s.via.is_empty() { self.store.one(Table::Channels, &s.channel)? } else { self.channels_of(&s.via).into_iter().find(|c| c["id"] == s.channel.as_str()) };
+        // The channel or the alert is gone, or the channel is off now.
+        let (Some(channel), Some(alert)) = (channel.filter(|c| c["enabled"] == true), self.store.one(Table::Alerts, &s.alert)?) else { return self.store.sent(s) };
+        // It is over, and that message says so. The older one would come too late.
+        if s.event != "alert.resolved" && s.tries > 1 && alert["state"] == "resolved" { return self.store.sent(s); }
+        match send(&self.http, &channel, &alert, &s.event).await {
+            Ok(()) => self.store.sent(s),
+            Err(Miss { text, again }) => {
+                eprintln!("Channel {}: {text}", s.channel);
+                // A channel that says no three times does not change its mind. One that cannot be reached gets the message later.
+                let wait = match s.tries { 1 => 5_000, 2 => 30_000, _ if !again || s.event == "alert.acknowledged" => return self.store.sent(s), 3..=6 => 60_000, _ => 600_000 };
+                self.store.later(s, now_ms() + wait)
+            }
         }
     }
 }
+/// Why a message did not arrive. `again`: a later try can work.
+struct Miss { text: String, again: bool }
+impl From<&str> for Miss { fn from(text: &str) -> Self { Self { text: text.into(), again: true } } }
 
-fn public(alert: &Value) -> Value { let mut a = alert.clone(); if let Some(o) = a.as_object_mut() { o.remove("page"); o.remove("via"); } a }
+fn public(alert: &Value) -> Value {
+    let mut a = alert.clone();
+    if let Some(key) = a["space"].as_str().and_then(|s| a["key"].as_str()?.strip_prefix(&space_key(s, ""))).map(str::to_owned) { a["key"] = json!(key); }
+    if let Some(o) = a.as_object_mut() { o.remove("page"); o.remove("via"); }
+    a
+}
+/// The key of an alert that a person with access to one workspace opened. It never meets a key of another workspace.
+fn space_key(space: &str, key: &str) -> String { format!("space:{space}:{key}") }
+/// The key that a client sent, for one workspace or for all of the location.
+pub fn client_key(space: Option<&str>, key: &str) -> Result<String, Refusal> {
+    need!(!["monitor:", "away:", "device:", "space:"].iter().any(|own| key.starts_with(own)), "A key cannot start with monitor:, away:, device: or space:. The location uses these itself.");
+    Ok(match space { Some(space) => space_key(space, key), None => key.into() })
+}
 /// A channel without its secrets. The host of the address is enough to know which one it is.
 fn public_channel(channel: &Value) -> Value {
     let config = &channel["config"];
@@ -171,14 +207,18 @@ fn ago(ms: i64) -> String {
     match minutes { 0 => "less than a minute".into(), 1 => "1 minute".into(), 2..=119 => format!("{minutes} minutes"), 120..=2879 => format!("{} hours", minutes / 60), _ => format!("{} days", minutes / 1440) }
 }
 
-async fn send(http: &reqwest::Client, channel: &Value, alert: &Value, event: &str) -> Result<(), String> {
+async fn send(http: &reqwest::Client, channel: &Value, alert: &Value, event: &str) -> Result<(), Miss> {
     let kind = channel["kind"].as_str().unwrap_or("");
     let config = &channel["config"];
     let title = alert["title"].as_str().unwrap_or("");
     let (head, body) = match event {
         "alert.resolved" => (title.strip_suffix(" is down").map(|n| format!("✅ {n} is up again")).unwrap_or_else(|| format!("✅ Over: {title}")), format!("It took {}.", ago(alert["resolvedMs"].as_i64().unwrap_or(0) - alert["createdMs"].as_i64().unwrap_or(0)))),
         "alert.acknowledged" => (format!("👀 {title}"), format!("{} looks at it.", alert["acknowledgedBy"].as_str().unwrap_or("Someone"))),
-        _ => (format!("🔴 {title}"), alert["message"].as_str().unwrap_or("").to_owned()),
+        _ => {
+            let (message, age) = (alert["message"].as_str().unwrap_or("").to_owned(), now_ms() - alert["createdMs"].as_i64().unwrap_or_else(now_ms));
+            // It could not be sent at once, so it says how old it is.
+            (format!("🔴 {title}"), if age < 120_000 { message } else { format!("{}{}It started {} ago.", message.trim_end_matches('.'), if message.is_empty() { "" } else { ". " }, ago(age)) })
+        }
     };
     let text = |bold: &str| if body.is_empty() { format!("{bold}{head}{bold}") } else { format!("{bold}{head}{bold}\n{body}") };
     let url = config["url"].as_str().unwrap_or("").to_owned();
@@ -187,7 +227,7 @@ async fn send(http: &reqwest::Client, channel: &Value, alert: &Value, event: &st
         "cstate" if event == "alert.acknowledged" => return Ok(()),
         "cstate" => {
             let base = cloud();
-            let message: Option<String> = alert["message"].as_str().map(|m| m.chars().take(2000).collect());
+            let message: Option<String> = Some(body.chars().take(2000).collect()).filter(|m: &String| !m.is_empty());
             let key = alert["key"].as_str().or(alert["id"].as_str()).unwrap_or("");
             let request = if event == "alert.resolved" { http.post(format!("{base}/resolve")).body(json!({ "key": key }).to_string()) }
                 else { http.post(base).body(json!({ "title": title.chars().take(200).collect::<String>(), "message": message, "level": alert["level"], "key": key }).to_string()) };
@@ -200,7 +240,7 @@ async fn send(http: &reqwest::Client, channel: &Value, alert: &Value, event: &st
             "body": [{ "type": "TextBlock", "text": head, "weight": "Bolder", "wrap": true }, { "type": "TextBlock", "text": body, "wrap": true }] } }] }).to_string()),
         "telegram" => http.post(format!("https://api.telegram.org/bot{}/sendMessage", config["token"].as_str().unwrap_or(""))).body(json!({ "chat_id": config["chat"], "text": text("") }).to_string()),
         "ntfy" => {
-            let address = url::Url::parse(&url).map_err(|e| e.to_string())?;
+            let address = url::Url::parse(&url).map_err(|e| Miss { text: e.to_string(), again: false })?;
             let topic = address.path().trim_matches('/').to_owned();
             let mut base = address.clone();
             base.set_path("/");
@@ -213,6 +253,7 @@ async fn send(http: &reqwest::Client, channel: &Value, alert: &Value, event: &st
             http.post(url).body(json!({ "event": event, "alert": clean }).to_string())
         }
     };
-    let answer = request.header("Content-Type", "application/json").send().await.map_err(|e| if e.is_timeout() { "The channel did not answer in time".to_owned() } else { "The channel cannot be reached".to_owned() })?;
-    if answer.status().is_success() { Ok(()) } else { Err(format!("The channel answered with status {}", answer.status().as_u16())) }
+    let answer = request.header("Content-Type", "application/json").send().await.map_err(|e| Miss::from(if e.is_timeout() { "The channel did not answer in time" } else { "The channel cannot be reached" }))?;
+    let status = answer.status().as_u16();
+    if answer.status().is_success() { Ok(()) } else { Err(Miss { text: format!("The channel answered with status {status}"), again: status >= 500 || [408, 425, 429].contains(&status) }) }
 }

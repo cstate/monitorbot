@@ -53,6 +53,22 @@ struct State {
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 struct Beat { at: i64, failed: bool, started: Option<i64> }
 
+/// The incident that a failed monitor opens. The same outage always gets the same id.
+fn incident(site: &Value, sample: &Sample) -> Value {
+    let (id, name) = (site["id"].as_str().unwrap_or(""), site["name"].as_str().unwrap_or(""));
+    let reason = sample.reason.clone().unwrap_or_default();
+    let stamp: String = iso(sample.at).chars().filter(char::is_ascii_digit).collect();
+    json!({ "id": format!("{}-{stamp}", id.chars().take(60).collect::<String>().trim_end_matches('-')), "recordType": "incident", "kind": "incident", "title": format!("{name} is down"), "date": iso(sample.at),
+        "state": "active", "severity": "down", "affected": [name], "summary": reason, "body": format!("{reason}."), "pin": false, "revision": 1, "updatedAt": iso(sample.at), "resolvedAt": null, "monitorId": id, "space": site["space"], "automated": true })
+}
+fn end(record: &mut Value, at: i64) {
+    record["body"] = json!(format!("{}\n\nIt works again.", record["body"].as_str().unwrap_or("")));
+    record["state"] = json!("completed");
+    record["resolvedAt"] = json!(iso(at));
+    record["updatedAt"] = record["resolvedAt"].clone();
+    record["revision"] = json!(record["revision"].as_i64().unwrap_or(1) + 1);
+}
+
 pub struct Engine {
     pub store: Store,
     pub options: Options,
@@ -64,6 +80,8 @@ pub struct Engine {
     slots: Arc<Semaphore>,
     /// The computer slept or the engine started at this time.
     awake_since: std::sync::atomic::AtomicI64,
+    /// A message waits to be sent.
+    post: std::sync::atomic::AtomicBool,
     memory: Mutex<backup::Memory>,
     port: std::sync::atomic::AtomicU16,
     pub stop: Notify,
@@ -81,10 +99,11 @@ impl Engine {
             let beat = store.meta(&format!("beat:{id}"))?.and_then(|b| serde_json::from_str(&b).ok());
             let last = store.last_sample(&id)?;
             // An incident that was open before the restart goes on. Another one would say the same thing twice.
-            let down = last.as_ref().is_some_and(|s| !s.ok) && open.iter().any(|r| r["monitorId"] == id.as_str());
+            // The alert counts too: a person can close the incident early, and an alert that nobody closes hides the next outage.
+            let down = last.as_ref().is_some_and(|s| !s.ok) && open.iter().any(|r| r["monitorId"] == id.as_str()) || store.open_alert(&format!("monitor:{id}"))?.is_some();
             states.insert(id, State { site, paused, next: now_ms() + 300 * i as i64, running: false, fails: 0, last, offline: false, down, beat });
         }
-        Ok(Arc::new(Self { store, options, token, checker, states: Mutex::new(states), node: OnceCell::new(), http, slots: Arc::new(Semaphore::new(48)), awake_since: now_ms().into(), memory: Default::default(), port: 0.into(), stop: Notify::new() }))
+        Ok(Arc::new(Self { store, options, token, checker, states: Mutex::new(states), node: OnceCell::new(), http, slots: Arc::new(Semaphore::new(48)), awake_since: now_ms().into(), post: true.into(), memory: Default::default(), port: 0.into(), stop: Notify::new() }))
     }
 
     /// Starts the direct connection. The engine also works without it, for this computer only.
@@ -98,8 +117,10 @@ impl Engine {
             let engine = engine.clone();
             Box::pin(async move { match engine.upgrade() { Some(engine) => api::from_peer(&engine, peer, request).await, None => net::Response::error(503, "This location stops now.") } })
         });
+        let engine = Arc::downgrade(self);
+        let knows: net::Knows = Arc::new(move |peer| engine.upgrade().is_some_and(|e| e.store.peers().is_ok_and(|list| list.iter().any(|p| p.id == peer))));
         let port = self.store.meta("udp")?.and_then(|p| p.parse().ok()).unwrap_or(0);
-        let node = Node::start(key, net::Options { port, ..self.options.net.clone() }, Some(handler)).await?;
+        let node = Node::start(key, net::Options { port, ..self.options.net.clone() }, Some(handler), Some(knows)).await?;
         self.store.set_meta("udp", &node.port().to_string())?;
         for id in self.store.locations()?.into_iter().map(|l| l.0).chain(self.follows().unwrap_or_default()) { if let Some(list) = self.store.meta(&format!("at:{id}"))? { node.hint(&id, &serde_json::from_str::<Vec<std::net::SocketAddr>>(&list).unwrap_or_default()).await; } }
         let _ = self.node.set(node);
@@ -122,7 +143,7 @@ impl Engine {
     pub async fn run(self: Arc<Self>) {
         tokio::spawn(self.clone().stand_by());
         let mut before = now_ms();
-        let mut tidied = 0;
+        let (mut tidied, mut sent) = (0, 0);
         loop {
             tokio::time::sleep(Duration::from_millis(200)).await;
             let now = now_ms();
@@ -132,7 +153,17 @@ impl Engine {
                 for s in self.states().values_mut() { s.next = s.next.max(now + 5_000); }
                 if let Some(node) = self.node.get() { node.network_changed().await; }
             }
+            // The clock was ahead and went back. The times that were set before it lie in the future now.
+            if now < before - 1_000 {
+                self.awake_since.store(now, std::sync::atomic::Ordering::Relaxed);
+                for s in self.states().values_mut() {
+                    s.next = now;
+                    if let Some(b) = &mut s.beat { b.at = b.at.min(now); b.started = b.started.map(|t| t.min(now)); }
+                }
+                (tidied, sent) = (now, 0);
+            }
             before = now;
+            if self.post.swap(false, std::sync::atomic::Ordering::Relaxed) || now - sent > 1_000 { sent = now; if let Err(e) = self.send_due() { eprintln!("Storage: {e}"); } }
             if now - tidied > 3_600_000 { tidied = now; if let Err(e) = self.store.tidy() { eprintln!("Storage: {e}"); } }
             let due: Vec<String> = self.states().iter_mut().filter(|(_, s)| !s.paused && !s.running && s.next <= now).map(|(id, s)| { s.running = true; id.clone() }).collect();
             for id in due {
@@ -177,23 +208,29 @@ impl Engine {
         if let Err(Refusal(_, text)) = told { eprintln!("{id}: {text}"); }
         Some(sample)
     }
-    fn finish(&self, id: &str, at: i64, wait: i64) { if let Some(s) = self.states().get_mut(id) { s.running = false; s.next = (at + wait).max(now_ms() + 250); } }
+    fn finish(&self, id: &str, at: i64, wait: i64) { if let Some(s) = self.states().get_mut(id) { let now = now_ms(); s.running = false; s.next = (at + wait).clamp(now + 250, now + wait.max(250)); } }
 
     /// Whether a job missed its signal. `None` until the first signal.
     fn missed(&self, site: &Value, beat: Option<&Beat>, now: i64) -> Option<Result<(), String>> {
         let beat = beat?;
         if beat.failed { return Some(Err("The job said that it failed".into())); }
-        let grace = (site["grace"].as_f64().unwrap_or(0.0) * 1000.0) as i64;
         let period = (site["period"].as_f64().unwrap_or(60.0) * 1000.0) as i64;
-        let due = match site["schedule"].as_str().and_then(|s| croner::Cron::from_str(s).ok()) {
+        // A job does not take the same time each day, so it gets some time more.
+        let grace = site["grace"].as_f64().map(|g| (g * 1000.0) as i64).unwrap_or_else(|| (period / 10).clamp(60_000, 3_600_000));
+        let next = match site["schedule"].as_str().and_then(|s| croner::Cron::from_str(s).ok()) {
             Some(plan) => {
                 let zone: chrono_tz::Tz = site["timezone"].as_str().and_then(|z| z.parse().ok()).unwrap_or(chrono_tz::UTC);
-                let last = chrono::DateTime::from_timestamp_millis(beat.at)?.with_timezone(&zone);
-                plan.find_next_occurrence(&last, false).ok()?.timestamp_millis()
+                let after = |ms: i64| plan.find_next_occurrence(&chrono::DateTime::from_timestamp_millis(ms)?.with_timezone(&zone), false).ok().map(|t| t.timestamp_millis());
+                let (next, second) = { let next = after(beat.at)?; (next, after(next)?) };
+                // The clock of the job can be a little ahead. Its signal is then for the run that comes, not for the one before.
+                if beat.started.is_none() && next - beat.at <= 60_000.min(grace).min((second - next) / 4) { second } else { next }
             }
             None => beat.at + period,
-        } + grace;
-        if let (Some(from), Some(most)) = (beat.started, site["maxRuntime"].as_f64()) && now - from > (most * 1000.0) as i64 { return Some(Err("The job runs longer than it may".into())); }
+        };
+        let most = site["maxRuntime"].as_f64().map(|m| (m * 1000.0) as i64);
+        if let (Some(from), Some(most)) = (beat.started, most) && now - from > most { return Some(Err("The job runs longer than it may".into())); }
+        // While the job runs, its end is due and not its start. A job that starts again and again but never ends still gets late.
+        let due = match beat.started { Some(from) => { let run = most.unwrap_or(period); (from + run).min(next + run) } None => next } + grace;
         // Signals that came while this computer slept are lost. So a job gets one more period after that.
         let awake = self.awake_since.load(std::sync::atomic::Ordering::Relaxed);
         Some(if now > due.max(awake + period.min(3_600_000) + grace) { Err(format!("No signal since {}", iso(beat.at))) } else { Ok(()) })
@@ -223,12 +260,7 @@ impl Engine {
     fn went_down(&self, site: &Value, sample: &Sample, tells: bool) -> Result<(), Refusal> {
         let (id, name) = (site["id"].as_str().unwrap_or(""), site["name"].as_str().unwrap_or(""));
         let reason = sample.reason.clone().unwrap_or_default();
-        if site["incidents"] != false {
-            let stamp: String = iso(sample.at).chars().filter(char::is_ascii_digit).collect();
-            let record = json!({ "id": format!("{}-{stamp}", id.chars().take(60).collect::<String>().trim_end_matches('-')), "recordType": "incident", "kind": "incident", "title": format!("{name} is down"), "date": iso(sample.at),
-                "state": "active", "severity": "down", "affected": [name], "summary": reason, "body": format!("{reason}."), "pin": false, "revision": 1, "updatedAt": iso(sample.at), "resolvedAt": null, "monitorId": id, "space": site["space"], "automated": true });
-            self.store.save(Table::Records, &record)?;
-        }
+        if site["incidents"] != false { self.store.save(Table::Records, &incident(site, sample))?; }
         let level = site["alertLevel"].as_str().unwrap_or(if site["pagesOnCall"] == false { "normal" } else { "time-sensitive" });
         self.open(json!({ "key": format!("monitor:{id}"), "title": format!("{name} is down"), "message": reason, "level": level, "monitorId": id, "space": site["space"], "page": site["pagesOnCall"] != false, "source": self.options.name, "via": site["standbyOf"]["id"] }), tells)?;
         Ok(())
@@ -236,12 +268,7 @@ impl Engine {
     fn came_back(&self, site: &Value, sample: &Sample) -> Result<(), Refusal> {
         let id = site["id"].as_str().unwrap_or("");
         for mut record in self.store.all(Table::Records)?.into_iter().filter(|r| r["monitorId"] == id && r["state"] == "active") {
-            let body = record["body"].as_str().unwrap_or("").to_owned();
-            record["body"] = json!(format!("{body}\n\nIt works again."));
-            record["state"] = json!("completed");
-            record["resolvedAt"] = json!(iso(sample.at));
-            record["updatedAt"] = record["resolvedAt"].clone();
-            record["revision"] = json!(record["revision"].as_i64().unwrap_or(1) + 1);
+            end(&mut record, sample.at);
             self.store.save(Table::Records, &record)?;
         }
         self.resolve_key(&format!("monitor:{id}"))
@@ -299,7 +326,7 @@ impl Engine {
     pub fn pause(&self, id: &str, on: bool) -> Result<Value, Refusal> {
         self.own(id)?;
         self.store.pause_monitor(id, on)?;
-        if let Some(s) = self.states().get_mut(id) { s.paused = on; s.next = now_ms(); s.fails = 0; }
+        if let Some(s) = self.states().get_mut(id) { s.paused = on; s.offline = false; s.next = now_ms(); s.fails = 0; }
         self.describe(id)
     }
     /// The history stays. An open incident of this monitor is closed, because nobody watches it any more.

@@ -1,0 +1,75 @@
+# cState Monitor engine
+
+One program that watches sites, servers and jobs from a Mac or a Linux server. The Mac app, `cstate monitor` and `install.sh` all use it.
+It is written in Rust and needs no other files. The iPhone app uses the same crate as a library for keys and connections (`--no-default-features`).
+
+## Start
+
+On a Mac, cState starts it. On Linux, run this as root:
+
+```bash
+curl -fsSL https://cstate.app/install.sh | sh
+```
+
+With a code from the app (**Add a server**), put it at the end: `| sh -s -- <code>`. The server then shows up in the app.
+`install.sh` checks the download against `SHA256SUMS` and installs a systemd service with its own user.
+`--uninstall` removes the service and the program. The history stays in `/var/lib/cstate-monitor`.
+
+## Commands
+
+```bash
+cstate-monitor add https://example.com --every 60 --backup frankfurt
+cstate-monitor list
+cstate-monitor backup example-com frankfurt helsinki
+cstate-monitor --at frankfurt incidents
+cstate-monitor invite
+cstate-monitor service install
+```
+
+`cstate monitor`, `cstate locations` and `cstate join` are the same commands in the `cstate` CLI. `--json` prints JSON.
+
+## How it connects
+
+- A computer is known by its key: an id of 52 characters. It listens for apps on `127.0.0.1:8972` only, with a token in its folder.
+- Other devices connect with iroh: directly in the same network, directly over the internet, or through a relay that cannot read the traffic.
+- A device gets in with a one-time code (10 minutes) or because an own app allowed it. Roles: `admin`, `editor`, `viewer`, and `backup`, which may only ask what it must take over.
+- A device of a teammate has one workspace. It sees and changes nothing outside of it.
+
+## Backups
+
+A backup asks the first computer every 20 seconds which monitors name it. After three questions and 40 seconds without an answer it checks them itself.
+Each backup waits for the ones before it. A later backup takes only the monitors that an earlier one cannot run.
+When the first computer is back, it gets the results, the open incidents and the outages that ended meanwhile. Then the backup stops.
+An incident that moves between computers sends no second message.
+A server that goes silent opens an alert. A Mac that sleeps does not. A monitor for a job (`heartbeat`) cannot have backups, because the job calls one address.
+
+## Alerts
+
+A message that does not go out waits up to 24 hours and is sent again, in the order of the events.
+A job that reports in (`heartbeat`) gets extra time before it counts as late: 10% of its period, at least one minute and at most one hour.
+
+## Environment
+
+| Variable | Use |
+| --- | --- |
+| `CSTATE_MONITOR_DATA` | The folder with the database, the key and the token |
+| `CSTATE_CLOUD_URL` | Another cState Cloud for push alerts. Default `https://cloud.cstate.app` |
+| `CHECK_…` | Secrets for checks. A monitor can name only variables that start with `CHECK_` |
+| `MONITORBOT_CHECK_ENV` | More names that a monitor may use, with commas between them |
+
+## Build and release
+
+```bash
+./build.sh ios
+./build.sh mac
+./build.sh linux
+./build.sh sums
+```
+
+- `ios` makes `apple/` for the iPhone project. Without it the app builds, but it has no direct connections.
+- `mac` makes the program that `cstate-macos/build.sh` puts into the app.
+- A release on GitHub needs these files from `dist/`: `cstate-monitor-linux-x86_64`, `cstate-monitor-linux-aarch64`, `cstate-monitor-macos` and `SHA256SUMS`. `install.sh` downloads them from the latest release.
+
+## Not here
+
+On-call rotations, agent response, security scans and a public status page are in MonitorBot on Node.

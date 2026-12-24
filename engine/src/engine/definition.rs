@@ -50,7 +50,10 @@ pub fn validate(mut site: Value) -> Result<Value, Refusal> {
             let method = site["method"].as_str().unwrap_or("GET").to_uppercase();
             need!(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].contains(&method.as_str()), "This HTTP method is not supported.");
             if site.get("method").is_some() { site["method"] = json!(method); }
-            if let Some(v) = site.get("auth").filter(|v| !v.is_null()) { need!(["basic", "bearer", "apiKey"].contains(&v["type"].as_str().unwrap_or("")), "Choose a supported type of sign-in."); }
+            if let Some(v) = site.get("auth").filter(|v| !v.is_null()) { 
+                need!(["basic", "bearer", "apiKey"].contains(&v["type"].as_str().unwrap_or("")), "Choose a supported type of sign-in.");
+                for name in ["tokenEnv", "passwordEnv"].iter().filter_map(|k| v[*k].as_str()) { need!(may_send(name), "The name of the variable must start with CHECK_, or be in MONITORBOT_CHECK_ENV on this computer."); }
+            }
             if let Some(v) = site.get("expectStatus").filter(|v| !v.is_null()) {
                 let list = v.as_array().cloned().unwrap_or_else(|| vec![v.clone()]);
                 need!(!list.is_empty() && list.len() <= 30 && list.iter().all(is_status), "Statuses are numbers such as 200, or ranges such as 200-299.");
@@ -81,6 +84,9 @@ pub fn validate(mut site: Value) -> Result<Value, Refusal> {
     }
     Ok(site)
 }
+
+/// A check sends the value of a variable to the address in the monitor. The environment also holds other secrets, so not every name is allowed.
+pub fn may_send(name: &str) -> bool { name.starts_with("CHECK_") || std::env::var("MONITORBOT_CHECK_ENV").is_ok_and(|list| list.split(',').any(|n| n.trim() == name)) }
 
 pub fn interval(site: &Value) -> i64 {
     match site["type"].as_str() {

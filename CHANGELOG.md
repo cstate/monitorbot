@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased cState Monitor engine — 2026-12-24
+
+- New: `engine/`, a program in Rust that runs monitors on a Mac or a Linux server without Node. The Mac app brings it. It keeps everything in one SQLite file. See [engine/README.md](engine/README.md).
+- It checks websites, ports, ping, DNS, certificates, UDP and jobs that report in, opens incidents and sends alerts to the same channels.
+- Devices reach it directly with [iroh](https://iroh.computer), so a server needs no domain, no certificate and no open port. A one-time code or your account gives a device access.
+- A monitor can have backups. Another Mac or server goes on with the checks when the first one does not answer, and hands the results back.
+- MonitorBot on Node stays the choice for on-call rotations, response, security and a public status page. The engine has none of these.
+
 ## Unreleased monitors for editors — 2026-12-23
 
 - New scope `monitors`: add, change, run, pause and archive checks. The `editor` role has it now. A `control` token includes it. Exports with secrets, on-call and channels still need `control`.

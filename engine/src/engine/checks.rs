@@ -155,7 +155,7 @@ impl Checker {
         let mut request = client.request(method, url);
         if let Some(headers) = site["headers"].as_object() { for (k, v) in headers { request = request.header(k, plain(v)); } }
         let auth = &site["auth"];
-        let secret = |value: &str, env: &str| auth[env].as_str().and_then(|n| std::env::var(n).ok()).or_else(|| auth[value].as_str().map(str::to_owned)).unwrap_or_default();
+        let secret = |value: &str, env: &str| auth[env].as_str().filter(|n| super::definition::may_send(n)).and_then(|n| std::env::var(n).ok()).or_else(|| auth[value].as_str().map(str::to_owned)).unwrap_or_default();
         match auth["type"].as_str() {
             Some("basic") => request = request.basic_auth(auth["username"].as_str().unwrap_or(""), Some(secret("password", "passwordEnv"))),
             Some("bearer") => request = request.bearer_auth(secret("token", "tokenEnv")),

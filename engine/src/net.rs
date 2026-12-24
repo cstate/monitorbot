@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::{future::Future, pin::Pin, sync::Arc, time::{Duration, Instant}};
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 
 const ALPN: &[u8] = b"cstate/1";
 /// The largest question or answer, in bytes.
@@ -31,6 +31,8 @@ impl Response {
 pub type Answer = Pin<Box<dyn Future<Output = Response> + Send>>;
 /// Answers another device. The first value is its id, proven by its key.
 pub type Handler = Arc<dyn Fn(String, Request) -> Answer + Send + Sync>;
+/// Whether a device has access. Without it every device counts as known.
+pub type Knows = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
 #[derive(Clone, Debug, Default)]
 pub struct Options {
@@ -48,9 +50,12 @@ type Dial = Arc<Mutex<Option<Instant>>>;
 /// A device that is off must not hold up the questions to the others.
 const DIAL: Duration = Duration::from_secs(12);
 const REST: Duration = Duration::from_secs(8);
+/// A device without access can use a join code. This is enough for it.
+const VISIT: Duration = Duration::from_secs(30);
+const VISIT_MESSAGE: usize = 16 * 1024;
 
 impl Node {
-    pub async fn start(key: [u8; 32], options: Options, handler: Option<Handler>) -> Result<Arc<Self>> {
+    pub async fn start(key: [u8; 32], options: Options, handler: Option<Handler>, knows: Option<Knows>) -> Result<Arc<Self>> {
         let relays = options.relays.iter().map(|r| r.parse::<RelayUrl>().with_context(|| format!("{r} is not a relay address"))).collect::<Result<Vec<_>>>()?;
         let start = async |port: u16| {
             let builder = if options.local_only { Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled) } else { Endpoint::builder(presets::N0) };
@@ -63,12 +68,12 @@ impl Node {
         if let Some(handler) = handler {
             let endpoint = node.endpoint.clone();
             tokio::spawn(async move {
-                // A stranger can knock, so the number of open connections has a limit.
-                let room = Arc::new(Semaphore::new(256));
+                // A stranger can knock. The doors open for a moment only, and strangers have few places, so they never take those of the known devices.
+                let (doors, visitors) = (Arc::new(Semaphore::new(256)), Arc::new(Semaphore::new(32)));
                 while let Some(incoming) = endpoint.accept().await {
-                    let Ok(permit) = room.clone().try_acquire_owned() else { incoming.refuse(); continue };
-                    let handler = handler.clone();
-                    tokio::spawn(async move { let _permit = permit; let _ = serve(incoming, handler).await; });
+                    let Ok(door) = doors.clone().try_acquire_owned() else { incoming.refuse(); continue };
+                    let (handler, knows, visitors) = (handler.clone(), knows.clone(), visitors.clone());
+                    tokio::spawn(async move { let _ = serve(incoming, door, handler, knows, visitors).await; });
                 }
             });
         }
@@ -162,18 +167,35 @@ impl Node {
     }
 }
 
-async fn serve(incoming: Incoming, handler: Handler) -> Result<()> {
-    let connection = tokio::time::timeout(Duration::from_secs(20), incoming).await??;
+async fn serve(incoming: Incoming, door: OwnedSemaphorePermit, handler: Handler, knows: Option<Knows>, visitors: Arc<Semaphore>) -> Result<()> {
+    let connection = tokio::time::timeout(Duration::from_secs(10), incoming).await??;
+    drop(door);
     let peer = connection.remote_id().to_z32();
+    let known = || knows.as_ref().is_none_or(|k| k(&peer));
     let room = Arc::new(Semaphore::new(32));
-    while let Ok((send, recv)) = connection.accept_bi().await {
+    // The place of a stranger, and the time until it has to go. A device that joins in this time stays.
+    let mut visit: Option<(OwnedSemaphorePermit, tokio::time::Instant)> = None;
+    loop {
+        if known() { visit = None; } else if visit.is_none() {
+            let Ok(place) = visitors.clone().try_acquire_owned() else { connection.close(1u32.into(), b"busy"); return Ok(()) };
+            visit = Some((place, tokio::time::Instant::now() + VISIT));
+        }
+        let next = match &visit {
+            None => connection.accept_bi().await,
+            Some((_, end)) => match tokio::time::timeout_at(*end, connection.accept_bi()).await {
+                Ok(next) => next,
+                Err(_) if known() => continue,
+                Err(_) => { connection.close(2u32.into(), b"no access"); return Ok(()); }
+            }
+        };
+        let Ok((send, recv)) = next else { return Ok(()) };
+        let limit = if visit.is_some() && !known() { VISIT_MESSAGE } else { MAX_MESSAGE };
         let (handler, peer, permit) = (handler.clone(), peer.clone(), room.clone().acquire_owned().await?);
-        tokio::spawn(async move { let _permit = permit; let _ = answer(send, recv, handler, peer).await; });
+        tokio::spawn(async move { let _permit = permit; let _ = answer(send, recv, handler, peer, limit).await; });
     }
-    Ok(())
 }
-async fn answer(mut send: SendStream, mut recv: RecvStream, handler: Handler, peer: String) -> Result<()> {
-    let raw = tokio::time::timeout(Duration::from_secs(30), recv.read_to_end(MAX_MESSAGE)).await??;
+async fn answer(mut send: SendStream, mut recv: RecvStream, handler: Handler, peer: String, limit: usize) -> Result<()> {
+    let raw = tokio::time::timeout(Duration::from_secs(30), recv.read_to_end(limit)).await??;
     let response = match serde_json::from_slice::<Request>(&raw) { Ok(request) => handler(peer, request).await, Err(_) => Response::error(400, "This request is not readable.") };
     send.write_all(&serde_json::to_vec(&response)?).await?;
     send.finish()?;

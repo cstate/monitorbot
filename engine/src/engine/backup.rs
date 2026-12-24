@@ -1,7 +1,7 @@
 //! Backups. Another computer runs the checks while the one that should do it sleeps or does not answer.
 //!
 //! A monitor names its backups in order. Each backup asks the main computer every 20 seconds and keeps a copy of the monitor.
-//! After three questions without an answer the first backup that is awake takes over. When the main computer is back it gets
+//! After three questions without an answer the first backup that is awake and reaches the target takes over. When the main computer is back it gets
 //! the checks that it missed, and an incident that is still open goes on there. Nobody hears the same thing twice.
 
 use super::api::{Caller, KIND, OWNER};
@@ -34,9 +34,16 @@ struct Copy { site: Value, paused: bool, down: bool }
 struct Test { print: String, at: i64, ok: Option<bool>, reason: Option<String> }
 
 #[derive(Default)]
-pub struct Memory { watches: HashMap<String, Watch>, reports: HashMap<(String, String), Report> }
+pub struct Memory { watches: HashMap<String, Watch>, reports: HashMap<(String, String), Report>, told: HashMap<(String, String), HashMap<String, Down>> }
+/// `reached`: the last question got an answer.
 #[derive(Clone)]
-struct Watch { next: i64, seen: i64, fails: u32, busy: bool }
+struct Watch { next: i64, seen: i64, fails: u32, busy: bool, reached: bool }
+/// An incident that another backup opened. Its people know about it.
+#[derive(Serialize, Deserialize, Clone)]
+struct Down { at: i64, reason: Option<String> }
+/// What an earlier backup of the same computer does now. `able`: it takes the monitor when the main computer is silent.
+#[derive(Deserialize, Default, Clone)]
+struct Peer { #[serde(default)] able: Vec<String>, #[serde(default)] runs: Vec<String>, #[serde(default)] reached: bool }
 /// What a backup said the last time that it asked.
 struct Report { at: i64, ok: Option<bool>, reason: Option<String> }
 
@@ -48,6 +55,15 @@ fn original(site: &Value) -> &str { site["id"].as_str().unwrap_or("") }
 fn before(site: &Value, me: &str) -> Option<Vec<String>> {
     let list: Vec<String> = site["backups"].as_array()?.iter().filter_map(|b| b["id"].as_str().map(str::to_owned)).collect();
     list.iter().position(|id| id == me).map(|i| list[..i].to_vec())
+}
+
+/// When an incident started, in milliseconds.
+fn opened(record: &Value) -> Option<i64> { moment(&record["date"]) }
+fn moment(v: &Value) -> Option<i64> { v.as_str().and_then(|d| chrono::DateTime::parse_from_rfc3339(d).ok()).map(|d| d.timestamp_millis()) }
+impl Down { fn sample(&self) -> Sample { Sample { at: self.at, ok: false, latency_ms: None, reason: self.reason.clone() } } }
+impl Follow {
+    /// Whether this computer runs a monitor when the main computer is silent.
+    fn can(&self, c: &Copy) -> bool { !c.paused && self.tests.get(original(&c.site)).is_none_or(|t| t.ok != Some(false)) }
 }
 
 impl Engine {
@@ -96,9 +112,26 @@ impl Engine {
             let down = self.states().get(&id).is_some_and(|s| s.down);
             list.push(Copy { site, paused, down });
         }
-        let offline = self.states().values().any(|s| s.offline);
+        // A monitor that is paused does not look again, so what it saw last says nothing about now.
+        let offline = self.states().values().any(|s| s.offline && !s.paused);
         let channels = if list.is_empty() { vec![] } else { self.store.all(Table::Channels)? };
-        Ok(json!({ "name": self.options.name, "kind": KIND, "offline": offline, "follows": self.follows()?, "monitors": list, "channels": channels }))
+        let standby = match v["for"].as_str() { Some(main) => self.answer_later(&who.id, main, &v["down"])?, None => Value::Null };
+        Ok(json!({ "name": self.options.name, "kind": KIND, "offline": offline, "monitors": list, "channels": channels, "standby": standby }))
+    }
+    /// A later backup of the same computer asks what this one does. It also says which incidents it opened.
+    fn answer_later(&self, asker: &str, main: &str, down: &Value) -> Result<Value, Refusal> {
+        let Some(f) = self.follow(main) else { return Ok(Value::Null) };
+        let down: HashMap<String, Down> = serde_json::from_value(down.clone()).unwrap_or_default();
+        for (monitor, d) in &down {
+            let own = copy_id(main, monitor);
+            let site = { let mut states = self.states(); states.get_mut(&own).filter(|s| !s.down).map(|s| { s.down = true; s.site.clone() }) };
+            if let Some(site) = site { self.went_down(&site, &d.sample(), false)?; }
+        }
+        self.memory().told.insert((main.into(), asker.into()), down);
+        let reached = self.memory().watches.get(main).is_some_and(|w| w.reached);
+        let able: Vec<&str> = f.copy.iter().filter(|c| f.can(c)).map(|c| original(&c.site)).collect();
+        let runs: Vec<String> = self.states().values().filter(|s| s.site["standbyOf"]["id"] == main).filter_map(|s| s.site["standbyOf"]["monitor"].as_str().map(str::to_owned)).collect();
+        Ok(json!({ "able": able, "runs": runs, "reached": reached }))
     }
     /// Adds the checks of a backup to the history, where this computer has none of its own.
     fn take_back(&self, site: &Value, run: &Value) -> Result<(), Refusal> {
@@ -107,6 +140,14 @@ impl Engine {
             let Some(at) = s[0].as_i64().filter(|at| *at <= now_ms()) else { continue };
             if self.store.has_sample_near(id, at, super::interval(site) / 2)? { continue; }
             self.store.add_sample(id, &Sample { at, ok: s[1] == true, latency_ms: s[2].as_i64(), reason: s[3].as_str().map(str::to_owned) }, watched(site))?;
+        }
+        // An outage that began and ended while this computer was away.
+        for o in run["over"].as_array().into_iter().flatten().filter(|_| site["incidents"] != false) {
+            let (Ok(down), Some(until)) = (serde_json::from_value::<Down>(o.clone()), o["until"].as_i64()) else { continue };
+            let mut record = super::incident(site, &down.sample());
+            if self.store.one(Table::Records, record["id"].as_str().unwrap_or(""))?.is_some() { continue; }
+            super::end(&mut record, until);
+            self.store.save(Table::Records, &record)?;
         }
         if run["down"].is_object() {
             let known = { let mut states = self.states(); states.get_mut(id).is_none_or(|s| { let known = s.down; s.down = true; s.next = now_ms(); known }) };
@@ -144,11 +185,11 @@ impl Engine {
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
             let now = now_ms();
-            // This computer slept. The silence says nothing about the others.
-            if now - last > 10_000 { for w in self.memory().watches.values_mut() { w.fails = 0; w.seen = now; w.next = now + 8_000; } }
+            // This computer slept, or its clock changed. The silence says nothing about the others.
+            if now - last > 10_000 || now < last - 1_000 { for w in self.memory().watches.values_mut() { w.fails = 0; w.reached = false; w.seen = now; w.next = now + 8_000; } }
             last = now;
             for id in self.follows().unwrap_or_default() {
-                let due = { let mut m = self.memory(); let w = m.watches.entry(id.clone()).or_insert(Watch { next: now, seen: now, fails: 0, busy: false }); let due = !w.busy && w.next <= now; w.busy |= due; due };
+                let due = { let mut m = self.memory(); let w = m.watches.entry(id.clone()).or_insert(Watch { next: now, seen: now, fails: 0, busy: false, reached: false }); let due = !w.busy && w.next <= now; w.busy |= due; due };
                 if !due { continue; }
                 let engine = self.clone();
                 tokio::spawn(async move {
@@ -168,10 +209,13 @@ impl Engine {
             // The person took the access away.
             Some((401 | 403, _)) => { self.unfollow(id)?; return Ok(EVERY); }
             Some((status, v)) if status != 200 || v["offline"] != true => {
-                if let Some(w) = self.memory().watches.get_mut(id) { w.fails = 0; w.seen = now_ms(); }
+                if let Some(w) = self.memory().watches.get_mut(id) { w.fails = 0; w.reached = true; w.seen = now_ms(); }
                 let returned = self.hand_back(id)?;
                 if status != 200 { return Ok(EVERY); }
-                for r in &ran { self.forget_run(&copy_id(id, r["monitor"].as_str().unwrap_or("")), r["samples"].as_array().and_then(|s| s.last()).and_then(|s| s[0].as_i64()).unwrap_or(0), r["down"].is_object())?; }
+                for r in &ran {
+                    for o in r["over"].as_array().into_iter().flatten() { self.store.delete(Table::Records, o["id"].as_str().unwrap_or(""))?; }
+                    self.forget_run(&copy_id(id, r["monitor"].as_str().unwrap_or("")), r["samples"].as_array().and_then(|s| s.last()).and_then(|s| s[0].as_i64()).unwrap_or(0), r["down"].is_object())?;
+                }
                 let old = f.clone();
                 f.name = v["name"].as_str().unwrap_or(&f.name).into();
                 f.kind = v["kind"].as_str().unwrap_or(&f.kind).into();
@@ -188,7 +232,7 @@ impl Engine {
             }
             _ => {}
         }
-        let (fails, seen) = { let mut m = self.memory(); match m.watches.get_mut(id) { Some(w) => { w.fails += 1; (w.fails, w.seen) } None => return Ok(EVERY) } };
+        let (fails, seen) = { let mut m = self.memory(); match m.watches.get_mut(id) { Some(w) => { w.fails += 1; w.reached = false; (w.fails, w.seen) } None => return Ok(EVERY) } };
         if fails < 3 || now_ms() - seen < PATIENCE / *HURRY { return Ok(5_000); }
         // Without internet this computer cannot say who is at fault.
         if !super::checks::online().await { return Ok(10_000); }
@@ -203,22 +247,38 @@ impl Engine {
         Some((r.status, serde_json::from_str(&r.body).unwrap_or_default()))
     }
 
-    /// Runs the monitors that no earlier backup runs.
+    /// Runs the monitors that no earlier backup can run.
     async fn take_over(&self, id: &str, f: &Follow) -> Result<(), Refusal> {
         let me = self.node()?.id();
-        let mut awake: HashMap<String, bool> = HashMap::new();
+        let mut others: HashMap<String, Peer> = HashMap::new();
+        // The incidents that opened here. An earlier backup that wakes up goes on with them, and tells nobody again.
+        let records = self.store.all(Table::Records)?;
+        let open: HashMap<&str, Down> = f.copy.iter().filter_map(|c| {
+            let own = copy_id(id, original(&c.site));
+            let r = records.iter().find(|r| r["monitorId"] == own.as_str() && r["state"] == "active")?;
+            Some((original(&c.site), Down { at: opened(r)?, reason: r["summary"].as_str().map(str::to_owned) }))
+        }).collect();
         let mut count = 0;
         let mut spaces = vec![];
         for c in &f.copy {
-            let mut mine = !c.paused && f.tests.get(original(&c.site)).is_none_or(|t| t.ok != Some(false));
+            let monitor = original(&c.site);
+            let own = copy_id(id, monitor);
+            let mut mine = f.can(c);
             for other in before(&c.site, &me).unwrap_or_default() {
                 if !mine { break; }
-                let up = match awake.get(&other) { Some(up) => *up, None => {
-                    let up = self.question(&other, json!({})).await.is_some_and(|(status, v)| status == 200 && v["offline"] != true && v["follows"].as_array().is_some_and(|l| l.iter().any(|x| x == id)));
-                    awake.insert(other.clone(), up); up } };
-                if up { mine = false; }
+                if !others.contains_key(&other) {
+                    let answer = self.question(&other, json!({ "for": id, "down": open })).await;
+                    let peer = answer.filter(|(status, v)| *status == 200 && v["offline"] != true).and_then(|(_, v)| serde_json::from_value(v["standby"].clone()).ok()).unwrap_or_default();
+                    others.insert(other.clone(), peer);
+                }
+                let other = &others[&other];
+                let has = |list: &[String]| list.iter().any(|m| m == monitor);
+                if has(&other.runs) {
+                    mine = false;
+                    if open.contains_key(monitor) { self.states().remove(&own); self.forget_run(&own, 0, true)?; }
+                // It reaches the main computer, so that one works. Or it is awake but does not run the monitor yet: one that runs here goes on until then.
+                } else if other.reached || has(&other.able) && !self.states().contains_key(&own) { mine = false; }
             }
-            let own = copy_id(id, original(&c.site));
             if !mine { self.states().remove(&own); continue; }
             count += 1;
             if !spaces.contains(&c.site["space"]) { spaces.push(c.site["space"].clone()); }
@@ -227,9 +287,12 @@ impl Engine {
             site["id"] = json!(own);
             site["standbyOf"] = json!({ "id": id, "name": f.name, "monitor": original(&c.site) });
             site.as_object_mut().unwrap().remove("backups");
-            let known = c.down || self.store.all(Table::Records)?.iter().any(|r| r["monitorId"] == own.as_str() && r["state"] == "active");
+            // People can know from the main computer, from here, or from a later backup that ran it until now.
+            let told = self.memory().told.iter().filter(|((main, _), _)| main == id).find_map(|(_, down)| down.get(monitor).cloned());
+            let here = open.contains_key(monitor);
             let last = self.store.last_sample(&own)?;
-            self.states().insert(own, State { site, paused: false, next: now_ms(), running: false, fails: 0, last, offline: false, down: known, beat: None });
+            self.states().insert(own, State { site: site.clone(), paused: false, next: now_ms(), running: false, fails: 0, last, offline: false, down: c.down || here || told.is_some(), beat: None });
+            if let Some(d) = told && !here { self.went_down(&site, &d.sample(), false)?; }
         }
         // A Mac that sleeps is normal. A server that does not answer is not.
         if count > 0 && f.kind == "server" {
@@ -242,6 +305,7 @@ impl Engine {
     /// The main computer answers again. Returns how many monitors stopped here.
     fn hand_back(&self, id: &str) -> Result<usize, Refusal> {
         let count = { let mut states = self.states(); let all = states.len(); states.retain(|_, s| s.site["standbyOf"]["id"] != id); all - states.len() };
+        self.memory().told.retain(|(main, _), _| main != id);
         self.resolve_key(&format!("away:{id}"))?;
         Ok(count)
     }
@@ -253,9 +317,10 @@ impl Engine {
             let own = copy_id(id, original(&c.site));
             let samples = self.store.first_samples(&own, 1500)?;
             let open = records.iter().find(|r| r["monitorId"] == own.as_str() && r["state"] == "active");
-            if samples.is_empty() && open.is_none() { continue; }
-            let down = open.map(|r| json!({ "at": r["date"].as_str().and_then(|d| chrono::DateTime::parse_from_rfc3339(d).ok()).map(|d| d.timestamp_millis()), "reason": r["summary"] }));
-            list.push(json!({ "monitor": original(&c.site), "down": down, "samples": samples.iter().map(|s| json!([s.at, s.ok, s.latency_ms, s.reason])).collect::<Vec<_>>() }));
+            let over: Vec<Value> = records.iter().filter(|r| r["monitorId"] == own.as_str() && r["state"] != "active").take(50).map(|r| json!({ "id": r["id"], "at": opened(r), "until": moment(&r["resolvedAt"]), "reason": r["summary"] })).collect();
+            if samples.is_empty() && open.is_none() && over.is_empty() { continue; }
+            let down = open.map(|r| json!({ "at": opened(r), "reason": r["summary"] }));
+            list.push(json!({ "monitor": original(&c.site), "down": down, "over": over, "samples": samples.iter().map(|s| json!([s.at, s.ok, s.latency_ms, s.reason])).collect::<Vec<_>>() }));
             if list.len() >= 40 { break; }
         }
         Ok(list)
