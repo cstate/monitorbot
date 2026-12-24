@@ -386,7 +386,7 @@ fn asks(engine: &Engine, who: &Caller, all: bool) -> Result<Vec<Value>, Refusal>
         .filter(|a| (all || a["state"] == "pending") && (sees || a["createdBy"] == who.id.as_str())).collect())
 }
 
-const FIELDS: [&str; 15] = ["space", "id", "recordType", "kind", "title", "date", "state", "severity", "pin", "affected", "summary", "body", "scheduledStart", "scheduledEnd", "resolvedAt"];
+const FIELDS: [&str; 17] = ["cause", "fix", "space", "id", "recordType", "kind", "title", "date", "state", "severity", "pin", "affected", "summary", "body", "scheduledStart", "scheduledEnd", "resolvedAt"];
 fn record(input: Value, old: Option<&Value>) -> Result<Value, Refusal> {
     let Some(fields) = input.as_object() else { return Err(Refusal(400, "Expected a JSON object.".into())) };
     if let Some(name) = fields.keys().find(|k| !FIELDS.contains(&k.as_str())) { return Err(Refusal(400, format!("\"{name}\" is not a field of an incident."))); }
@@ -401,6 +401,7 @@ fn record(input: Value, old: Option<&Value>) -> Result<Value, Refusal> {
     need!(["notice", "disrupted", "down"].contains(&r["severity"].as_str().unwrap_or("")), "The severity is notice, disrupted or down.");
     need!(r["affected"].as_array().is_some_and(|a| a.len() <= 100 && a.iter().all(|n| n.as_str().is_some_and(|n| n.len() <= 800))), "affected is a list of up to 100 names.");
     need!(r["body"].as_str().is_some_and(|b| b.len() <= 100_000) && r["summary"].as_str().is_some_and(|b| b.len() <= 8000) && r["pin"].is_boolean() && r["kind"].is_string(), "This incident is not valid.");
+    need!(["cause", "fix"].iter().all(|k| r[*k].is_null() || r[*k].as_str().is_some_and(|t| t.len() <= 8000)), "The cause and the fix are texts.");
     let time = |k: &str| r[k].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok());
     need!(time("date").is_some(), "The date must be a time with a time zone.");
     if !r["scheduledStart"].is_null() || !r["scheduledEnd"].is_null() { need!(matches!((time("scheduledStart"), time("scheduledEnd")), (Some(a), Some(b)) if b > a), "The maintenance must end after it starts."); }

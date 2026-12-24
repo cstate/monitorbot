@@ -237,6 +237,10 @@ pub async fn route_security(service: &Rc<SecurityService>, call: Call<'_>) -> An
                     return ok(responses.list(&obj! { "state": query.get("state"), "needs_you": query.get("needs_you"), "repo": query.get("repo"), "limit": query.get("limit").or(50) }));
                 }
                 write()?;
+                // A failed check: an agent finds the cause, a person approves the change (alert_fix.rs).
+                if body.get("monitor_id").truthy() {
+                    return made(obj! { "response": responses.start_check(body, principal).await? });
+                }
                 return made(obj! { "response": responses.start(body, principal)? });
             }
             if b.is_empty() {

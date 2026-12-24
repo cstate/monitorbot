@@ -143,3 +143,21 @@ pub fn test_task(input: &V) -> V {
         "\n\n",
     ))
 }
+
+/// For a check that fails. Keys: `{ check, notes, instructions }`
+pub fn check_task(input: &V) -> V {
+    let check = input.get("check");
+    let seen = joined([format!("{} ({})", one_line(&check.get("name")), check.get("type").or("check")), labelled("Address: ", &check.get("target"), 300), labelled("What the check says: ", &check.get("reason"), 500)], "\n");
+    v(joined(
+        [
+            format!("A check of this project fails: {}. Find the cause in this repository and fix it.", one_line(&check.get("name"))),
+            GROUND.into(),
+            format!("The check that fails:\n{}", fence(&seen)),
+            "If the project has a file that says how it runs (for example docs/how-it-runs.md), read it first. Then look at the newest changes. The runner adds them below.".into(),
+            if input.get("notes").truthy() { format!("Notes from the owner about this repository:\n{}", fence(&clip(&input.get("notes"), 2000))) } else { String::new() },
+            labelled("More from the owner: ", &input.get("instructions"), 2000),
+            "End your last message with these three lines, each on one line and in plain words:\nCAUSE: what broke and why\nFIX: what you changed\nPAGE: one or two sentences for the customers on the status page: what does not work for them now. Your change is not live yet, so never say that it works again or is fixed. No names of files, no technical words, no promise of a time".into(),
+        ],
+        "\n\n",
+    ))
+}

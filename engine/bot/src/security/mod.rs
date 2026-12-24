@@ -1,6 +1,7 @@
 pub mod advisories;
 pub mod ai;
 pub mod ai_tools;
+pub mod alert_fix;
 pub mod assets;
 pub mod autopilot;
 pub mod connections;

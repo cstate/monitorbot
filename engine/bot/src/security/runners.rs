@@ -313,7 +313,7 @@ impl Runners {
         s.responses.started(&job, runner);
         self.store.save()?;
         let shown = obj! { "id": job.get("id"), "kind": job.get("kind"), "title": job.get("title"), "minutes": job.get("minutes") };
-        for field in ["repo", "agent", "deliver", "task", "message", "packages", "command", "params", "undo_minutes", "revert", "of", "test", "server"] {
+        for field in ["repo", "agent", "deliver", "task", "message", "packages", "command", "params", "undo_minutes", "revert", "of", "test", "server", "recent"] {
             shown.set(field, job.get(field).or_null());
         }
         Ok(shown)

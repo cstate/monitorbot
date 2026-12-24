@@ -654,3 +654,14 @@ The web console shows a Security item after On-call. It hides when `GET /v1/secu
 - Keys on the list: `j`/`k` move, `Enter` opens, `d` dismiss, `s` snooze. Keyboard actions skip animation.
 - Setup saves each setting on change with `PATCH /settings` and sends the whole section it changed.
 - Motion tokens are `--t-press`, `--t-hover`, `--t-ui`, `--t-exit` and `--t-morph`. Reduced motion sets all to 1 ms.
+
+## From alert to fix
+
+`POST /v1/security/responses` with `monitor_id` starts an agent on a check that fails now. `repo_id` and `command` (the command of the runner file that ships the change) are remembered for each monitor. `agent`, `runner` and `instructions` are optional.
+
+1. The agent reads the repository, the newest commits and, when the runner file has `log:` for the repository, the end of the log. It writes a change. Nothing leaves the runner.
+2. A person reads the cause, the fix and the difference, and approves. This question comes in every mode, also when a person started the work.
+3. The runner applies exactly that change, runs the checks and pushes. It keeps the change itself, so what was approved cannot be replaced on the way. Then it runs the command.
+4. The same check runs again, every 20 seconds for 30 minutes. Only a passed check ends the response as `done`. Without one it ends as `failed`.
+
+One monitor has one open response. A second request gives the same one. The response carries `cause`, `fix`, `draft` (words for the status page, never published by itself) and `proof`. The engine on a Mac also keeps `cause` and `fix` in the incident.

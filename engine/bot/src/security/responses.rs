@@ -104,11 +104,11 @@ fn parse_when(input: &V) -> Result<V> {
 
 pub struct Responses {
     service: Weak<SecurityService>,
-    store: Rc<SecurityStore>,
+    pub(super) store: Rc<SecurityStore>,
     last_tick: Cell<f64>,
     polled: Cell<f64>,
     /// The steps whose cloud agent is asked right now, and the steps whose shield comes down right now.
-    busy: RefCell<HashSet<String>>,
+    pub(super) busy: RefCell<HashSet<String>>,
     lowering: RefCell<HashSet<String>>,
 }
 impl Responses {
@@ -125,7 +125,7 @@ impl Responses {
         }
         Ok(made)
     }
-    fn s(&self) -> Rc<SecurityService> {
+    pub(super) fn s(&self) -> Rc<SecurityService> {
         self.service.upgrade().expect("the service lives as long as its parts")
     }
     pub fn rules(&self) -> V {
@@ -138,7 +138,7 @@ impl Responses {
     fn entry(&self, of: &str, id: &V) -> V {
         self.store.main.get(of).by(id)
     }
-    fn touch(&self, response: &V) {
+    pub(super) fn touch(&self, response: &V) {
         self.store.responses.touch(response.get("id").s());
     }
     pub fn open(&self) -> V {
@@ -158,7 +158,7 @@ impl Responses {
         self.touch(response);
     }
     /// An event of cState itself.
-    fn own_event(&self, response: &V, text: &str) {
+    pub(super) fn own_event(&self, response: &V, text: &str) {
         self.event(response, text, &"cState".into());
     }
     fn log(&self, action: &str, response: &V, principal: &V, note: &V) {
@@ -500,6 +500,8 @@ impl Responses {
         let who = if step.get("agent").truthy() && step.get("agent") != "any" { step.get("agent") } else { v("an agent") };
         let connection = |other: &str| self.entry("connections", &step.get("connection")).get("name").or(other);
         match step.get("action").s() {
+            "agent" if signal.get("monitor_id").truthy() => format!("Let {who} find the cause and write a fix"),
+            "apply" => format!("Apply the fix, run the checks and {way}"),
             "agent" => format!("Let {who} fix it, run the checks and {way}"),
             "update" => {
                 let packages = signal.get("packages");
@@ -523,6 +525,10 @@ impl Responses {
         self.store.main.dig("settings.autonomy.mode")
     }
     fn needs_ask(&self, response: &V, step: &V) -> bool {
+        // A gate always asks: this person has not seen what comes out of the steps before it.
+        if step.get("gate").truthy() {
+            return step.get("approved").falsy();
+        }
         response.get("approved").falsy() && step.get("approved").falsy() && step.get("action") != "page" && (self.mode() != "auto" || step.get("approval") == "ask")
     }
     /// Starts everything that may start now: steps that contain or tell at once, the others one after the other.
@@ -539,7 +545,8 @@ impl Responses {
             }
         }
         // One ask covers every step that needs a person.
-        let asking: V = steps.iter().filter(|step| waiting(step) && self.needs_ask(response, step)).collect();
+        let before_gate = steps.iter().take_while(|step| step.get("gate").falsy()).all(|step| one_of(&step.get("state"), &["done", "skipped"]));
+        let asking: V = steps.iter().filter(|step| waiting(step) && self.needs_ask(response, step) && (before_gate || step.get("gate").falsy())).collect();
         if !asking.is_empty() {
             self.ask(response, &asking);
         }
@@ -592,6 +599,7 @@ impl Responses {
         let (one, name) = (steps.len() == 1, response.get("title"));
         let title = if one { format!("{name}?") } else { format!("{name}: {} steps?", steps.len()) };
         let detail = if one && steps.idx(0).get("action") != "command" { V::Null } else { steps.list().iter().enumerate().map(|(at, step)| format!("{}. {}", at + 1, step.get("title"))).collect::<Vec<_>>().join("\n").into() };
+        let (title, detail) = if steps.some(|step| step.get("gate").truthy()) { self.gate_question(response) } else { (title, detail) };
         let input = obj! { "title": text::cut(&title, 200), "detail": detail, "agent": "cState Security", "kind": "approval", "expiresIn": 86_400 };
         let (s, response, steps) = (self.s(), response.clone(), steps.clone());
         spawn(async move {
@@ -731,6 +739,9 @@ impl Responses {
             return Ok(obj! { ..base, "kind": "open", "agent": agent, "repo": target, "task": look_task(&obj! { "signal": signal, "findings": findings, "instructions": instructions }), "minutes": 5 });
         }
         need!(target.truthy(), "This step needs a repository.");
+        if signal.get("monitor_id").truthy() {
+            return self.check_job(response, step, &base, &target, &repo.get("notes"));
+        }
         let packages = signal.get("packages").or_else(|| s.packages_of(&findings));
         let message = if packages.is_empty() {
             format!("Fix: {}", signal.get("title"))
@@ -756,7 +767,7 @@ impl Responses {
         step.set("state", "queued");
         step.set("note", V::Null);
         self.touch(response);
-        if is(&["agent", "update", "command", "open"]) {
+        if is(&["agent", "update", "apply", "command", "open"]) {
             let job = match self.job_for(response, step) {
                 Ok(job) => job,
                 Err(error) => return Responses::block(step, error.message),
@@ -764,6 +775,7 @@ impl Responses {
             let mut reason = s.runners.blocked(&job);
             // A runner that may not push may still open a pull request or show the diff.
             let ways: &[&str] = match job.get("deliver").s() {
+                "push" if is(&["apply"]) => &["pr"],
                 "push" => &["pr", "patch"],
                 "pr" => &["patch"],
                 _ => &[],
@@ -966,6 +978,9 @@ impl Responses {
             "files": raw.get("files").list().iter().take(200).map(|file| clean(file, 300)).collect::<V>(), "checks": checks,
             "cost_cents": if raw.get("cost_cents").is_finite() { raw.get("cost_cents") } else { V::Null }, "diff": if raw.get("diff").truthy() { v(clean(&raw.get("diff"), 200_000)) } else { V::Null }
         });
+        if done && step.get("action") == "agent" && response.dig("signal.monitor_id").truthy() {
+            self.found_cause(&response, &raw.get("said"));
+        }
         let undo_at = raw.get("undo_at");
         if undo_at.truthy() && date::parse(&undo_at.text()).is_finite() {
             step.set("undo_at", iso(date::time_of(&undo_at)));
@@ -1008,6 +1023,9 @@ impl Responses {
     /// All steps are through. A change is done only when a later check confirms it.
     fn watch(&self, response: &V) {
         let (s, signal, steps) = (self.s(), response.get("signal"), response.get("steps"));
+        if signal.get("monitor_id").truthy() {
+            return self.watch_check(response);
+        }
         let (pushed, pr) = (Responses::pushed(&steps), steps.find(|step| step.dig("result.pr_url").truthy()));
         let (commanded, found) = (steps.some(|step| step.get("action") == "command" && step.get("state") == "done"), !signal.get("finding_ids").is_empty());
         let proof = found || signal.get("packages").truthy();
@@ -1033,6 +1051,10 @@ impl Responses {
         }
     }
     fn check(&self, response: &V) -> Result<()> {
+        if response.dig("signal.monitor_id").truthy() {
+            self.prove(response);
+            return Ok(());
+        }
         let (s, signal, watch, repo) = (self.s(), response.get("signal"), response.get("watch"), self.repo_of(response));
         let (findings, merge) = (s.findings_of(&signal.get("finding_ids"))?, watch.get("for") == "merge");
         if watch.get("for") == "proof" && response.get("undo_ask").falsy() {
@@ -1346,6 +1368,10 @@ impl Responses {
             step.assign(&obj! {
                 "state": "waiting", "note": V::Null, "ended_at": V::Null, "started_at": V::Null, "result": V::Null, "undo": V::Undefined, "undo_at": V::Null, "lowered": V::Undefined, "tries": V::Undefined
             });
+            // A new try can bring another change, so a person has to read it again.
+            if step.get("gate").truthy() {
+                step.set("approved", false);
+            }
         }
         response.assign(&obj! { "state": "running", "approved": true, "ended_at": V::Null, "watch": V::Null, "seen": false });
         self.event(&response, "Started again", &s.who(principal).into());
@@ -1381,7 +1407,7 @@ impl Responses {
         let (state, text) = if left { ("failed", "The undo failed") } else { ("undone", "Undone") };
         self.end(response, state, &text.into(), &V::Undefined);
     }
-    fn end(&self, response: &V, state: &str, text: &V, principal: &V) {
+    pub(super) fn end(&self, response: &V, state: &str, text: &V, principal: &V) {
         let title = response.get("title");
         response.assign(&obj! { "state": state, "ended_at": now_iso(), "watch": V::Null });
         self.event(response, &text.text(), &if principal.truthy() { self.s().who(principal).into() } else { "cState".into() });
