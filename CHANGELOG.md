@@ -2,7 +2,7 @@
 
 ## Unreleased new license — 2026-12-24
 
-- cState Monitor, with the engine, now has the AGPL-3.0 license in place of MIT and ISC. It is a share-alike license: a changed version that you pass on or run for others stays open. A copy that you got under MIT keeps it.
+- cState Monitor, with the engine, now has the MPL-2.0 license in place of MIT and ISC. If you pass on a changed version, you share the files that you changed. A copy that you got under MIT keeps it.
 
 ## Unreleased cState Monitor engine — 2026-12-24
 

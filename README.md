@@ -329,7 +329,9 @@ Contributions are welcome! If you find a bug or want to add a new feature, pleas
 
 ## License
 
-cState Monitor is free software under the [GNU Affero General Public License, version 3](LICENSE) (`AGPL-3.0-only`). If you pass on a changed version, or let others use it over a network, you share its source under the same license. You can run it without changes and publish nothing.
+cState Monitor is open source under the [Mozilla Public License 2.0](LICENSE) (`MPL-2.0`). If you pass on a changed version, you share the source of the files that you changed. You can combine them with your own code under another license.
+
+This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 Changes before 24 December 2026, including those of other contributors, were published under the MIT License, and a copy from that time keeps it.
 

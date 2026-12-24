@@ -2,7 +2,7 @@
 name = "cstate-monitor"
 version = "0.1.0"
 edition = "2024"
-license = "AGPL-3.0-only"
+license = "MPL-2.0"
 description = "cState Monitor: checks, history, incidents and direct connections in one program"
 publish = false
 
