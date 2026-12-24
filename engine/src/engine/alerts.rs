@@ -207,7 +207,7 @@ fn public(alert: &Value) -> Value {
 fn space_key(space: &str, key: &str) -> String { format!("space:{space}:{key}") }
 /// The key that a client sent, for one workspace or for all of the location.
 pub fn client_key(space: Option<&str>, key: &str) -> Result<String, Refusal> {
-    need!(!["monitor:", "away:", "device:", "space:", "view:", "channel:"].iter().any(|own| key.starts_with(own)), "A key cannot start with monitor:, away:, device:, space:, view: or channel:. The location uses these itself.");
+    need!(!["monitor:", "away:", "device:", "space:", "view:", "channel:", "care:"].iter().any(|own| key.starts_with(own)), "A key cannot start with monitor:, away:, device:, space:, view:, channel: or care:. The location uses these itself.");
     Ok(match space { Some(space) => space_key(space, key), None => key.into() })
 }
 /// A channel without its secrets. The host of the address is enough to know which one it is.

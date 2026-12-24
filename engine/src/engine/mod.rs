@@ -3,6 +3,7 @@
 pub mod alerts;
 pub mod api;
 pub mod backup;
+pub mod care;
 pub mod checks;
 pub mod definition;
 pub mod files;
@@ -347,7 +348,7 @@ impl Engine {
         json!({ "id": site["id"], "name": site["name"], "type": site["type"], "space": site["space"], "target": definition::target(site), "paused": paused, "unknown": !paused && (s.offline || s.held.is_some() || old(s)), "offline": s.offline,
             "interval": if beat { json!(site["period"].as_f64().unwrap_or(60.0) * 1000.0) } else { json!(interval(site)) }, "failAfter": site["failAfter"].as_i64().unwrap_or(2),
             "pagesOnCall": site["pagesOnCall"] != false, "showOnPage": site["showOnPage"] != false, "down": s.down, "last": s.last, "lastBeat": s.beat.as_ref().map(|b| b.at),
-            "dependsOn": site["dependsOn"], "heldBy": s.held, "since": s.since.map(iso), "ringAfter": site["ringAfter"], "event": site["event"], "expect": site["expect"],
+            "project": site["project"], "dependsOn": site["dependsOn"], "heldBy": s.held, "since": s.since.map(iso), "ringAfter": site["ringAfter"], "event": site["event"], "expect": site["expect"],
             "result": s.beat.as_ref().filter(|b| !b.result.is_empty()).map(|b| &b.result), "givesNothing": s.beat.as_ref().and_then(|b| b.problem.as_ref()) })
     }
     pub fn add(&self, site: Value) -> Result<Value, Refusal> {

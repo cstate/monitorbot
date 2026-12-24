@@ -88,7 +88,7 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
         ("GET", ["node"]) => ok(json!({ "id": engine.node().ok().map(|n| n.id()), "name": engine.options.name, "version": crate::VERSION, "engine": true, "kind": KIND, "at": engine.node().ok().filter(|_| who.role == "admin").map(|n| n.addresses()) })),
         ("GET", ["status"]) => ok(json!({ "apiVersion": "1.1", "engine": crate::VERSION, "name": engine.options.name, "kind": KIND, "id": engine.node().ok().map(|n| n.id()), "running": true, "dryRun": false, "scopes": who.scopes(),
             "principal": { "id": who.id, "name": who.name, "role": who.role, "memberId": who.person }, "recordTypes": ["incident"],
-            "capabilities": { "deviceAlerts": true, "direct": engine.node().is_ok(), "library": true, "tryOut": true, "failAfter": true, "trust": true, "backups": engine.node().is_ok(), "locations": who.local, "security": false } })),
+            "capabilities": { "deviceAlerts": true, "direct": engine.node().is_ok(), "library": true, "tryOut": true, "failAfter": true, "trust": true, "care": true, "backups": engine.node().is_ok(), "locations": who.local, "security": false } })),
         ("GET", ["limits"]) => ok(json!({ "monitors": { "used": engine.list()?.len(), "limit": 1000 } })),
 
         // MARK: monitors
@@ -167,6 +167,13 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
             if v["state"] == "ok" || v["state"] == "resolved" { engine.resolve_key(&key)?; } else { engine.raise(json!({ "key": key, "title": v["title"], "message": v["detail"], "level": "normal", "source": v["device"] }))?; }
             Ok(reply(202, json!({ "accepted": true })))
         }
+        // The list belongs to the owner of the location. A person with access to one workspace does not see the bills.
+        ("GET", ["care"]) => { need!(space.is_none(), "The care list belongs to the owner of this location."); ok(json!({ "care": engine.care(query.get("days").and_then(|d| d.parse().ok()).unwrap_or(30))? })) }
+        ("POST", ["care"]) => { who.need("admin")?; Ok(reply(201, json!({ "item": engine.add_care(body()?)? }))) }
+        ("POST", ["care", "look"]) => { who.need("admin")?; engine.clone().look_after().await; ok(json!({ "care": engine.care(30)? })) }
+        ("POST", ["care", id, "done"]) => { who.need("admin")?; engine.care_done(&id.replace("%3A", ":"))?; done() }
+        ("POST", ["numbers"]) => { who.need("admin")?; Ok(reply(201, json!({ "number": engine.add_number(body()?)? }))) }
+        ("DELETE", ["numbers", id]) => { who.need("admin")?; engine.remove_number(id)?; done() }
         ("GET", ["alerting"]) => ok(json!({ "alerting": engine.alerting() })),
         ("PATCH", ["alerting"]) => { who.need("admin")?; ok(json!({ "alerting": engine.set_alerting(body()?)? })) }
         ("GET", ["survive"]) => ok(json!({ "survive": engine.survive(query.get("page").map(|p| p.as_str()).unwrap_or("")).await? })),
@@ -450,6 +457,11 @@ async fn http_request(engine: &Arc<Engine>, request: axum::http::Request<axum::b
         let body = axum::body::to_bytes(body, 64 * 1024).await.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
         let result = super::trust::Yield::read(&query, &body);
         return match engine.beat(id, secret, kind, result) { Ok(true) => reply(200, json!({ "ok": true })), Ok(false) => refuse(gone()), Err(e) => refuse(e) };
+    }
+    if let ["v1", "numbers", id, secret] = plain.as_slice() {
+        let query = head.uri.query().unwrap_or("").to_owned();
+        let body = axum::body::to_bytes(body, 4 * 1024).await.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+        return match engine.take_number(id, secret, &query, &body) { Ok(true) => reply(200, json!({ "ok": true })), Ok(false) => refuse(gone()), Err(e) => refuse(e) };
     }
     let token = head.headers.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
     if !crate::same_secret(token, &engine.token) { return refuse(Refusal(401, "This needs the token of this location.".into())); }

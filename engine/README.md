@@ -43,6 +43,10 @@ When the first computer is back, it gets the results, the open incidents and the
 An incident that moves between computers sends no second message.
 A server that goes silent opens an alert. A Mac that sleeps does not. A monitor for a job (`heartbeat`) cannot have backups, because the job calls one address.
 
+## The care list
+
+`GET /v1/care?days=30` answers with what needs the owner, sorted by date: certificates, domains, bills, the disk, untested backups and own dates. `POST /v1/care` adds a date, `POST /v1/care/<id>/done` closes one, `POST /v1/care/look` reads certificates and registries now. `POST /v1/numbers` makes an address for one number, and `curl -d 857 <address>` sends it. The engine looks once a day. The end date of a domain comes from rdap.org, or from the WHOIS server of its country.
+
 ## Alerts
 
 A message that does not go out waits up to 24 hours and is sent again, in the order of the events.

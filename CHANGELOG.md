@@ -2,6 +2,7 @@
 
 ## Unreleased Alerts you can trust — 2026-12-25
 
+- Added the care list to the engine: certificates against their own lifetime, domains, bills that grew, disks, untested backups and your own dates (`/v1/care`, `/v1/numbers`).
 - New: **Let an agent look** (`POST /v1/security/responses` with a monitor). An agent finds the cause of a failed check and writes a fix. A person approves it, and the same check decides.
 - New in the engine: monitors that depend on another one, one alert when most monitors fail, rings only when a fault lasts, a weekly quiet test of each channel, and rules for the result of a job. See [engine/README.md](engine/README.md#alerts).
 - Changed: an alert of a monitor is a normal message first. It gets loud after 2 minutes. `ringAfter: 0` brings the old way back.

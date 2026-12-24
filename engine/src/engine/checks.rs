@@ -6,7 +6,7 @@ use hickory_resolver::TokioResolver;
 use reqwest::{dns, redirect};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -122,6 +122,25 @@ impl Checker {
     pub async fn records(&self, host: &str, kind: &str) -> Vec<String> {
         let Ok(kind) = kind.parse() else { return vec![] };
         self.resolver.lookup(host, kind).await.map(|f| f.answers().iter().filter(|r| r.record_type() == kind).map(|r| r.data.to_string().trim_end_matches('.').to_lowercase()).collect()).unwrap_or_default()
+    }
+    /// Every address behind a name. Empty without internet.
+    pub async fn places(&self, host: &str) -> Vec<IpAddr> { let mut all = self.addresses(host).await.unwrap_or_default(); all.sort(); all.dedup(); all }
+    /// The certificate that one address shows for a name, with its whole life.
+    pub async fn certificate(&self, host: &str, ip: IpAddr, port: u16) -> Value {
+        let look = async {
+            let stream = tokio::net::TcpStream::connect((ip, port)).await.map_err(|_| "It cannot be reached".to_owned())?;
+            let seen = Arc::new(Seen::default());
+            let config = rustls::ClientConfig::builder_with_provider(Arc::new(crypto())).with_safe_default_protocol_versions().map_err(|e| e.to_string())?.dangerous().with_custom_certificate_verifier(seen.clone()).with_no_client_auth();
+            tokio_rustls::TlsConnector::from(Arc::new(config)).connect(ServerName::try_from(host.to_owned()).map_err(|_| "This is not a host name".to_owned())?, stream).await.map_err(|e| format!("No secure connection: {e}"))?;
+            let chain = seen.0.lock().unwrap().take().ok_or("The server sent no certificate")?;
+            let (_, cert) = x509_parser::parse_x509_certificate(&chain.0).map_err(|_| "The certificate is not readable")?;
+            Ok::<_, String>((cert.validity().not_before.timestamp() * 1000, cert.validity().not_after.timestamp() * 1000, chain.1))
+        };
+        match tokio::time::timeout(Duration::from_secs(10), look).await.unwrap_or(Err("It cannot be reached".into())) {
+            Ok((from, to, problem)) => json!({ "ip": ip.to_string(), "from": from, "to": to, "problem": problem }),
+            // A computer without IPv6 cannot reach those addresses. That says nothing about the server.
+            Err(e) => json!({ "ip": ip.to_string(), "problem": if ip.is_ipv6() || e == "It cannot be reached" { None } else { Some(e) } }),
+        }
     }
     /// Reads the certificate and checks its name, its chain and the days that are left.
     async fn ssl(&self, host: &str, site: &Value) -> Check {

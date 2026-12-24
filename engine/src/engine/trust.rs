@@ -89,6 +89,7 @@ pub fn validate(site: &Value) -> Result<(), Refusal> {
             need!(ok, "\"{k}\" is not a rule for a result, or its value is not valid. The rules are count, size, age, seconds, shrink and allowZero.");
         }
     }
+    need!(!set("project") || site["project"].as_str().is_some_and(|p| p.chars().count() <= 100), "The name of a project has up to 100 characters.");
     Ok(())
 }
 
@@ -325,7 +326,7 @@ impl Engine {
         Ok(json!({ "page": page_host, "checked": hosts, "survives": if hosts.is_empty() { Value::Null } else { json!(parts.is_empty()) }, "shared": shared, "text": text, "at": iso(now_ms()) }))
     }
     pub(super) fn each_minute(self: &Arc<Self>, now: i64, before: i64) {
-        if now / 3_600_000 != before / 3_600_000 || before == 0 { tokio::spawn(self.clone().prove_channels()); }
+        if now / 3_600_000 != before / 3_600_000 || before == 0 { tokio::spawn(self.clone().prove_channels()); tokio::spawn(self.clone().look_after()); }
         if now / 300_000 != before / 300_000 || before == 0 { tokio::spawn(self.clone().live()); }
         self.post.store(true, Relaxed);
     }
@@ -340,7 +341,7 @@ fn list(names: &[String], most: usize) -> String {
 }
 fn and(parts: &[&str]) -> String { match parts { [] => String::new(), [one] => (*one).into(), [head @ .., last] => format!("{} and {last}", head.join(", ")) } }
 /// The part of a name that a person registers. Two short last parts, such as co.uk, count as one.
-fn domain_of(host: &str) -> String {
+pub(super) fn domain_of(host: &str) -> String {
     let parts: Vec<&str> = host.split('.').collect();
     let keep = if parts.len() >= 3 && parts[parts.len() - 1].len() == 2 && ["co", "com", "net", "org", "ac", "gov", "edu"].contains(&parts[parts.len() - 2]) { 3 } else { 2 };
     parts[parts.len().saturating_sub(keep)..].join(".")
