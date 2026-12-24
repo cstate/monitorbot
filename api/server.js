@@ -44,7 +44,7 @@ async function body(req, max, parse = true, contentType = /^application\/json(?:
   const raw = Buffer.concat(chunks);
   return { raw, parsed: parse ? parseJson(raw) : null };
 }
-export function createApiServer({ config, records, runtime, store, oncall, components, subscribers, publicMetrics, coordination, maintenance, slack, upstreams, team, workers, asks, skills, security, devices, connectors, limits, alerts }) {
+export function createApiServer({ config, records, runtime, store, oncall, components, siteDesign, subscribers, publicMetrics, coordination, maintenance, slack, upstreams, team, workers, asks, skills, security, devices, connectors, limits, alerts }) {
   requireValue(Array.isArray(config.tokens || []),'API tokens must be an array.');
   const tokens = (config.tokens || []).map((t,i)=>({...t,id:t.id || `token-${i+1}`,scopes:t.role?roles[t.role]:t.scopes}));
   requireValue((tokens.length || config.team?.enabled || config.team?.proxy?.enabled) && tokens.every(t => typeof t.token === 'string' && t.token.length >= 32 &&
@@ -292,6 +292,13 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
         scopes: principal.scopes, principal:{id:principal.id,name:principal.name || principal.id,role:principal.role || null,memberId:principal.memberId || null}, recordTypes: Object.keys(recordSections), capabilities: { subscriptions: !!subscribers?.config.enabled, metrics: !!publicMetrics,team:!!team.config.enabled,asks:true,alerts:true,skills:skills.enabled,security:!!security,deviceAlerts:!!devices,connectors:!!connectors,personPass:!!cloudSecret() } });
       if(req.method==='GET'&&pathname==='/v1/components'){
         requireValue(components,'Component synchronization is unavailable.',503);return send(res,200,{systems:components.list()});
+      }
+      // How the public status page looks and links. Readers see it; write scope publishes it.
+      if(pathname==='/v1/site'){
+        requireValue(siteDesign,'Status page design is unavailable.',503);
+        if(req.method==='GET')return send(res,200,siteDesign.get());
+        requireValue(req.method==='PUT','Method not allowed.',405);
+        const {parsed}=await body(req,config.maxBodyBytes || 131072);return send(res,200,await siteDesign.update(parsed.design ?? parsed));
       }
       if(req.method==='POST'&&pathname==='/v1/components/sync'){
         requireValue(components,'Component synchronization is unavailable.',503);

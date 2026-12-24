@@ -984,6 +984,79 @@
         "x-required-scope": "read"
       }
     },
+    "/v1/site": {
+      "get": {
+        "summary": "Read the design of the public status page",
+        "responses": {
+          "200": {
+            "description": "The saved design",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteDesignAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "503": {
+            "description": "Status page design is unavailable"
+          }
+        },
+        "x-required-scope": "read"
+      },
+      "put": {
+        "summary": "Replace the design of the public status page and publish config/_default/hugo.json to the site",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "design": {
+                    "$ref": "#/components/schemas/SiteDesign"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The published design",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SiteDesignAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "503": {
+            "description": "Status page design is unavailable"
+          }
+        },
+        "x-required-scope": "write"
+      }
+    },
     "/v1/components/sync": {
       "post": {
         "summary": "Publish generated inventory; opt in with params.monitorBotComponents",
@@ -7327,6 +7400,208 @@
       }
     },
     "schemas": {
+      "SiteDesign": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Keys of the cState config.yml. A key left out keeps the value in config.yml.",
+        "properties": {
+          "title": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "locale": {
+            "type": "string",
+            "example": "en"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 1000
+          },
+          "useLogo": {
+            "type": "boolean"
+          },
+          "logo": {
+            "type": "string",
+            "maxLength": 2048,
+            "description": "https:// address or a path that starts with /. No uploads."
+          },
+          "favicon": {
+            "type": "string",
+            "maxLength": 2048,
+            "description": "https:// address or a path that starts with /. No uploads."
+          },
+          "skin": {
+            "type": "string",
+            "enum": [
+              "modern",
+              "classic"
+            ]
+          },
+          "useLargeHeaderDesign": {
+            "type": "boolean"
+          },
+          "headerTextColor": {
+            "type": "string",
+            "enum": [
+              "white",
+              "black"
+            ]
+          },
+          "brand": {
+            "type": "string",
+            "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$"
+          },
+          "ok": {
+            "type": "string",
+            "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$"
+          },
+          "disrupted": {
+            "type": "string",
+            "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$"
+          },
+          "down": {
+            "type": "string",
+            "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$"
+          },
+          "notice": {
+            "type": "string",
+            "pattern": "^#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})$"
+          },
+          "alwaysKeepBrandColor": {
+            "type": "boolean"
+          },
+          "disableDarkMode": {
+            "type": "boolean"
+          },
+          "customTabs": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "link"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "maxLength": 80
+                },
+                "link": {
+                  "type": "string",
+                  "maxLength": 2048,
+                  "description": "https:// address or a path that starts with /"
+                }
+              }
+            }
+          },
+          "footerLinks": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "link"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "maxLength": 80
+                },
+                "link": {
+                  "type": "string",
+                  "maxLength": 2048,
+                  "description": "https:// address or a path that starts with /"
+                }
+              }
+            }
+          },
+          "dateFormat": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "shortDateFormat": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "useRelativeTime": {
+            "type": "boolean"
+          },
+          "skipSeconds": {
+            "type": "boolean"
+          },
+          "enableLastMod": {
+            "type": "boolean"
+          },
+          "enableUptimeHistogram": {
+            "type": "boolean"
+          },
+          "hideComponentUptimePercent": {
+            "type": "boolean"
+          },
+          "disableComplexCalculations": {
+            "type": "boolean"
+          },
+          "incidentPostsPerPage": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "incidentHistoryFormat": {
+            "type": "string",
+            "enum": [
+              "yearly",
+              "monthly"
+            ]
+          },
+          "disableIncidentHistory": {
+            "type": "boolean"
+          },
+          "incidentMaxAgeYears": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          },
+          "homepageHistoryMode": {
+            "type": "string",
+            "enum": [
+              "combined",
+              "separate"
+            ]
+          },
+          "googleAnalytics": {
+            "type": "string",
+            "maxLength": 100
+          }
+        }
+      },
+      "SiteDesignAnswer": {
+        "type": "object",
+        "properties": {
+          "design": {
+            "$ref": "#/components/schemas/SiteDesign"
+          },
+          "publishedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "filePath": {
+            "type": "string",
+            "example": "config/_default/hugo.json"
+          },
+          "dryRun": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "design",
+          "publishedAt",
+          "filePath",
+          "dryRun"
+        ]
+      },
       "Ask": {
         "type": "object",
         "properties": {
