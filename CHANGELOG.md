@@ -10,6 +10,16 @@
 - An update keeps the options of the service, such as `--public-only`. `service install --reset` removes them.
 - A copy of a monitor starts paused, as in MonitorBot. `add --type ssl` obeys `--every`. An answer to a request says `canApprove: false`.
 
+## Unreleased on-call removal and Console inbox — 2026-12-24
+
+- `DELETE /v1/oncall/members/{id}` removes a person from every schedule and escalation. It answers 409 when a schedule would have nobody on call.
+- `DELETE /v1/oncall/schedules/{id}` removes a schedule with its routes and cover requests. It answers 409 while an open page uses it.
+- `POST /v1/oncall/covers/{id}/decline` and `/withdraw`: the asked person says no, or the person who asked takes it back. A closed cover can no longer be accepted.
+- `GET /v1/status` reports `capabilities.oncallRemove` and `capabilities.coverDecline`, so the apps show these actions only on a server that has them.
+- `GET /v1/devices/alerts` lists the last report of each device and check. Reports keep their title and detail from now on.
+- The Console has an Inbox with approvals, alerts and device alerts. Approve or deny with an optional reason, and acknowledge or resolve alerts.
+- The Console can add, test, change, turn off and delete notification channels, and read, upload and delete agent skills. On-call gets a list of people, with Delete, and Delete schedule, Decline and Withdraw.
+
 ## Unreleased monitors for editors — 2026-12-23
 
 - New scope `monitors`: add, change, run, pause and archive checks. The `editor` role has it now. A `control` token includes it. Exports with secrets, on-call and channels still need `control`.

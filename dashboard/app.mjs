@@ -4,7 +4,11 @@ import {createResponseView} from './response-view.mjs';
 import {createOperations} from './operations.mjs';
 import {createSecurityView} from './security-view.mjs';
 import {monitorFields} from './monitor-form.mjs';
-let token='',principal={},scopes=[],preview=null,oncall={members:{},schedules:{},pages:{},routes:[],notifications:[],current:[],covers:{}};
+import {createInboxView} from './inbox-view.mjs';
+import {createChannelsView} from './channels-view.mjs';
+import {createSkillsView} from './skills-view.mjs';
+import {createOncallManage} from './oncall-manage.mjs';
+let token='',principal={},scopes=[],capabilities={},preview=null,oncall={members:{},schedules:{},pages:{},routes:[],notifications:[],current:[],covers:{}};
 const $=selector=>document.querySelector(selector),message=$('#message');
 const viewLoadedAt={},activeView=()=>document.querySelector('[data-view][aria-current]')?.dataset.view || 'monitors';
 function updateAge(){const at=viewLoadedAt[activeView()],age=$('#refresh-age');age.textContent=at?'Updated '+formatAge(at):'Not loaded';if(at)age.title=new Date(at).toLocaleString();document.querySelectorAll('#monitor-list time[datetime]').forEach(time=>time.textContent=formatAge(time.dateTime));}
@@ -37,6 +41,10 @@ const teamView=createTeamView({request,node,table,action,show,can});
 const responseView=createResponseView({request,node,table,action,show,can});
 const securityView=createSecurityView({request,node,table,action,show,can});
 const formTools=setupFormTools({request,node,show});
+const inboxView=createInboxView({request,node,table,action,show,can,capabilities:()=>capabilities});
+const channelsView=createChannelsView({request,node,table,action,show,can,capabilities:()=>capabilities});
+const skillsView=createSkillsView({request,node,table,action,show});
+const oncallManage=createOncallManage({request,node,table,action,show,can,capabilities:()=>capabilities,principal:()=>principal,reload:()=>loadOncall()});
 const operations=createOperations({request,node,table,action,show,monitors,can,formTools,openResponse:responseView.openResponse});
 async function monitors(){
  const data=await request('monitors');formTools.monitors(data.monitors);
@@ -74,11 +82,11 @@ async function loadOncall(){
    controls.append(action('Resolve',async()=>{await request(`oncall/pages/${p.id}/resolve`,{method:'POST',body:{}});await loadOncall();}));
   }if(!can('respond'))controls.replaceChildren();return [p.title,oncall.schedules[p.scheduleId]?.name,p.status,controls];
  }));
- table('#cover-list',['Cover','From','Until',''],Object.values(oncall.covers).map(c=>[`${oncall.members[c.memberId]?.name} for ${oncall.members[c.requestedBy]?.name}`,new Date(c.start).toLocaleString(),new Date(c.end).toLocaleString(),can('respond')&&c.state==='requested'&&(!principal.memberId||principal.role==='owner'||principal.memberId===c.memberId)?action('Accept cover',async()=>{await request(`oncall/covers/${c.id}/accept`,{method:'POST',body:{}});await loadOncall();}):c.state==='accepted'?'Accepted':'Requested']));
+ oncallManage.covers(oncall);oncallManage.people(oncall);
  $('#page-list').hidden=!Object.keys(oncall.pages).length;$('#cover-list').hidden=!Object.keys(oncall.covers).length;
  table('#notification-list',['Notification','Member','Channel','Delivery'],oncall.notifications.slice().reverse().map(n=>[n.title,oncall.members[n.memberId]?.name,n.channel,n.status]));
  if(can('control')){try{const deliveries=await request('subscribers/deliveries');$('#customer-queue-title').hidden=false;$('#customer-delivery-list').hidden=false;table('#customer-delivery-list',['Update','State','Attempts','Next attempt'],deliveries.deliveries.map(d=>[d.title,d.status,d.attempts,new Date(d.nextAttempt).toLocaleString()]));}catch{}}
- await responseView.render(oncall);
+ await responseView.render(oncall);oncallManage.schedules(oncall);
 }
 async function loadProviders(){
  const {providers,suggestServiceURL}=await request('imports'),select=$('#provider');viewLoadedAt.imports=Date.now();select.replaceChildren();
@@ -91,9 +99,10 @@ document.querySelectorAll('[data-view]').forEach(button=>button.addEventListener
  show('');
  document.querySelectorAll('[data-view]').forEach(b=>b.removeAttribute('aria-current'));button.setAttribute('aria-current','page');
  document.querySelectorAll('[data-panel]').forEach(panel=>panel.hidden=panel.dataset.panel!==button.dataset.view);updateAge();
- if(scopes.length)try{if(['oncall','notifications'].includes(button.dataset.view))await loadOncall();if(button.dataset.view==='monitors')await monitors();const loaders={records:operations.loadRecords,components:operations.loadComponents,subscribers:operations.loadSubscribers,metrics:operations.loadMetrics,team:teamView.load,security:securityView.load};if(loaders[button.dataset.view])await loaders[button.dataset.view]();}catch(error){show(error.message,true);}
+ if(scopes.length)try{if(['oncall','notifications'].includes(button.dataset.view))await loadOncall();if(button.dataset.view==='monitors')await monitors();const loaders={inbox:inboxView.load,skills:skillsView.load,notifications:channelsView.load,records:operations.loadRecords,components:operations.loadComponents,subscribers:operations.loadSubscribers,metrics:operations.loadMetrics,team:teamView.load,security:securityView.load};if(loaders[button.dataset.view])await loaders[button.dataset.view]();}catch(error){show(error.message,true);}
 }));
-async function connected(){const status=await request('status');principal=status.principal || {};scopes=status.scopes || [];const connectionLabel=status.dryRun?'Connected · Dry run':'Connected';
+async function connected(){const status=await request('status');principal=status.principal || {};scopes=status.scopes || [];capabilities=status.capabilities || {};
+ document.querySelector('[data-view=inbox]').hidden=!can('respond') || !(capabilities.asks || capabilities.alerts);document.querySelector('[data-view=skills]').hidden=!capabilities.skills;const connectionLabel=status.dryRun?'Connected · Dry run':'Connected';
  document.querySelector('[data-view=subscribers]').hidden=!status.capabilities?.subscriptions || !can('control');document.querySelector('[data-view=metrics]').hidden=!status.capabilities?.metrics || !can('control');document.querySelector('[data-view=imports]').hidden=!can('control');document.querySelector('[data-view=team]').hidden=!status.capabilities?.team || !can('admin');
  if(!token){$('#connect').hidden=true;$('#local-signin').hidden=true;$('#identity').hidden=false;$('#identity-name').textContent=status.principal?.name || status.principal?.id || 'Signed in';$('#signout').hidden=status.principal?.id?.startsWith('proxy:');}
  document.querySelector('[data-view=security]').hidden=!await securityView.probe();

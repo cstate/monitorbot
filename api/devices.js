@@ -23,12 +23,22 @@ export class DeviceAlerts {
       // "ok" says something only after a problem.
       if (state === 'ok' ? last?.state !== 'problem' : last?.state === 'problem' && at - last.at < repeatAfter) return { accepted: true, duplicate: true };
       const kept = Object.entries(known).filter(([name]) => name !== key).sort((a, b) => b[1].at - a[1].at).slice(0, maxKept - 1);
-      this.store.data.deviceAlerts = Object.fromEntries([[key, { state, at }], ...kept]); this.store.data.events = [...queued];
+      // The last report of each device and check stays, so people can read it later in the Console.
+      const entry = { state, at, device: input.device.trim(), kind: input.kind, title: input.title.trim(), ...(input.detail?.trim() ? { detail: input.detail.trim() } : {}) };
+      this.store.data.deviceAlerts = Object.fromEntries([[key, entry], ...kept]); this.store.data.events = [...queued];
       try {
         await this.events?.enqueue('device.alert', { device: input.device.trim(), kind: input.kind, state, title: input.title.trim(), ...(input.detail?.trim() ? { detail: input.detail.trim() } : {}) });
         this.store.save();
       } catch (error) { this.store.data.deviceAlerts = known; this.store.data.events = queued; throw error; }
       return { accepted: true, duplicate: false };
     });
+  }
+  // Newest first. Reports stored before titles were kept show the device and the check only.
+  list(principal) {
+    serviceAccess(principal, 'respond');
+    return { alerts: Object.entries(this.store.data.deviceAlerts || {}).map(([key, entry]) => {
+      let named = []; try { named = JSON.parse(key); } catch {}
+      return { device: entry.device || named[0] || null, kind: entry.kind || named[1] || 'other', state: entry.state, title: entry.title || null, detail: entry.detail || null, at: new Date(entry.at).toISOString() };
+    }).sort((a, b) => b.at.localeCompare(a.at)) };
   }
 }

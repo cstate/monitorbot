@@ -352,7 +352,33 @@
         "summary": "Service mode and monitor run status",
         "responses": {
           "200": {
-            "description": "Service mode and monitor run status"
+            "description": "Service mode and monitor run status",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true,
+                  "properties": {
+                    "capabilities": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "boolean"
+                      },
+                      "properties": {
+                        "oncallRemove": {
+                          "type": "boolean",
+                          "description": "DELETE /v1/oncall/members/{id} and DELETE /v1/oncall/schedules/{id} exist"
+                        },
+                        "coverDecline": {
+                          "type": "boolean",
+                          "description": "POST /v1/oncall/covers/{id}/decline and /withdraw exist"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
           },
           "401": {
             "description": "Authentication required or expired."
@@ -1824,6 +1850,90 @@
           }
         },
         "x-required-scope": "agent"
+      },
+      "get": {
+        "summary": "The last stored report of each device and check, newest first (up to 500)",
+        "responses": {
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Not found."
+          },
+          "200": {
+            "description": "Stored device reports",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "alerts": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "device": {
+                            "type": "string"
+                          },
+                          "kind": {
+                            "type": "string",
+                            "enum": [
+                              "battery",
+                              "heat",
+                              "storage",
+                              "network",
+                              "offline",
+                              "update",
+                              "other"
+                            ]
+                          },
+                          "state": {
+                            "type": "string",
+                            "enum": [
+                              "problem",
+                              "ok"
+                            ]
+                          },
+                          "title": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "detail": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "at": {
+                            "type": "string",
+                            "format": "date-time"
+                          }
+                        },
+                        "required": [
+                          "device",
+                          "kind",
+                          "state",
+                          "title",
+                          "detail",
+                          "at"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "alerts"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-required-scope": "respond"
       }
     },
     "/v1/connectors": {
@@ -2644,6 +2754,67 @@
         "x-required-scope": "control"
       }
     },
+    "/v1/oncall/members/{id}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[a-z0-9-]+$"
+          }
+        }
+      ],
+      "delete": {
+        "summary": "Remove a person from on-call. They leave every schedule and escalation step; empty escalation steps go too. Open requested covers that name them become withdrawn",
+        "responses": {
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Not found."
+          },
+          "200": {
+            "description": "Removed. schedules lists the schedules that changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "removed": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "schedules": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  },
+                  "required": [
+                    "removed",
+                    "id",
+                    "schedules"
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A schedule would have nobody on call (code schedule_empty)"
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
     "/v1/oncall/schedules": {
       "post": {
         "summary": "Create or update schedules (control scope)",
@@ -2670,6 +2841,60 @@
                 "additionalProperties": true
               }
             }
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/oncall/schedules/{id}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^[a-z0-9-]+$"
+          }
+        }
+      ],
+      "delete": {
+        "summary": "Delete a schedule with its routes and cover requests",
+        "responses": {
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Not found."
+          },
+          "200": {
+            "description": "Removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "removed": {
+                      "type": "boolean",
+                      "const": true
+                    },
+                    "id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "removed",
+                    "id"
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A triggered or acknowledged page uses the schedule (code schedule_in_use)"
           }
         },
         "x-required-scope": "control"
@@ -2888,6 +3113,206 @@
             }
           }
         ],
+        "x-required-scope": "respond"
+      }
+    },
+    "/v1/oncall/covers/{id}/decline": {
+      "post": {
+        "summary": "Decline a requested cover. Only the asked member (memberId) or a principal with control scope. The state becomes declined; a repeat call returns the same cover",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9-]+$"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Not found."
+          },
+          "200": {
+            "description": "The declined cover",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "scheduleId": {
+                      "type": "string"
+                    },
+                    "requestedBy": {
+                      "type": "string"
+                    },
+                    "memberId": {
+                      "type": "string"
+                    },
+                    "start": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "end": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "requested",
+                        "accepted",
+                        "declined",
+                        "withdrawn"
+                      ]
+                    },
+                    "declinedAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "withdrawnAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "scheduleId",
+                    "requestedBy",
+                    "memberId",
+                    "start",
+                    "end",
+                    "state"
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The cover is already accepted or closed another way (code cover_closed)"
+          }
+        },
+        "x-required-scope": "respond"
+      }
+    },
+    "/v1/oncall/covers/{id}/withdraw": {
+      "post": {
+        "summary": "Withdraw a requested cover. Only the person who asked (requestedBy) or a principal with control scope. The state becomes withdrawn; a repeat call returns the same cover",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9-]+$"
+            }
+          }
+        ],
+        "responses": {
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Not found."
+          },
+          "200": {
+            "description": "The withdrawn cover",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "scheduleId": {
+                      "type": "string"
+                    },
+                    "requestedBy": {
+                      "type": "string"
+                    },
+                    "memberId": {
+                      "type": "string"
+                    },
+                    "start": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "end": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "state": {
+                      "type": "string",
+                      "enum": [
+                        "requested",
+                        "accepted",
+                        "declined",
+                        "withdrawn"
+                      ]
+                    },
+                    "declinedAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "withdrawnAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "scheduleId",
+                    "requestedBy",
+                    "memberId",
+                    "start",
+                    "end",
+                    "state"
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The cover is already accepted or closed another way (code cover_closed)"
+          }
+        },
         "x-required-scope": "respond"
       }
     },
@@ -7025,6 +7450,387 @@
           }
         },
         "x-required-scope": "security"
+      }
+    },
+    "/v1/security/threats": {
+      "get": {
+        "summary": "List the threats with their state, reach and answers",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope. A CI token cannot read threats."
+          }
+        },
+        "x-required-scope": "security"
+      },
+      "patch": {
+        "summary": "Save answers to the threat questions",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope. A CI token cannot read threats."
+          }
+        },
+        "x-required-scope": "admin and security",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "answers: an object of question id to yes, no, unsure or null (null removes the answer). Optional steps as in PATCH /v1/security/threats/{id}."
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/security/threats/{id}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "Read a threat",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope. A CI token cannot read threats."
+          }
+        },
+        "x-required-scope": "security"
+      },
+      "patch": {
+        "summary": "Change a threat: tick steps, accept the risk until a date, or hide it",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope. A CI token cannot read threats."
+          }
+        },
+        "x-required-scope": "admin and security",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "Any of: steps {step id: \"done\" or \"todo\"}; accept {until: an ISO date in the next 180 days, reason: up to 300 characters}; hidden (boolean). A threat with an open finding cannot be hidden."
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/security/threats/{id}/check": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "Check a threat again",
+        "responses": {
+          "202": {
+            "description": "Check started"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope. A CI token cannot read threats."
+          }
+        },
+        "x-required-scope": "admin and security"
+      }
+    },
+    "/v1/security/devices": {
+      "post": {
+        "summary": "Add a device that can reach the workspace",
+        "responses": {
+          "201": {
+            "description": "Device added"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope. A CI token cannot read threats."
+          }
+        },
+        "x-required-scope": "admin and security",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "name (up to 60 characters), kind and lane (everyone, only_you or off)."
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/security/devices/{id}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "patch": {
+        "summary": "Change a device that can reach the workspace",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope. A CI token cannot read threats."
+          }
+        },
+        "x-required-scope": "admin and security",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "Any of name, kind and lane."
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Remove a device that can reach the workspace",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope. A CI token cannot read threats."
+          }
+        },
+        "x-required-scope": "admin and security"
+      }
+    },
+    "/v1/security/decoys": {
+      "post": {
+        "summary": "Place a decoy that alerts when somebody uses it",
+        "responses": {
+          "201": {
+            "description": "Decoy placed"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope. A CI token cannot read threats."
+          }
+        },
+        "x-required-scope": "admin and security",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "name: where you put it, up to 60 characters. The answer holds the decoy path and lines to paste once."
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/security/decoys/{id}": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "delete": {
+        "summary": "Remove a decoy",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope. A CI token cannot read threats."
+          }
+        },
+        "x-required-scope": "admin and security"
+      }
+    },
+    "/v1/security/backup-job": {
+      "post": {
+        "summary": "Watch a backup job with a heartbeat monitor",
+        "responses": {
+          "201": {
+            "description": "Backup job watched"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope. A CI token cannot read threats."
+          }
+        },
+        "x-required-scope": "admin and security",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "Optional name (default Backup) and hours between runs (1 to 720, default 24). Adds a heartbeat monitor."
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/security/breaks": {
+      "post": {
+        "summary": "Start a break: close hosts until a date",
+        "responses": {
+          "201": {
+            "description": "Break started"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope. A CI token cannot read threats."
+          }
+        },
+        "x-required-scope": "admin and security",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "description": "until: an ISO date between 1 hour and 60 days ahead; hosts: up to 50 host names to close; optional duty: who is on duty, up to 120 characters."
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/security/breaks/{id}/open": {
+      "parameters": [
+        {
+          "in": "path",
+          "name": "id",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "post": {
+        "summary": "End a break and open the hosts again. Works without an active plan.",
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "404": {
+            "description": "Not found, or security scanning is off."
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope. A CI token cannot read threats."
+          }
+        },
+        "x-required-scope": "admin and security"
       }
     },
     "/v1/security/log": {

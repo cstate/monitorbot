@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import {serviceAccess} from '../api/access.js';
+import {allowed,serviceAccess} from '../api/access.js';
 import { requireValue } from '../api/errors.js';
 import {validateSchedule,who,shifts,routeMatches} from './schedule.js';
 import {calendar} from './calendar.js';
@@ -78,6 +78,38 @@ export class OnCall {
     if(previous)for(const memberId of new Set([...previous.members,...schedule.members]))this.enqueue(memberId,'rotation.changed',`Rotation changed: ${schedule.name}`,`rotation:${schedule.id}:${randomUUID()}`);
     return schedule;
   });}
+  // A person leaves on-call. Every schedule and escalation forgets them; a schedule with nobody left blocks the removal.
+  async removeMember(id,principal){serviceAccess(principal,'control');return this.change(()=>{
+    requireValue(Object.hasOwn(this.data.members,id),'Member not found.',404);
+    const empty=Object.values(this.data.schedules).filter(s=>s.members.includes(id)&&s.members.length===1);
+    requireValue(!empty.length,`${empty.map(s=>s.name).join(', ')} would have nobody on call. Add another person to it, or delete the schedule first.`,409,'schedule_empty');
+    const changed=[];
+    for(const schedule of Object.values(this.data.schedules)){
+      const uses=schedule.members.includes(id)||(schedule.escalations || []).some(s=>s.members.includes(id))||(schedule.overrides || []).some(o=>o.memberId===id);
+      if(!uses)continue;
+      schedule.members=schedule.members.filter(m=>m!==id);
+      if(schedule.escalations)schedule.escalations=schedule.escalations.map(s=>({...s,members:s.members.filter(m=>m!==id)})).filter(s=>s.members.length);
+      schedule.overrides=(schedule.overrides || []).filter(o=>o.memberId!==id);
+      changed.push(schedule);
+    }
+    for(const cover of Object.values(this.data.covers))if(cover.state==='requested'&&[cover.memberId,cover.requestedBy].includes(id))cover.state='withdrawn';
+    // Open pages keep their history but stop sending to the person who left.
+    for(const page of Object.values(this.data.pages))if(page.status!=='resolved')page.recipients=page.recipients.filter(m=>m!==id);
+    for(const n of this.data.notifications)if(n.memberId===id&&!closed.has(n.status))n.status='cancelled';
+    delete this.data.members[id];
+    for(const schedule of changed)for(const memberId of schedule.members)this.enqueue(memberId,'rotation.changed',`Rotation changed: ${schedule.name}`,`rotation:${schedule.id}:${randomUUID()}`);
+    return {removed:true,id,schedules:changed.map(s=>s.id)};
+  });}
+  // A schedule goes away with its routes and open cover requests. An open page still needs it.
+  async removeSchedule(id,principal){serviceAccess(principal,'control');return this.change(()=>{
+    const schedule=this.data.schedules[id];requireValue(Object.hasOwn(this.data.schedules,id)&&schedule,'Schedule not found.',404);
+    requireValue(!Object.values(this.data.pages).some(p=>p.scheduleId===id&&p.status!=='resolved'),'An open page uses this schedule. Resolve the page first.',409,'schedule_in_use');
+    delete this.data.schedules[id];
+    this.data.routes=this.data.routes.filter(r=>r.scheduleId!==id);
+    for(const [coverId,cover] of Object.entries(this.data.covers))if(cover.scheduleId===id)delete this.data.covers[coverId];
+    for(const memberId of schedule.members)this.enqueue(memberId,'rotation.changed',`Schedule deleted: ${schedule.name}`,`rotation:${id}:${randomUUID()}`);
+    return {removed:true,id};
+  });}
   async routes(input,principal){serviceAccess(principal,'control');return this.change(()=>{
     requireValue(Array.isArray(input) && input.every(r=>this.data.schedules[r.scheduleId]),'Routes need an existing schedule.');
     for(const r of input){
@@ -98,7 +130,7 @@ export class OnCall {
   enqueue(memberId,type,title,key,pageId){
     const member=this.data.members[memberId];if(!member)return;
     if(type.startsWith('shift.')&&member.preferences.shifts===false&&type!=='shift.reminder')return;
-    if(['rotation.changed','cover.requested','cover.accepted'].includes(type)&&member.preferences.changes===false)return;
+    if(['rotation.changed','cover.requested','cover.accepted','cover.declined','cover.withdrawn'].includes(type)&&member.preferences.changes===false)return;
     const channels=['email','push'];
     if(type==='page.triggered'&&member.preferences.phoneCalls&&member.phone)channels.push('phone');
     for(const channel of channels){
@@ -119,11 +151,28 @@ export class OnCall {
     const cover=this.data.covers[id];requireValue(cover,'Cover request not found.',404);
     if(principal?.memberId&&principal.role!=='owner')requireValue(principal.memberId===cover.memberId,'Only the requested member can accept this cover.',403);
     if(cover.state==='accepted')return cover;
+    requireValue(cover.state==='requested',`This cover is already ${cover.state}.`,409,'cover_closed');
     cover.state='accepted';const schedule=this.data.schedules[cover.scheduleId];
     schedule.overrides.push({memberId:cover.memberId,start:cover.start,end:cover.end});
     for(const memberId of [cover.requestedBy,cover.memberId])this.enqueue(memberId,'cover.accepted',`Cover confirmed: ${schedule.name}`,`cover:${id}:accepted`);
     return cover;
   });}
+  // The asked member says no, or the requester takes the request back. Only a requested cover changes; control may act for either.
+  async closeCover(id,state,principal){serviceAccess(principal,'respond');return this.change(()=>{
+    const cover=Object.hasOwn(this.data.covers,id)&&this.data.covers[id];requireValue(cover,'Cover request not found.',404);
+    const declined=state==='declined',own=declined?cover.memberId:cover.requestedBy;
+    if(principal&&typeof principal==='object'&&!allowed(principal,'control'))requireValue(principal.memberId===own,declined?'Only the asked member can decline this cover.':'Only the person who asked can withdraw this cover.',403);
+    if(cover.state===state)return cover;
+    requireValue(cover.state==='requested',`This cover is already ${cover.state}.`,409,'cover_closed');
+    Object.assign(cover,{state,[declined?'declinedAt':'withdrawnAt']:new Date(this.now()).toISOString()});
+    // The asked member no longer needs the request that may still wait in the queue.
+    if(!declined)for(const n of this.data.notifications)if(n.id.startsWith(`cover:${id}:requested:`)&&!closed.has(n.status))n.status='cancelled';
+    const schedule=this.data.schedules[cover.scheduleId],name=schedule?.name || cover.scheduleId;
+    this.enqueue(declined?cover.requestedBy:cover.memberId,`cover.${state}`,declined?`Cover declined: ${name}`:`Cover withdrawn: ${name}`,`cover:${id}:${state}`);
+    return cover;
+  });}
+  declineCover(id,principal){return this.closeCover(id,'declined',principal);}
+  withdrawCover(id,principal){return this.closeCover(id,'withdrawn',principal);}
   // Cloud events are best-effort and never fail the page change that caused them.
   emit(event,page,memberIds){try{this.notify?.(event,page,memberIds);}catch{}}
   async page(input,principal){serviceAccess(principal,'respond');let created=false;const page=await this.change(()=>{

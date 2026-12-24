@@ -120,6 +120,10 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
         '/dashboard/monitor-form.mjs':['monitor-form.mjs','text/javascript; charset=utf-8'],
         '/dashboard/response-view.mjs':['response-view.mjs','text/javascript; charset=utf-8'],
         '/dashboard/team-view.mjs':['team-view.mjs','text/javascript; charset=utf-8'],
+        '/dashboard/inbox-view.mjs':['inbox-view.mjs','text/javascript; charset=utf-8'],
+        '/dashboard/channels-view.mjs':['channels-view.mjs','text/javascript; charset=utf-8'],
+        '/dashboard/skills-view.mjs':['skills-view.mjs','text/javascript; charset=utf-8'],
+        '/dashboard/oncall-manage.mjs':['oncall-manage.mjs','text/javascript; charset=utf-8'],
         '/dashboard/ui.mjs':['ui.mjs','text/javascript; charset=utf-8'],
         '/dashboard/security-view.mjs':['security-view.mjs','text/javascript; charset=utf-8'],
         '/dashboard/security-responses.mjs':['security-responses.mjs','text/javascript; charset=utf-8'],
@@ -289,7 +293,7 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
       if(req.method==='POST'&&integration){const {raw}=await body(req,config.maxBodyBytes || 131072,false);let parsed;try{parsed=JSON.parse(raw);}catch{throw new ApiError(400,'Invalid JSON.');}return send(res,200,await alertReceiver.receive(integration[1],parsed,createHash('sha256').update(raw).digest('hex')));}
       if (req.method === 'GET' && pathname === '/v1/openapi.json') return send(res, 200, apiSchema);
       if (req.method === 'GET' && pathname === '/v1/status') return send(res, 200, { apiVersion: '1.1', dryRun: records.dryRun, running: runtime.running, lastRun: runtime.lastRun,
-        scopes: principal.scopes, principal:{id:principal.id,name:principal.name || principal.id,role:principal.role || null,memberId:principal.memberId || null}, recordTypes: Object.keys(recordSections), capabilities: { subscriptions: !!subscribers?.config.enabled, metrics: !!publicMetrics,team:!!team.config.enabled,asks:true,alerts:true,skills:skills.enabled,security:!!security,deviceAlerts:!!devices,connectors:!!connectors,personPass:!!cloudSecret() } });
+        scopes: principal.scopes, principal:{id:principal.id,name:principal.name || principal.id,role:principal.role || null,memberId:principal.memberId || null}, recordTypes: Object.keys(recordSections), capabilities: { subscriptions: !!subscribers?.config.enabled, metrics: !!publicMetrics,team:!!team.config.enabled,asks:true,alerts:true,skills:skills.enabled,security:!!security,deviceAlerts:!!devices,connectors:!!connectors,personPass:!!cloudSecret(),oncallRemove:!!oncall,coverDecline:!!oncall } });
       if(req.method==='GET'&&pathname==='/v1/components'){
         requireValue(components,'Component synchronization is unavailable.',503);return send(res,200,{systems:components.list()});
       }
@@ -360,7 +364,9 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
         const {created,...result}=await alerts.send(parsed,principal);return send(res,created?201:200,result);
       }
       if(pathname==='/v1/devices/alerts'){
-        requireValue(devices,'Device alerts are unavailable.',503);requireValue(req.method==='POST','Method not allowed.',405);
+        requireValue(devices,'Device alerts are unavailable.',503);
+        if(req.method==='GET')return send(res,200,devices.list(principal));
+        requireValue(req.method==='POST','Method not allowed.',405);
         const {parsed}=await body(req,config.maxBodyBytes || 131072);return send(res,202,await devices.report(parsed,principal));
       }
       // Notification channels. A reader sees which ones exist; only control scope adds, tests, changes or removes them.
@@ -388,12 +394,16 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
         requireValue(oncall,'On-call service is unavailable.',503);
         if(req.method==='GET'&&pathname==='/v1/oncall')return send(res,200,oncall.list());
         if(req.method==='GET'&&pathname==='/v1/oncall/calendar'){const url=new URL(req.url,'http://localhost');return send(res,200,oncall.calendar({memberId:url.searchParams.get('memberId') || undefined,scheduleId:url.searchParams.get('scheduleId') || undefined,...(url.searchParams.get('from')?{from:Date.parse(url.searchParams.get('from'))}:{}),...(url.searchParams.get('to')?{to:Date.parse(url.searchParams.get('to'))}:{})}));}
+        const removal=pathname.match(/^\/v1\/oncall\/(members|schedules)\/([a-z0-9-]+)$/);
+        if(req.method==='DELETE'&&removal)return send(res,200,await oncall[removal[1]==='members'?'removeMember':'removeSchedule'](removal[2],principal));
         requireValue(req.method==='POST','Method not allowed.',405);
         const {parsed}=await body(req,config.maxBodyBytes || 131072);
-        const action=pathname.match(/^\/v1\/oncall\/(pages|covers)\/([a-z0-9-]+)\/(acknowledge|resolve|accept)$/);
+        const action=pathname.match(/^\/v1\/oncall\/(pages|covers)\/([a-z0-9-]+)\/(acknowledge|resolve|accept|decline|withdraw)$/);
         if(action){
-          if(action[1]==='pages'&&action[3]!=='accept')return send(res,200,await oncall.transition(action[2],action[3],parsed.memberId || principal.memberId,principal));
+          if(action[1]==='pages'&&['acknowledge','resolve'].includes(action[3]))return send(res,200,await oncall.transition(action[2],action[3],parsed.memberId || principal.memberId,principal));
           if(action[1]==='covers'&&action[3]==='accept')return send(res,200,await oncall.acceptCover(action[2],principal));
+          if(action[1]==='covers'&&action[3]==='decline')return send(res,200,await oncall.declineCover(action[2],principal));
+          if(action[1]==='covers'&&action[3]==='withdraw')return send(res,200,await oncall.withdrawCover(action[2],principal));
         }
         const route=pathname.slice('/v1/oncall/'.length);
         if(pathname==='/v1/oncall/preview'){const schedule=validateSchedule(parsed);requireValue(parsed.members?.length&&parsed.members.every(id=>oncall.data.members[id]),'Choose existing members.');return send(res,200,{shifts:shifts({...schedule,overrides:parsed.overrides || []},Date.now(),Date.now()+7*86400000)});}
