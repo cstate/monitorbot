@@ -16,7 +16,11 @@ const DAY: i64 = 86_400_000;
 #[serde(rename_all = "camelCase")]
 pub struct Sample { pub at: i64, pub ok: bool, pub latency_ms: Option<i64>, pub reason: Option<String> }
 
-pub struct Store { db: Mutex<Connection> }
+pub struct Store {
+    db: Mutex<Connection>,
+    /// The data folder of this program.
+    pub folder: std::path::PathBuf,
+}
 
 impl Store {
     pub fn open(path: &Path) -> anyhow::Result<Self> {
@@ -37,8 +41,9 @@ impl Store {
             CREATE TABLE IF NOT EXISTS library(person TEXT PRIMARY KEY, data TEXT NOT NULL) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS answers(key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, status INTEGER NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS sends(alert TEXT NOT NULL, event TEXT NOT NULL, channel TEXT NOT NULL, via TEXT NOT NULL, at INTEGER NOT NULL, next INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(alert, event, via, channel)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS mesh(slot TEXT PRIMARY KEY, data TEXT NOT NULL, updated INTEGER NOT NULL, expires INTEGER NOT NULL) WITHOUT ROWID;
             PRAGMA user_version=1;")?;
-        Ok(Self { db: Mutex::new(db) })
+        Ok(Self { db: Mutex::new(db), folder: path.parent().unwrap_or(Path::new(".")).to_owned() })
     }
     /// A panic in one request must not stop the others.
     pub fn db(&self) -> MutexGuard<'_, Connection> { self.db.lock().unwrap_or_else(|e| e.into_inner()) }
@@ -221,6 +226,26 @@ impl Store {
     }
     pub fn save_location(&self, id: &str, name: &str) -> rusqlite::Result<()> { self.db().execute("INSERT INTO locations VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET name=?2", params![id, name, now_ms()]).map(|_| ()) }
     pub fn delete_location(&self, id: &str) -> rusqlite::Result<bool> { Ok(self.db().execute("DELETE FROM locations WHERE id=?1", [id])? > 0) }
+
+    // MARK: sealed items of the owner's devices
+
+    /// Items that other items would add up to, without the one in `slot`.
+    pub fn mesh_size(&self, slot: &str) -> rusqlite::Result<(usize, usize)> {
+        let db = self.db();
+        db.execute("DELETE FROM mesh WHERE expires<=?1", [now_ms()])?;
+        db.query_row("SELECT count(*), coalesce(sum(length(data)),0) FROM mesh WHERE slot<>?1", [slot], |r| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, i64>(1)? as usize)))
+    }
+    pub fn mesh_keep(&self, item: &super::mesh::Item) -> rusqlite::Result<bool> {
+        Ok(self.db().execute("INSERT INTO mesh VALUES(?1,?2,?3,?4) ON CONFLICT(slot) DO UPDATE SET data=?2, updated=?3, expires=?4 WHERE ?3>updated", params![item.slot, item.data, item.updated, item.expires])? > 0)
+    }
+    pub fn mesh_index(&self) -> rusqlite::Result<Vec<(String, i64, i64)>> {
+        let db = self.db();
+        let mut q = db.prepare_cached("SELECT slot, updated, expires FROM mesh WHERE expires>?1 ORDER BY slot")?;
+        q.query_map([now_ms()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()
+    }
+    pub fn mesh_item(&self, slot: &str) -> rusqlite::Result<Option<super::mesh::Item>> {
+        self.db().query_row("SELECT slot, data, updated, expires FROM mesh WHERE slot=?1 AND expires>?2", params![slot, now_ms()], |r| Ok(super::mesh::Item { slot: r.get(0)?, data: r.get(1)?, updated: r.get(2)?, expires: r.get(3)? })).optional()
+    }
 
     /// Only the hash of an invitation is stored.
     pub fn save_invite(&self, secret: &str, i: &Invite) -> rusqlite::Result<()> {

@@ -6,8 +6,10 @@ pub mod backup;
 pub mod care;
 mod quiet;
 pub mod checks;
+pub mod control;
 pub mod definition;
 pub mod files;
+pub mod mesh;
 pub mod store;
 pub mod trust;
 
@@ -98,6 +100,10 @@ pub struct Engine {
     memory: Mutex<backup::Memory>,
     port: std::sync::atomic::AtomicU16,
     pub stop: Notify,
+    /// What the app on this Mac and the iPhone of its owner say to each other.
+    pub control: control::Control,
+    /// An item came that the other computers do not have yet.
+    mesh_news: Notify,
 }
 
 impl Engine {
@@ -116,7 +122,7 @@ impl Engine {
             let down = last.as_ref().is_some_and(|s| !s.ok) && open.iter().any(|r| r["monitorId"] == id.as_str()) || store.open_alert(&format!("monitor:{id}"))?.is_some();
             states.insert(id, State { site, paused, next: now_ms() + 300 * i as i64, running: false, fails: 0, last, offline: false, down, beat, since: None, held: None, asked: false });
         }
-        Ok(Arc::new(Self { store, options, token, checker, states: Mutex::new(states), node: OnceCell::new(), http, slots: Arc::new(Semaphore::new(48)), awake_since: now_ms().into(), post: true.into(), memory: Default::default(), port: 0.into(), stop: Notify::new() }))
+        Ok(Arc::new(Self { store, options, token, checker, states: Mutex::new(states), node: OnceCell::new(), http, slots: Arc::new(Semaphore::new(48)), awake_since: now_ms().into(), post: true.into(), memory: Default::default(), port: 0.into(), stop: Notify::new(), control: Default::default(), mesh_news: Notify::new() }))
     }
 
     /// Starts the direct connection. The engine also works without it, for this computer only.
@@ -155,6 +161,7 @@ impl Engine {
 
     pub async fn run(self: Arc<Self>) {
         tokio::spawn(self.clone().stand_by());
+        tokio::spawn(self.clone().keep_passing());
         let mut before = now_ms();
         let (mut tidied, mut sent, mut minute, mut climbed) = (0, 0, 0, 0);
         loop {

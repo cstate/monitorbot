@@ -88,7 +88,7 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
         ("GET", ["node"]) => ok(json!({ "id": engine.node().ok().map(|n| n.id()), "name": engine.options.name, "version": crate::VERSION, "engine": true, "kind": KIND, "at": engine.node().ok().filter(|_| who.role == "admin").map(|n| n.addresses()) })),
         ("GET", ["status"]) => ok(json!({ "apiVersion": "1.1", "engine": crate::VERSION, "name": engine.options.name, "kind": KIND, "id": engine.node().ok().map(|n| n.id()), "running": true, "dryRun": false, "scopes": who.scopes(),
             "principal": { "id": who.id, "name": who.name, "role": who.role, "memberId": who.person }, "recordTypes": ["incident"],
-            "capabilities": { "deviceAlerts": true, "direct": engine.node().is_ok(), "library": true, "tryOut": true, "failAfter": true, "trust": true, "care": true, "quiet": true, "backups": engine.node().is_ok(), "locations": who.local, "security": false } })),
+            "capabilities": { "deviceAlerts": true, "direct": engine.node().is_ok(), "control": cfg!(target_os = "macos"), "mesh": true, "library": true, "tryOut": true, "failAfter": true, "trust": true, "care": true, "quiet": true, "backups": engine.node().is_ok(), "locations": who.local, "security": false } })),
         ("GET", ["limits"]) => ok(json!({ "monitors": { "used": engine.list()?.len(), "limit": 1000 } })),
 
         // MARK: monitors
@@ -226,6 +226,20 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
             engine.store.save(Table::Asks, &ask)?;
             ok(json!({ "ask": ask }))
         }
+
+        // MARK: the Mac of the owner, controlled from their iPhone
+        (_, ["desk", ..]) => {
+            let kind = engine.store.peers()?.into_iter().find(|p| p.id == who.id).map(|p| p.kind);
+            super::control::desk(&engine.http, &engine.store.folder, who, kind.as_deref(), request).await
+        }
+
+        (method, ["mac", rest @ ..]) => {
+            let kind = engine.store.peers()?.into_iter().find(|p| p.id == who.id).map(|p| p.kind);
+            super::control::route(&engine.control, who, kind.as_deref(), method, rest, &query, &request.body).await
+        }
+
+        // MARK: sealed items that the owner's computers keep and pass on
+        (method, ["mesh", rest @ ..]) => engine.mesh(who, method, rest, &query, &request.body),
 
         // MARK: prompts of a person, the same on each of their devices
         ("GET", ["sync", "library"]) => ok(serde_json::from_str(&engine.store.library(&who.person)?.unwrap_or_else(|| "{}".into())).unwrap_or(json!({}))),
