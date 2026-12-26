@@ -53,9 +53,15 @@ pub async fn ensure(folder: &Path) -> Result<Running> {
         // A service starts the new version by itself.
         for _ in 0..15 { if let Some(running) = alive(folder).await { return Ok(running); } tokio::time::sleep(Duration::from_millis(100)).await; }
     }
+    // A service is the only one that starts the engine of its folder. A second engine beside it would hold the folder, and the service would fail again and again.
+    if service::start(folder) {
+        for _ in 0..150 { if let Some(running) = alive(folder).await { return Ok(running); } tokio::time::sleep(Duration::from_millis(100)).await; }
+    }
     let log = std::fs::OpenOptions::new().create(true).append(true).open(folder.join("engine.log"))?;
     let mut command = std::process::Command::new(std::env::current_exe()?);
     command.arg("serve").arg("--data").arg(folder).stdin(std::process::Stdio::null()).stdout(log.try_clone()?).stderr(log);
+    // This one is not the service, also when a service called it.
+    command.env_remove("XPC_SERVICE_NAME").env_remove("INVOCATION_ID");
     #[cfg(unix)] { use std::os::unix::process::CommandExt; command.process_group(0); }
     let mut child = command.spawn()?;
     for _ in 0..100 {
@@ -71,7 +77,7 @@ pub async fn ensure(folder: &Path) -> Result<Running> {
 pub mod service {
     use super::*;
     use std::process::Command;
-    const LABEL: &str = "app.cstate.monitor";
+    pub const LABEL: &str = "app.cstate.monitor";
     const OPTIONS: &str = "# options: ";
 
     fn agent() -> PathBuf { PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(format!("Library/LaunchAgents/{LABEL}.plist")) }
@@ -96,6 +102,20 @@ pub mod service {
             return list.split("<string>").skip(5).map(|a| a.trim_end_matches("</string>").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")).collect();
         }
         std::fs::read_to_string(unit()).unwrap_or_default().lines().find_map(|l| serde_json::from_str(l.strip_prefix(OPTIONS)?).ok()).unwrap_or_default()
+    }
+    /// Starts the installed service when it runs the engine of this folder. False when there is none, or the system refuses.
+    pub fn start(folder: &Path) -> bool {
+        let folder = folder.display().to_string();
+        if cfg!(target_os = "macos") {
+            let text = std::fs::read_to_string(agent()).unwrap_or_default().replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+            if !text.contains(&format!("<string>--data</string><string>{folder}</string>")) { return false; }
+            let Ok(uid) = uid() else { return false };
+            let launchctl = |args: &[&str]| Command::new("launchctl").args(args).output().is_ok_and(|o| o.status.success());
+            let (domain, file) = (format!("gui/{uid}"), agent().display().to_string());
+            launchctl(&["kickstart", &format!("{domain}/{LABEL}")]) || launchctl(&["bootstrap", &domain, &file])
+        } else {
+            std::fs::read_to_string(unit()).is_ok_and(|t| t.contains(&format!("CSTATE_MONITOR_DATA={folder}\""))) && systemctl(&["start", "cstate-monitor.service"]).is_ok()
+        }
     }
     pub fn installed() -> bool { if cfg!(target_os = "macos") { agent().exists() } else { unit().exists() } }
 

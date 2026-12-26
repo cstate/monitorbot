@@ -150,7 +150,12 @@ async fn serve(folder: PathBuf, options: Serve) -> Result<()> {
     files::prepare(&folder)?;
     // Two engines with one folder would check everything twice.
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(folder.join("engine.lock"))?;
-    if lock.try_lock().is_err() { bail!("A monitor already runs with the folder {}.", folder.display()); }
+    if lock.try_lock().is_err() {
+        // launchd and systemd start a service again when it ends, so it waits and takes over when the other engine stops.
+        if !["XPC_SERVICE_NAME", "INVOCATION_ID"].iter().any(|k| std::env::var(k).is_ok_and(|v| k != &"XPC_SERVICE_NAME" || v == files::service::LABEL)) { bail!("A monitor already runs with the folder {}.", folder.display()); }
+        eprintln!("A monitor already runs with the folder {}. This service takes over when it stops.", folder.display());
+        lock.lock()?;
+    }
     let store = Store::open(&folder.join("monitor.sqlite"))?;
     let port = match store.meta("port")?.and_then(|p| p.parse().ok()) { Some(p) if options.port == 8972 => p, _ => options.port };
     // The port stays the same, because heartbeats use it. Another program can have it at the first start.
