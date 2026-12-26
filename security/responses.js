@@ -1,6 +1,7 @@
 import { address } from './runners.js';
 import { shields } from './connections.js';
-import { fixTask, lookTask, repairTask } from './tasks.js';
+import { AlertFix } from './alert-fix.js';
+import { checkTask, fixTask, lookTask, repairTask } from './tasks.js';
 import { need, newId, nowISO, SecurityError, severityRank } from './util.js';
 import { maskSecrets } from './secrets.js';
 
@@ -31,7 +32,7 @@ export const templates = [
 
 export class Responses {
   constructor(service) {
-    this.s = service; this.lastTick = 0; this.polled = 0; this.busy = new Set(); this.lowering = new Set();
+    this.s = service; this.lastTick = 0; this.polled = 0; this.busy = new Set(); this.lowering = new Set(); this.fix = new AlertFix(this, clean);
     const main = service.store.main;
     if (!main.rules) main.rules = templates.map(entry => ({ id: newId('rule'), ...structuredClone(entry), steps: entry.steps.map(step => this.parseStep(step, { trusted: true })), fired: 0, last_fired_at: null }));
   }
@@ -188,7 +189,8 @@ export class Responses {
   stepTitle(step, signal) {
     const where = signal.server_id || signal.host || signal.repo_id || '', way = { push: 'push it', pr: 'open a pull request', patch: 'show the diff' }[step.deliver], who = step.agent && step.agent !== 'any' ? step.agent : 'an agent';
     switch (step.action) {
-      case 'agent': return `Let ${who} fix it, run the checks and ${way}`;
+      case 'agent': if (signal.monitor_id) return `Let ${who} find the cause and write a fix`; return `Let ${who} fix it, run the checks and ${way}`;
+      case 'apply': return `Apply the fix, run the checks and ${way}`;
       case 'update': return `Update ${signal.packages?.length === 1 ? signal.packages[0].name : signal.packages ? signal.packages.length + ' packages' : 'the package'}, run the checks and ${way}`;
       case 'command': return `Run "${step.command}"${where ? ` for ${where}` : ''}`;
       case 'open': return `Open ${who === 'an agent' ? 'an agent' : who} on your Mac`;
@@ -201,12 +203,14 @@ export class Responses {
 
   // ---------- the engine ----------
   mode() { return this.s.store.main.settings.autonomy.mode; }
-  needsAsk(response, step) { return !response.approved && !step.approved && step.action !== 'page' && (this.mode() !== 'auto' || step.approval === 'ask'); }
+  // A gate always asks: this person has not seen what comes out of the steps before it.
+  needsAsk(response, step) { if (step.gate) return !step.approved; return !response.approved && !step.approved && step.action !== 'page' && (this.mode() !== 'auto' || step.approval === 'ask'); }
   advance(response) {
     if (ended.has(response.state) || response.state === 'watching') return;
     const steps = response.steps.filter(step => step.phase !== 'undo'), early = step => ['tell', 'contain'].includes(step.phase);
     for (const step of steps) if (early(step) && step.state === 'waiting' && !this.needsAsk(response, step)) this.dispatch(response, step);
-    const asking = steps.filter(step => step.state === 'waiting' && this.needsAsk(response, step));
+    const gate = steps.findIndex(step => step.gate), ready = steps.slice(0, Math.max(0, gate)).every(step => ['done', 'skipped'].includes(step.state));
+    const asking = steps.filter(step => step.state === 'waiting' && this.needsAsk(response, step) && (ready || !step.gate));
     // One ask covers every step that needs a person.
     if (asking.length) { this.ask(response, asking); }
     if (steps.filter(step => step.phase === 'contain').every(step => settled.has(step.state))) {
@@ -234,9 +238,9 @@ export class Responses {
     for (const step of steps) step.state = 'asking';
     response.state = 'asking'; this.all.touch(response.id);
     if (!this.s.asks) return;
-    const one = steps.length === 1, title = clip(one ? `${response.title}?` : `${response.title}: ${steps.length} steps?`, 200);
+    const one = steps.length === 1, gate = steps.some(step => step.gate) ? this.fix.question(response, steps) : null, title = clip(gate ? gate.title : one ? `${response.title}?` : `${response.title}: ${steps.length} steps?`, 200);
     try {
-      const ask = await this.s.asks.create({ title, detail: one && steps[0].action !== 'command' ? null : steps.map((step, index) => `${index + 1}. ${step.title}`).join('\n'), agent: 'cState Security', kind: 'approval', expiresIn: 86400 }, { id: 'cstate-security', scopes: ['agent'] });
+      const ask = await this.s.asks.create({ title, detail: gate ? gate.detail : one && steps[0].action !== 'command' ? null : steps.map((step, index) => `${index + 1}. ${step.title}`).join('\n'), agent: 'cState Security', kind: 'approval', expiresIn: 86400 }, { id: 'cstate-security', scopes: ['agent'] });
       for (const step of steps) step.ask_id = ask.id;
       // The response was stopped while the ask was on its way.
       if (!steps.some(step => step.state === 'asking')) return void await this.s.asks.withdraw([ask.id]);
@@ -295,6 +299,7 @@ export class Responses {
     if (step.action === 'command') return { ...base, kind: 'command', command: step.command, params: { ...(signal.server_id ? { server: signal.server_id } : {}), ...(signal.host ? { host: signal.host } : {}), ...step.params }, server: signal.server_id, undo_minutes: step.minutes || null, minutes: 30 };
     if (step.action === 'open') return { ...base, kind: 'open', agent: step.agent, repo: target, task: lookTask({ signal, findings, instructions: step.instructions }), minutes: 5 };
     need(target, 'This step needs a repository.');
+    if (signal.monitor_id) return step.action === 'agent' ? { ...base, kind: 'agent', agent: step.agent, repo: target, deliver: 'patch', message: `Fix: ${signal.check.name} is down`, task: checkTask({ check: signal.check, notes: repo.notes, instructions: step.instructions }), recent: true, minutes: 45 } : this.fix.applyJob(response, step, base, target);
     const packages = signal.packages || this.s.packagesOf(findings), message = clip(packages?.length ? `Update ${packages.slice(0, 3).map(item => `${item.name} to ${item.to}`).join(', ')}${packages.length > 3 ? ` and ${packages.length - 3} more` : ''}` : `Fix: ${signal.title}`, 100);
     if (step.action === 'update') {
       need(packages?.length, 'No fixed version is known for this package yet.');
@@ -304,12 +309,12 @@ export class Responses {
   }
   dispatch(response, step) {
     step.state = 'queued'; step.note = null; this.all.touch(response.id);
-    if (['agent', 'update', 'command', 'open'].includes(step.action)) {
+    if (['agent', 'update', 'apply', 'command', 'open'].includes(step.action)) {
       let job;
       try { job = this.jobFor(response, step); } catch (error) { step.state = 'blocked'; step.note = error.message; return; }
       let reason = this.s.runners.blocked(job);
       // A runner that may not push may still open a pull request or show the diff.
-      for (const way of { push: ['pr', 'patch'], pr: ['patch'] }[job.deliver] || []) if (reason && !this.s.runners.blocked({ ...job, deliver: way })) { job.deliver = step.deliver = way; step.title = this.stepTitle(step, response.signal); reason = ''; }
+      for (const way of { push: step.action === 'apply' ? ['pr'] : ['pr', 'patch'], pr: ['patch'] }[job.deliver] || []) if (reason && !this.s.runners.blocked({ ...job, deliver: way })) { job.deliver = step.deliver = way; step.title = this.stepTitle(step, response.signal); reason = ''; }
       // An agent step that no runner can take goes to a cloud agent, when there is one.
       const cloud = reason && step.action === 'agent' && step.runner === 'any' && step.agent === 'any' ? this.s.connections.cloudAgentFor(job.repo) : null;
       if (cloud) { step.connection = cloud.id; return this.remote(response, step, () => this.s.connections.startAgent(cloud, job)); }
@@ -378,6 +383,7 @@ export class Responses {
     const commit = /^[0-9a-f]{40}$/.test(raw.commit || '') ? raw.commit : null, pr = /^https:\/\/[\w.-]+\/[^\s"'<>]{1,300}$/.test(raw.pr_url || '') ? raw.pr_url : null;
     step.result = { agent: clean(raw.agent, 40) || null, model: clean(raw.model, 100) || null, summary: clean(input.summary || raw.summary, 2000) || null, commit, branch: clean(raw.branch, 120) || null, pr_url: pr, files: (Array.isArray(raw.files) ? raw.files : []).slice(0, 200).map(file => clean(file, 300)), checks,
       cost_cents: Number.isFinite(raw.cost_cents) ? raw.cost_cents : null, diff: raw.diff ? clean(raw.diff, 200000) : null };
+    if (state === 'done' && step.action === 'agent' && response.signal.monitor_id) this.fix.found(response, raw.said);
     if (raw.undo_at && Number.isFinite(Date.parse(raw.undo_at))) step.undo_at = new Date(raw.undo_at).toISOString();
     // The runner may choose a more careful way than it was asked for, never a bolder one.
     if (['patch', 'pr'].includes(raw.deliver) && step.deliver && step.deliver !== 'patch') step.deliver = raw.deliver;
@@ -395,6 +401,7 @@ export class Responses {
 
   // ---------- proof, watch and undo ----------
   watch(response) {
+    if (response.signal.monitor_id) return this.fix.watch(response);
     const { signal } = response, steps = response.steps, pushed = steps.find(step => step.result?.commit && step.deliver === 'push'), pr = steps.find(step => step.result?.pr_url), commanded = steps.some(step => ['command'].includes(step.action) && step.state === 'done');
     const proof = signal.finding_ids.length || signal.packages;
     if (!(pushed || pr || (commanded && signal.finding_ids.length)) || !proof && !pushed) return this.end(response, 'done', steps.map(step => step.note).filter(Boolean).at(-1) || 'Done');
@@ -404,6 +411,7 @@ export class Responses {
     if (pushed && signal.repo_id) this.s.start(signal.repo_id, 'incremental', undefined, { ai: false }).catch(error => this.s.logger.error('Scan after a fix failed: ' + error.message));
   }
   check(response) {
+    if (response.signal.monitor_id) return this.fix.prove(response);
     const { signal, watch } = response, findings = this.s.findingsOf(signal.finding_ids), repo = signal.repo_id ? this.s.store.main.repos[signal.repo_id] : null;
     if (watch.for === 'proof' && !response.undo_ask) {
       const named = repo?.autopilot?.monitors || [], down = this.s.monitorsDown().filter(monitor => !response.baseline.includes(monitor.id) && (!named.length || named.includes(monitor.id)));
@@ -536,7 +544,9 @@ export class Responses {
     const response = this.find(id); need(['failed', 'blocked', 'stopped'].includes(response.state), 'Only a failed, blocked or stopped response can start again.', 409);
     const again = response.steps.filter(step => ['failed', 'blocked', 'skipped'].includes(step.state));
     need(!again.some(step => step.undo && !step.lowered), 'cState is still taking a shield down. Try again in a minute.', 409);
-    for (const step of again) Object.assign(step, { state: 'waiting', note: null, ended_at: null, started_at: null, result: null, undo: undefined, undo_at: null, lowered: undefined, tries: undefined });
+    for (const step of again) Object.assign(step, { state: 'waiting', note: null, ended_at: null, started_at: null, result: null, undo: undefined, undo_at: null, lowered: undefined, tries: undefined,
+      // A new try can bring another change, so a person has to read it again.
+      ...(step.gate ? { approved: false } : {}) });
     Object.assign(response, { state: 'running', approved: true, ended_at: null, watch: null, seen: false }); this.event(response, 'Started again', this.s.who(principal)); this.s.log('response retried', response.title, principal);
     this.advance(response); this.s.store.save();
     return this.get(id);

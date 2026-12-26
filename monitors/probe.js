@@ -11,13 +11,14 @@ export function failureText(error) {
 // When publishing fails, the error carries the result of the check: it still counts, and the people on call still hear of it.
 let publishing = Promise.resolve();
 export function publishResult(result, publish, dependencies = {}) {
-  const work = publishing.then(async () => {
-    const manager = dependencies.incidentManager || new IncidentManager();
-    await publish(manager);
-    return { ...result, publications: manager.takePublications?.() || [] };
-  });
+  return withIncidents(async manager => { await publish(manager); return { ...result, publications: manager.takePublications?.() || [] }; }, dependencies)
+    .catch(error => { throw Object.assign(error, { checkResult: result }); });
+}
+// The incidents of the checks of this server, for one piece of work at a time.
+export function withIncidents(action, dependencies = {}) {
+  const work = publishing.then(() => action(dependencies.incidentManager || new IncidentManager()));
   publishing = work.catch(() => {});
-  return work.catch(error => { throw Object.assign(error, { checkResult: result }); });
+  return work;
 }
 // Probe failures become incidents; publication errors remain execution errors.
 export async function publishProbe(site, type, inspect, dependencies = {}) {

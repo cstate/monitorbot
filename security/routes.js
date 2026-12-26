@@ -116,7 +116,7 @@ export async function routeSecurity(service, { method, segments, query, body, pr
 
   // ---------- responses, runners, servers and the rest of docs/security-v7.md "Responses" ----------
   if (head === 'responses') {
-    if (!a) { only('GET', 'POST'); if (method === 'GET') return ok(service.responses.list({ state: query.get('state'), needs_you: query.get('needs_you'), repo: query.get('repo'), limit: query.get('limit') || 50 })); write(); return ok({ response: service.responses.start(body, principal) }, 201); }
+    if (!a) { only('GET', 'POST'); if (method === 'GET') return ok(service.responses.list({ state: query.get('state'), needs_you: query.get('needs_you'), repo: query.get('repo'), limit: query.get('limit') || 50 })); write(); return ok({ response: body?.monitor_id ? await service.responses.fix.start(body, principal) : service.responses.start(body, principal) }, 201); }
     if (!b) { only('GET'); return ok({ response: service.responses.get(a) }); }
     only('POST'); write();
     if (b === 'approve' || b === 'deny') return ok({ response: await service.responses.answer(a, b === 'approve', body, principal) });

@@ -2,9 +2,9 @@ import {randomUUID,createHash,timingSafeEqual} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
 import {requireValue} from '../api/errors.js';import {recordSections} from '../api/records.js';import {captureResponse,redactText,requestSecrets} from '../monitoring/diagnostics.js';
 const hash=x=>createHash('sha256').update(String(x)).digest();
-const assignmentSite=site=>{const result=structuredClone(site);for(const key of ['record','outputMode','description','workers'])delete result[key];return result;};
+const assignmentSite=site=>{const result=structuredClone(site);for(const key of ['record','outputMode','description','workers','publish'])delete result[key];return result;};
 export class WorkerCoordinator{
- constructor({store,runtime,records,workers=[],now=Date.now}){Object.assign(this,{store,runtime,records,workers,now});this.tail=Promise.resolve();requireValue(Array.isArray(workers)&&new Set(workers.map(w=>w.id)).size===workers.length,'Workers need unique ids.');for(const w of workers)requireValue(/^[a-z0-9][a-z0-9-]{0,79}$/.test(w.id)&&typeof w.token==='string'&&w.token.length>=32&&typeof w.location==='string'&&w.location.length<=100,'Workers need an id, location and a 32-character token.');store.data.workerState ||= {peers:{},jobs:{},monitors:{}};
+ constructor({store,runtime,records,workers=[],now=Date.now}){Object.assign(this,{store,runtime,records,workers,now});this.tail=Promise.resolve();this.started=now();requireValue(Array.isArray(workers)&&new Set(workers.map(w=>w.id)).size===workers.length,'Workers need unique ids.');for(const w of workers)requireValue(/^[a-z0-9][a-z0-9-]{0,79}$/.test(w.id)&&typeof w.token==='string'&&w.token.length>=32&&typeof w.location==='string'&&w.location.length<=100,'Workers need an id, location and a 32-character token.');store.data.workerState ||= {peers:{},jobs:{},monitors:{}};
   runtime.validateWorkers=site=>{for(const id of site.workers || [])requireValue(site.type!=='heartbeat'&&workers.some(w=>w.id===id),'Monitor selects an unconfigured worker or heartbeat: '+id);};for(const m of runtime.monitors)runtime.validateWorkers({...m.site,type:m.type});
  }
  get data(){return this.store.data.workerState;}
@@ -19,7 +19,7 @@ export class WorkerCoordinator{
   // A result that cannot be published yet waits for its next try. The worker checks its other monitors in the meantime.
   const mine=Object.values(this.data.jobs).filter(j=>j.workerId===worker.id),existing=mine.find(j=>j.status==='prepared'&&this.accepts(j)&&(j.retryAt || 0)<=now) || mine.find(j=>j.status==='assigned'&&j.expires>now);if(existing){job=existing;return;}
   for(const m of this.runtime.monitors){if(!m.site.workers?.includes(worker.id)||m.site.enabled===false||this.store.data.paused.includes(m.id))continue;
-   const state=this.data.monitors[m.id] || {cursor:0};if(now-(state.at || 0)<(m.site.interval || this.runtime.config.checkInterval || 30000))continue;
+   const state=this.data.monitors[m.id] || {cursor:0};if(!state.soon&&now-(state.at || 0)<(m.site.interval || this.runtime.config.checkInterval || 30000))continue;
    if(Object.values(this.data.jobs).some(j=>j.monitorId===m.id&&j.status!=='done'&&(j.status==='prepared'||j.expires>now)))continue;
    const candidates=m.site.workers.filter(id=>now-(this.data.peers[id]?.lastSeen || 0)<60000);if(candidates[state.cursor%candidates.length]!==worker.id)continue;
    const site=assignmentSite(m.site);
@@ -49,18 +49,37 @@ export class WorkerCoordinator{
  // The reason of a failure can hold internal addresses. It stays in the private history; the public text is the configured one.
  plan(monitor,job,result,recordId=('worker-'+monitor.id).slice(0,40)+'-'+job.id){
   const {config}=this.runtime,previous=this.data.monitors[monitor.id] || {cursor:0,failures:0},warning=result.severity==='notice';
-  const next={...previous,at:result.at,ok:result.ok,workerId:job.workerId,cursor:previous.cursor+1,failures:result.ok?0:previous.failures+1,outages:result.ok||warning?0:(previous.outages ?? previous.failures)+1};
+  // The newest word of each place. One place alone does not make an incident when there are more of them.
+  const now=result.at,peers=monitor.site.workers || [],interval=monitor.site.interval || config.checkInterval || 30000,online=peers.filter(id=>this.now()-(this.data.peers[id]?.lastSeen || 0)<60000).length;
+  const old=now-Math.max(180000,2*interval*Math.max(1,online)),places={...Object.fromEntries(Object.entries(previous.places || {}).filter(([,place])=>place.at>=old)),[job.workerId]:{ok:result.ok,at:now}};
+  const failing=Object.values(places).filter(place=>!place.ok).length;
+  // Right after a start the other places had no time to report. Then one place waits for them.
+  const needed=Math.min(2,Math.max(1,this.now()-this.started<90000?peers.length:online)),of=failing+'/'+Math.max(online,Object.keys(places).length);
+  const answer=this.store.data.postAnswers?.[monitor.id],way=this.runtime.quiet?.(monitor)?'never':monitor.site.publish || config.publish || 'auto';
+  const next={...previous,places,placesText:of,soon:!result.ok&&failing<needed&&peers.length>1,seenAt:result.ok?null:previous.seenAt || new Date(now).toISOString(),at:result.at,ok:result.ok,workerId:job.workerId,cursor:previous.cursor+1,failures:result.ok?0:previous.failures+1,outages:result.ok||warning?0:(previous.outages ?? previous.failures)+1};
   const text=(name,fallback)=>(config.incidentMessages?.[name] || fallback).replace('{{type}}',()=>job.type).replace('{{site.name}}',()=>monitor.site.name);
   const record=previous.recordId?this.store.data.records[previous.recordId]:null,open=record?.state==='active';
   const change=input=>({id:record.id,expectedRevision:record.revision,input});
   let write=null;
+  if(result.ok&&open&&record.recordType==='incident'){
+   // One good check is not the end. The checks pass for some time first.
+   const hold=config.clearAfter ?? 120000,since=previous.okSince || now;let wait=failing>=needed;
+   if(!wait){next.okSince=since;wait=interval<hold&&now-since<hold;}
+   if(wait)return {next:Object.assign(next,{failures:previous.failures,outages:previous.outages,seenAt:previous.seenAt}),write:null};
+  }
+  // One place that still fails alone does not stop the clock of the others.
+  if(result.ok||failing>=needed)next.okSince=null;
   if(result.ok){
-   if(open)write=change({state:'completed',body:record.body+'\n\n'+text('resolved','Recovered.')+' Recovered at '+new Date(result.at).toISOString()+'.'});
+   next.waiting=false;if(answer)delete this.store.data.postAnswers[monitor.id];
+   if(open)write=change({state:'completed',...(record.recordType==='incident'?{unconfirmed:false}:{}),body:record.body+'\n\n'+text('resolved','Recovered.')+' Recovered at '+new Date(result.at).toISOString()+'.'});
    Object.assign(next,{recordId:null,escalated:false});
   }else if(!previous.recordId){
-   if(next.failures>=Math.max(1,config.initialDelay || 1)){
+   const due=next.failures>=Math.max(1,config.initialDelay || 1)&&failing>=needed&&way!=='never'&&answer!=='no',open=way!=='ask'||answer==='yes';
+   next.waiting=due&&!open;
+   if(due&&open){
     const mode=monitor.site.outputMode || config.outputMode || 'incident',type=Object.hasOwn(recordSections,mode)?mode:'incident',kind=['announcement','maintenance'].includes(mode)?mode:type;
     write={input:{id:recordId,title:monitor.site.name+(warning?' needs attention':' check failed'),recordType:type,kind,affected:[monitor.site.name],state:kind===type&&['incident','experiment','roadmap'].includes(type)?'active':'completed',severity:type!=='incident'?'none':warning?'notice':'disrupted',body:text('initial','A check of this system fails.')}};
+    if(kind==='incident')Object.assign(write.input,{seenAt:next.seenAt,...(online>1?{places:of}:{}),...(answer==='yes'?{confirmedAt:new Date(this.now()).toISOString()}:warning?{}:{unconfirmed:true})});
     Object.assign(next,{recordId,escalated:false});
    }
   }else if(open&&record.recordType==='incident'){

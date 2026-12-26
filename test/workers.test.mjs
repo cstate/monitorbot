@@ -19,7 +19,7 @@ test('worker assignment, round-robin, bounded results, expiry, duplicate replay 
  assert.deepEqual((await f.runtime.run()).skipped,['remote']);f.runtime.acceptResult=save;
  }finally{await f.close();}});
 test('execution handoff cannot strand a remote or local incident and persists after completion',async()=>{const f=await fixture();try{
- f.config.initialDelay=1;
+ f.config.initialDelay=1;f.config.clearAfter=0;f.coordinator.started=0; // Long after the start, a place that is offline does not count.
  const assignment=(await f.coordinator.pull(workers[0])).assignment;
  await f.coordinator.receive(workers[0],result(assignment,workers[0],false));
  const incident=f.records.list()[0];assert.equal(incident.state,'active');
@@ -50,7 +50,7 @@ test('superseded assignments cannot report failure or recovery, including after 
  assert.notEqual(fresh.id,old.id);assert.equal(fresh.site.name,'Replacement API');assert.equal(fresh.site.url,'https://replacement.example.test/');
 }finally{await f.close();}});
 test('prepared publications block edits and archives until replay finishes',async()=>{const f=await fixture();try{
- f.config.initialDelay=1;const assignment=(await f.coordinator.pull(workers[0])).assignment;
+ f.config.initialDelay=1;f.coordinator.started=0;const assignment=(await f.coordinator.pull(workers[0])).assignment;
  const accept=f.runtime.acceptResult.bind(f.runtime);f.runtime.acceptResult=async()=>{throw Error('Interrupted after publication');};
  await assert.rejects(f.coordinator.receive(workers[0],result(assignment,workers[0],false)),/Interrupted/);
  await assert.rejects(f.runtime.update('remote',{name:'Replacement'}),e=>e.status===409&&/prepared worker result/.test(e.message));
@@ -59,6 +59,7 @@ test('prepared publications block edits and archives until replay finishes',asyn
  await f.runtime.update('remote',{name:'Replacement'});assert.equal(f.writes.length,1);
 }finally{await f.close();}});
 test('two real worker processes probe loopback, publish/recover centrally, and cannot use the record API',async()=>{const f=await fixture();let server;try{
+ f.config.clearAfter=0;
  server=createApiServer({store:f.store,runtime:f.runtime,records:f.records,workers:f.coordinator,config:{workers,tokens:[{token:'operator-fixture-'.repeat(4),scopes:['read','write','control']}],rateLimit:1000}});server.listen(0,'127.0.0.1');await once(server,'listening');const base='http://127.0.0.1:'+server.address().port;
  const execute=worker=>new Promise((resolve,reject)=>{const child=spawn(process.execPath,['bin/monitorbot.mjs','worker','--once'],{cwd:new URL('../',import.meta.url),env:{...process.env,MONITORBOT_COORDINATOR_URL:base,MONITORBOT_WORKER_ID:worker.id,MONITORBOT_WORKER_TOKEN:worker.token,TESTMODE:'false'},stdio:['ignore','pipe','pipe']});let output='';child.stdout.on('data',b=>output+=b);child.stderr.on('data',b=>output+=b);child.once('error',reject);child.once('exit',code=>code===0?resolve(output):reject(Error(output)));});
  assert.equal((await fetch(base+'/v1/records',{headers:{Authorization:'Bearer '+workers[0].token}})).status,401);

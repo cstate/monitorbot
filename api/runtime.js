@@ -2,7 +2,7 @@ import { ApiError, requireValue } from './errors.js';
 import { groups, validateMonitor } from '../monitoring/catalog.js';
 import { MonitorMetrics } from '../monitoring/metrics.js';
 import { Heartbeats } from '../monitoring/heartbeats.js';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { redactDefinition, preserveRedactions } from '../monitoring/diagnostics.js';
 import { assertEnvNames } from '../monitoring/env-names.js';
 import { mapLimit } from '../security/util.js';
@@ -121,7 +121,9 @@ export class MonitorRuntime {
   }
   async addMonitors(inputs, principal) {
     requireValue(Array.isArray(inputs) && inputs.length > 0 && inputs.length <= 1000, 'Supply 1–1000 monitors.');
-    const sites = inputs.map(validateMonitor);for(const site of sites){this.validateWorkers?.(site);this.assertCredentials(site,principal);}
+    const sites = inputs.map(validateMonitor);for(const site of sites){
+      // A new monitor asks before it tells the world. The owner can choose another way.
+      site.publish ??= 'ask';this.validateWorkers?.(site);this.assertCredentials(site,principal);}
     requireValue(new Set(sites.map(s=>s.id)).size === sites.length, 'Duplicate monitor ids.');
     const added=sites.filter(s=>!this.monitors.some(m=>m.id===s.id) && !this.store.data.monitorArchives?.[s.id]);
     await this.store.exclusive(() => {
@@ -147,7 +149,7 @@ export class MonitorRuntime {
     });
   }
   list() { return this.monitors.map(({ id, type, site }) => ({ id, type, name: site.name,
-    interval: site.interval || this.config.checkInterval,workers:site.workers || [],unknown:!!site.workers?.length&&(!this.store.data.samples[id]?.length||Date.now()-this.store.data.samples[id].at(-1).at>Math.max(60000,2*(site.interval || this.config.checkInterval || 30000))), paused: site.enabled===false || this.store.data.paused.includes(id),
+    interval: site.interval || this.config.checkInterval,workers:site.workers || [],unknown:!!site.workers?.length&&(!this.store.data.samples[id]?.length||Date.now()-this.store.data.samples[id].at(-1).at>Math.max(60000,2*(site.interval || this.config.checkInterval || 30000))), publish: site.publish || this.config.publish || 'auto', paused: site.enabled===false || this.store.data.paused.includes(id),
     last: this.store.data.samples[id]?.at(-1) || null })); }
   async pause(id, paused) {
     requireValue(this.monitors.some(m => m.id === id), 'Monitor not found.', 404);
@@ -180,13 +182,47 @@ export class MonitorRuntime {
                 this.store.data.events=previousEvents;this.store.data.subscriberMessages=previousMessages;this.store.data.subscriberTokens=previousTokens;throw error;
               }
             });
+    if(!value.ok&&this.quiet(monitor))return;
     await this.oncall?.result(monitor,value);
+  }
+  // Planned work, or a script that said "I work on this now". While it lasts, a failed check wakes nobody and writes no post.
+  quiet(monitor) {
+    const now = Date.now(), covers = one => !one.monitors.length || one.monitors.includes(monitor.id);
+    return (this.store.data.quiet || []).find(one => one.until > now && covers(one)) || Object.values(this.store.data.records).find(record => record.kind === 'maintenance' && record.affected?.includes(monitor.site.name)
+      && Date.parse(record.scheduledStart) <= now && now < Date.parse(record.scheduledEnd)
+      // Work that ended early is over.
+      && !(Date.parse(record.resolvedAt) >= Date.parse(record.scheduledStart)));
+  }
+  saveQuiet(change) {
+    return this.store.exclusive(() => { const before = this.store.data.quiet; this.store.data.quiet = change(before || []); try { this.store.save(); } catch (error) { this.store.data.quiet = before; throw error; } });
+  }
+  // The monitors of a call: ids or names. An empty list means all of them.
+  async beQuiet(input, principal) {
+    const minutes = input.minutes ?? 30, names = input.monitors ?? [], reason = input.reason || '';
+    requireValue(Number.isFinite(minutes) && minutes >= 1 && minutes <= 1440, 'minutes is 1 to 1440.');
+    requireValue(Array.isArray(names) && names.length <= 1000 && typeof reason === 'string' && reason.length <= 200, 'Name the monitors in a list. The reason has up to 200 characters.');
+    const monitors = names.map(name => { const wanted = String(name).toLowerCase(), found = this.monitors.find(m => m.id === wanted || m.site.name.toLowerCase() === wanted); requireValue(found, `There is no monitor "${name}".`, 404); return found.id; });
+    const now = Date.now(), one = { id: randomUUID(), monitors, until: now + minutes * 60000, reason, createdAt: now, by: principal?.name || principal?.id || 'local-service' };
+    await this.saveQuiet(all => [...all.filter(entry => entry.until > now), one]);
+    return one;
+  }
+  // The work is over. Each monitor is checked now, so the answer says what is still down.
+  async endQuiet(id) {
+    const one = (this.store.data.quiet || []).find(entry => entry.id === id); requireValue(one, 'This quiet time is over already.', 404);
+    await this.saveQuiet(all => all.filter(entry => entry.id !== id));
+    const stillDown = [];
+    for (const monitor of [...this.monitors]) {
+      if (one.monitors.length && !one.monitors.includes(monitor.id) || monitor.site.enabled === false || this.store.data.paused.includes(monitor.id)) continue;
+      await this.check(monitor, false);
+      if (this.store.data.samples[monitor.id]?.at(-1)?.ok === false) stillDown.push(monitor.site.name);
+    }
+    return { id, stillDown };
   }
   // Runs one check. Returns 'checked', 'failed' or 'skipped'.
   async check(monitor, scheduled) {
     // A person can archive a monitor while a run is busy.
     if (!monitor) return 'skipped';
-    const { id, site } = monitor, checkedAt = Date.now(), interval = this.interval(monitor);
+    const { id } = monitor, site = this.quiet(monitor) ? { ...monitor.site, publish: 'never' } : monitor.site, checkedAt = Date.now(), interval = this.interval(monitor);
     if (site.workers?.length || site.enabled === false || this.store.data.paused.includes(id) || scheduled && checkedAt - (this.lastChecked.get(id) || 0) < interval) return 'skipped';
     this.lastChecked.set(id, checkedAt);
     try {

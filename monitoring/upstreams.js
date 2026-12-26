@@ -15,6 +15,7 @@ export function parseUpstream(source,body,{now=Date.now()}={}){
   const data=typeof body==='string'?JSON.parse(body):body;requireValue(data.apiVersion&&Array.isArray(data.systems),'Expected public cState JSON.');
   const selected=source.component?data.systems.find(s=>s.name===source.component):null;requireValue(!source.component || selected,'Upstream cState component not found.');return normalizeUpstream({...base,status:selected?.status || data.summaryStatus});
  }
+ if(source.kind==='statuspage'&&source.whole){const data=typeof body==='string'?JSON.parse(body):body;return normalizeUpstream({...base,status:{none:'ok',minor:'disrupted',major:'down',critical:'down',maintenance:'notice'}[data.status?.indicator] || 'unknown'});}
  if(source.kind==='statuspage'){
   const data=typeof body==='string'?JSON.parse(body):body,component=data.components?.find(c=>source.componentId&&c.id===source.componentId || source.component&&c.name===source.component);requireValue(component,'Choose a Statuspage component.');
   const mapped={operational:'ok',degraded_performance:'disrupted',partial_outage:'disrupted',major_outage:'down',under_maintenance:'notice'};return normalizeUpstream({...base,status:mapped[component.status] || 'unknown'});
@@ -30,13 +31,16 @@ export function parseUpstream(source,body,{now=Date.now()}={}){
 export class Upstreams{
  constructor({store,deployer,dryRun=true,sources=[],fetchImpl=fetch,pollSeconds=0,autoPublish=false,now=Date.now}){Object.assign(this,{store,deployer,dryRun,sources,fetchImpl,pollSeconds,autoPublish,now});store.data.upstreams ||= {};this.running=false;this.nextAt=0;requireValue(Array.isArray(sources)&&sources.length<=100&&new Set(sources.map(s=>s.id)).size===sources.length,'Upstream sources need unique ids.');requireValue(Number.isFinite(pollSeconds)&&(pollSeconds===0||pollSeconds>=60),'Upstream polling is disabled or at least 60 seconds.');}
  list(){return Object.values(this.store.data.upstreams);}
- document(){return {schemaVersion:1,components:this.list().filter(s=>s.public)};}
+ // Our own check next to the word of the vendor, while the outage lasts.
+ document(){return {schemaVersion:1,components:this.list().filter(s=>s.public).map(s=>{const {seenAt,postedAt}=(this.store.data.vendorOutages || []).find(o=>o.vendor===s.id&&!o.endedAt) || {};return {...s,...(seenAt?{seenAt}:{}),...(postedAt?{postedAt}:{})};})};}
  async ingest(input){const values=input.components || [input];requireValue(Array.isArray(values)&&values.length<=100,'Import up to 100 upstream components.');const normalized=values.map(normalizeUpstream);return this.store.exclusive(()=>{const previous=this.store.data.upstreams,next={...previous,...Object.fromEntries(normalized.map(s=>[s.id,s]))};requireValue(Object.keys(next).length<=100,'Upstream capacity reached.');this.store.data.upstreams=next;try{this.store.save();}catch(error){this.store.data.upstreams=previous;throw error;}return {components:normalized};});}
  async collect(id){const selected=id?this.sources.filter(s=>s.id===id):this.sources;requireValue(selected.length,'Upstream source not found.',404);const components=[];
-  for(const source of selected){const url=new URL(source.url);requireValue(url.protocol==='https:'||url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname),'Use HTTPS upstreams or a loopback fixture.');requireValue(!url.username&&!url.password,'Do not use account credentials in upstream URLs.');
+  for(const source of selected)components.push(parseUpstream(source,await this.readSource(source),{now:this.now()}));
+  return this.ingest({components});
+ }
+ async readSource(source){const url=new URL(source.url);requireValue(url.protocol==='https:'||url.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(url.hostname),'Use HTTPS upstreams or a loopback fixture.');requireValue(!url.username&&!url.password,'Do not use account credentials in upstream URLs.');
    const response=await this.fetchImpl(url,{headers:{Accept:['rss','atom'].includes(source.kind)?'application/xml':'application/json'},redirect:'error',signal:AbortSignal.timeout(10000)});requireValue(response.ok,'Upstream request failed.',502);
-   const text=await response.text();requireValue(Buffer.byteLength(text)<=1024*1024,'Upstream response exceeds 1 MiB.',502);components.push(parseUpstream(source,text,{now:this.now()}));
-  }return this.ingest({components});
+   const text=await response.text();requireValue(Buffer.byteLength(text)<=1024*1024,'Upstream response exceeds 1 MiB.',502);return text;
  }
  async publish(){const document=this.document();if(!this.dryRun)await this.deployer.deploy(JSON.stringify(document,null,2)+'\n','data/monitorbot/upstreams.json');return {document,dryRun:this.dryRun};}
  async tick(){if(this.running||!this.pollSeconds||this.now()<this.nextAt)return;this.running=true;try{await this.collect();if(this.autoPublish)await this.publish();}finally{this.nextAt=this.now()+this.pollSeconds*1000;this.running=false;}}

@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "cState MonitorBot optional API",
-    "version": "1.1.0-dev.0",
+    "version": "1.1.0",
     "description": "Optional private backend, separate from public static cState API 2.1. Disabled by default; TESTMODE=true previews publication. Operator bearer scopes or named owner/editor/responder/viewer/agent roles are enforced on the server. The agent role creates asks, alerts and pages, reads only its own asks and alerts, /v1/status and the agent skills, and never answers, publishes or edits. Every signed-in principal reads /v1/skills; only control scope writes skills (body up to 3 MiB). Local sign-in uses revocable eight-hour HttpOnly SameSite=Strict cookies (Secure by default). Explicit trusted identity-proxy assertions are also optional. Worker bearer credentials only pull/report assigned probes. Record mutations require Idempotency-Key and current If-Match revisions; deduplication is retained for 24 hours. Ordinary JSON bodies are bounded to 128 KiB; imports/metrics 10 MiB, local mail 2 MiB, login/team 8 KiB, worker results 32 KiB. See docs/team-access-v7.md and docs/remote-workers-v7.md. The monitors scope adds, changes, runs and archives checks; the editor role has it, and control includes it. Exports, on-call and channels need control."
   },
   "servers": [
@@ -4623,6 +4623,303 @@
         "x-required-scope": "control"
       }
     },
+    "/v1/vendors": {
+      "get": {
+        "summary": "List ready vendor sources and the vendors you watch",
+        "responses": {
+          "200": {
+            "description": "Private response"
+          },
+          "400": {
+            "description": "Invalid fields"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "control"
+      },
+      "post": {
+        "summary": "Watch the status page of a vendor and run your own check next to it",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "id"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "A ready source, or your own slug with name and page."
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "page": {
+                    "type": "string",
+                    "description": "A status page made with Statuspage."
+                  },
+                  "component": {
+                    "type": "string"
+                  },
+                  "affected": {
+                    "type": "array",
+                    "maxItems": 100,
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "works": {
+                    "type": "string"
+                  },
+                  "broken": {
+                    "type": "string"
+                  },
+                  "check": {
+                    "type": "string",
+                    "description": "The address of your own check."
+                  },
+                  "expectStatus": {
+                    "type": "integer"
+                  },
+                  "public": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Private response"
+          },
+          "400": {
+            "description": "Invalid fields"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "No ready source with this id"
+          },
+          "409": {
+            "description": "Used as an upstream source, or the plan is full"
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/vendors/outages": {
+      "get": {
+        "summary": "Outages of vendors, also as CSV",
+        "parameters": [
+          {
+            "name": "month",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Private response"
+          },
+          "400": {
+            "description": "Invalid fields"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/vendors/{id}": {
+      "delete": {
+        "summary": "Stop watching a vendor",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Private response"
+          },
+          "400": {
+            "description": "Invalid fields"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/vendors/{id}/draft": {
+      "get": {
+        "summary": "Write the text of an incident about a vendor. Publishes nothing",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Private response"
+          },
+          "400": {
+            "description": "Invalid fields"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "x-required-scope": "control"
+      }
+    },
+    "/v1/quiet": {
+      "get": {
+        "summary": "List quiet times",
+        "responses": {
+          "200": {
+            "description": "Private response"
+          },
+          "400": {
+            "description": "Invalid fields"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          }
+        },
+        "x-required-scope": "read"
+      },
+      "post": {
+        "summary": "Start a quiet time: failed checks alert nobody and write no posts",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "monitors": {
+                    "type": "array",
+                    "maxItems": 1000,
+                    "items": {
+                      "type": "string"
+                    },
+                    "description": "Ids or names. Empty means all."
+                  },
+                  "minutes": {
+                    "type": "number",
+                    "minimum": 1,
+                    "maximum": 1440,
+                    "default": 30
+                  },
+                  "reason": {
+                    "type": "string",
+                    "maxLength": 200
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Private response"
+          },
+          "400": {
+            "description": "Invalid fields"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Monitor not found"
+          }
+        },
+        "x-required-scope": "write"
+      }
+    },
+    "/v1/quiet/{id}": {
+      "delete": {
+        "summary": "End a quiet time, check its monitors and list what is still down",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Private response"
+          },
+          "400": {
+            "description": "Invalid fields"
+          },
+          "401": {
+            "description": "Authentication required or expired."
+          },
+          "403": {
+            "description": "Insufficient role/scope."
+          },
+          "404": {
+            "description": "Not found"
+          }
+        },
+        "x-required-scope": "write"
+      }
+    },
     "/v1/upstreams": {
       "post": {
         "summary": "Ingest validated private upstream snapshots",
@@ -9005,6 +9302,98 @@
             "type": "string",
             "format": "date-time",
             "description": "Optional original resolution timestamp for completed incidents; immutable after resolution."
+          },
+          "works": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 1000,
+            "description": "What still works."
+          },
+          "broken": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 1000,
+            "description": "What does not work."
+          },
+          "workaround": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 1000,
+            "description": "What people can do now."
+          },
+          "nextUpdate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the next news comes."
+          },
+          "impactStart": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the problem began. Not later than the date of the post."
+          },
+          "impacts": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "notice",
+                "disrupted",
+                "down"
+              ]
+            },
+            "description": "A severity for each name in affected. The worst one is the severity of the post."
+          },
+          "seenAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the checks saw it."
+          },
+          "confirmedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When a person confirmed it."
+          },
+          "unconfirmed": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "falseAlarm": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Completes the incident. It does not count."
+          },
+          "places": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^\\d{1,3}/\\d{1,3}$",
+            "description": "Places that see the problem, such as 2/3."
           }
         }
       },
@@ -9077,6 +9466,98 @@
           "body": {
             "type": "string",
             "maxLength": 100000
+          },
+          "works": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 1000,
+            "description": "What still works."
+          },
+          "broken": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 1000,
+            "description": "What does not work."
+          },
+          "workaround": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 1000,
+            "description": "What people can do now."
+          },
+          "nextUpdate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the next news comes."
+          },
+          "impactStart": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the problem began. Not later than the date of the post."
+          },
+          "impacts": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "type": "string",
+              "enum": [
+                "notice",
+                "disrupted",
+                "down"
+              ]
+            },
+            "description": "A severity for each name in affected. The worst one is the severity of the post."
+          },
+          "seenAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the checks saw it."
+          },
+          "confirmedAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When a person confirmed it."
+          },
+          "unconfirmed": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "falseAlarm": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Completes the incident. It does not count."
+          },
+          "places": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^\\d{1,3}/\\d{1,3}$",
+            "description": "Places that see the problem, such as 2/3."
           }
         }
       },
@@ -9142,6 +9623,15 @@
               "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
             },
             "description": "Configured worker ids; empty uses local probes. Heartbeats cannot use workers."
+          },
+          "publish": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "ask",
+              "never"
+            ],
+            "description": "What a failed check does to the status page. New monitors ask."
           }
         }
       },

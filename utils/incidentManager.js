@@ -90,6 +90,9 @@ class IncidentManager {
 		const outputMode = this.getOutputMode(type, site);
 		const key = this.stateKey(type, site, outputMode);
 		await this.finishPending(key);
+		const places = [site, site.cstate, site.monitorbot];
+		const way = places.map(place => place?.publishModes?.[type]).find(Boolean) || places.map(place => place?.publish).find(Boolean) || this.config.publish || 'auto';
+		if (way === 'never' && outputMode !== 'incident') return;
 		if (Object.hasOwn(recordSections, outputMode) && !['incident', 'experiment'].includes(outputMode)) {
 			return this.writeOperationalRecord(type, title, description, site, outputMode);
 		}
@@ -98,35 +101,76 @@ class IncidentManager {
 			return this.createOrUpdateInformationalIssue(type, title, description, severity, site, outputMode);
 		}
 		const previous = this.state[key] || {};
+		// A person said that this is a false alarm. It stays so until the checks pass again.
+		if (previous.denied || way === 'never' && !previous.incidentCreated) return;
 		// A notice is a warning, such as a certificate that ends soon. The site works, so a notice never counts towards an outage.
 		const warning = this.normalizeIncidentSeverity(severity) === 'notice';
 		const state = { ...previous, consecutiveFailures: (previous.consecutiveFailures || 0) + 1, outageFailures: warning ? 0 : (previous.outageFailures ?? previous.consecutiveFailures ?? 0) + 1, lastFailure: Date.now(), updates: [...(previous.updates || [])] };
 		const now = new Date().toISOString();
 		const initialDelay = Math.max(1, this.config.initialDelay || 1);
+		delete state.okSince;
+		state.seenAt = previous.seenAt || (state.incidentCreated ? undefined : now);
+		state.about = { name: site.name, type, title, detail: description };
 		if (!state.incidentCreated && state.consecutiveFailures >= initialDelay) {
-			state.incidentId = this.newRecordId(type, site);
-			state.initialIncidentDate = now;
-			state.incidentFile = `content/issues/${now.slice(0, 10)}-${state.incidentId}.md`;
 			state.severity = this.normalizeIncidentSeverity(severity);
-			state.updates = [this.formatIncidentUpdate(this.config.incidentMessages.initial
-				.replace('{{type}}', () => type).replace('{{site.name}}', () => site.name), now)];
-			state.incidentCreated = true;
-			return this.publish(key, state, this.generateIncidentMarkdown(state.incidentId, title,
-				this.formatIncidentUpdates(state), state.severity, now, false, null, site), state.incidentFile, true, this.publication(state.incidentId, title, site, 'incident', 'incident', 'active', state.severity));
+			if (way === 'ask') { state.waiting = true; this.state[key] = state; return this.saveState(); }
+			if (!warning) state.unconfirmed = true;
+			return this.openIncident(key, state, type, title, site);
 		}
 		if (state.incidentCreated && warning && state.severity === 'down') {
 			state.severity = 'notice';
 			return this.publish(key, state, this.generateIncidentMarkdown(state.incidentId, title,
-				this.formatIncidentUpdates(state), 'notice', state.initialIncidentDate, false, null, site), state.incidentFile, false, this.publication(state.incidentId, title, site, 'incident', 'incident', 'active', 'notice'));
+				this.formatIncidentUpdates(state), 'notice', state.initialIncidentDate, false, null, site, state), state.incidentFile, false, this.publication(state.incidentId, title, site, 'incident', 'incident', 'active', 'notice'));
 		}
 		if (state.incidentCreated && state.outageFailures >= this.config.escalationThreshold && state.severity !== 'down') {
 			this.prependIncidentUpdate(state, this.config.incidentMessages.escalated, now);
 			state.severity = 'down';
 			return this.publish(key, state, this.generateIncidentMarkdown(state.incidentId, title,
-				this.formatIncidentUpdates(state), 'down', state.initialIncidentDate, false, null, site), state.incidentFile, false, this.publication(state.incidentId, title, site, 'incident', 'incident', 'active', 'down'));
+				this.formatIncidentUpdates(state), 'down', state.initialIncidentDate, false, null, site, state), state.incidentFile, false, this.publication(state.incidentId, title, site, 'incident', 'incident', 'active', 'down'));
 		}
 		this.state[key] = state;
 		this.saveState();
+	}
+
+	async openIncident(key, state, type, title, site) {
+		const now = new Date().toISOString();
+		state.incidentId = this.newRecordId(type, site);
+		state.initialIncidentDate = now;
+		state.incidentFile = `content/issues/${now.slice(0, 10)}-${state.incidentId}.md`;
+		state.updates = [this.formatIncidentUpdate(this.config.incidentMessages.initial
+			.replace('{{type}}', () => type).replace('{{site.name}}', () => site.name), now)];
+		state.incidentCreated = true;
+		delete state.waiting;
+		return this.publishIncident(key, state, title, null, state, true, site);
+	}
+
+	// Publishes the document of an incident as `state` describes it. `resolvedWhen` is null while it is open.
+	publishIncident(key, state, title, resolvedWhen, nextState, create, site) {
+		return this.publish(key, nextState, this.generateIncidentMarkdown(state.incidentId, title, this.formatIncidentUpdates(state), state.severity, state.initialIncidentDate, !!resolvedWhen, resolvedWhen, site, state),
+			state.incidentFile, create, this.publication(state.incidentId, title, site, 'incident', 'incident', resolvedWhen ? 'completed' : 'active', state.severity));
+	}
+
+	// The incidents that wait for the word of a person, by their key: open and not confirmed, or not public yet.
+	questions() {
+		return Object.fromEntries(Object.entries(this.state).filter(([, state]) => state.waiting || state.incidentCreated && state.unconfirmed)
+			.map(([key, state]) => [key, { ...state.about, waiting: !!state.waiting }]));
+	}
+
+	// A person confirms what the checks see, or calls it a false alarm.
+	async decide(key, yes) {
+		await this.finishPending(key);
+		const previous = this.state[key];
+		if (!previous?.waiting && !previous?.unconfirmed) return;
+		const { unconfirmed: _, ...state } = previous, now = new Date().toISOString(), { name, type, title } = previous.about, site = { name };
+		state.updates = [...(previous.updates || [])];
+		if (yes) {
+			state.confirmedAt = now;
+			return previous.waiting ? this.openIncident(key, state, type, title, site) : this.publishIncident(key, state, title, null, state, false, site);
+		}
+		const denied = { denied: true };
+		if (previous.waiting) { this.state[key] = denied; return this.saveState(); }
+		state.falseAlarm = true;
+		return this.publishIncident(key, state, title, now, denied, false, site);
 	}
 
 	async resolveIncidentIfExisting(type, site) {
@@ -140,12 +184,19 @@ class IncidentManager {
 			if (previous.record?.state === 'active') return this.writeOperationalRecord(type, `${site.name} update completed`, 'Checks are passing again.', site, mode, true);
 		} else if (mode === 'incident' && previous.incidentCreated) {
 			if (!previous.incidentFile || !previous.initialIncidentDate) throw new Error('Open incident state has no path/date; inspect incident_state.json before resolving it.');
-			const now = new Date().toISOString();
+			// One good check is not the end. The page says so only when the checks pass for some time. The end is then the first good check.
+			const hold = this.config.clearAfter ?? 120000, interval = site.interval || this.config.checkInterval || 0, since = previous.okSince;
+			if (interval < hold && (!since || Date.now() - since < hold)) {
+				if (!since) { this.state[key] = { ...previous, okSince: Date.now() }; this.saveState(); }
+				return;
+			}
+			const now = new Date(since || Date.now()).toISOString();
 			const state = { ...previous, updates: [...(previous.updates || [])] };
+			delete state.unconfirmed;
 			this.prependIncidentUpdate(state, this.config.incidentMessages.resolved.replace('{{site.name}}', () => site.name), now);
 			return this.publish(key, {}, this.generateIncidentMarkdown(state.incidentId,
 				`${site.name} is back online!`, this.formatIncidentUpdates(state), state.severity,
-				state.initialIncidentDate, true, now, site), state.incidentFile, false, this.publication(state.incidentId, `${site.name} is back online!`, site, 'incident', 'incident', 'completed', state.severity));
+				state.initialIncidentDate, true, now, site, state), state.incidentFile, false, this.publication(state.incidentId, `${site.name} is back online!`, site, 'incident', 'incident', 'completed', state.severity));
 		}
 		// A passing probe breaks the consecutive-failure streak even before any
 		// document exists, and ends informational/completed-record cycles.
@@ -161,8 +212,12 @@ class IncidentManager {
 		date,
 		resolved,
 		resolvedWhen,
-		site
+		site,
+		state = {}
 	) {
+		// Who saw the problem, and who confirmed it.
+		const stamps = ['seenAt', 'confirmedAt'].filter(name => state[name]).map(name => `\n${name}: ${state[name]}`).join('')
+			+ ['unconfirmed', 'falseAlarm'].filter(name => state[name]).map(name => `\n${name}: true`).join('') + (state.falseAlarm ? '\ninformational: true' : '');
 		const resolvedWhenLine = resolvedWhen
 			? `\nresolvedWhen: ${this.formatDateValue(resolvedWhen)}`
 			: '';
@@ -175,7 +230,7 @@ affected:
   - ${this.formatYamlString(site.name)}
 id: ${this.formatYamlString(id)}
 section: issue
-automated: true
+automated: true${stamps}
 ---
 
 ${description}`;

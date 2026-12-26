@@ -29,6 +29,16 @@ export function fixTask({ signal, findings, notes, instructions }) {
     instructions ? 'More from the owner: ' + clip(instructions, 2000) : ''].filter(Boolean).join('\n\n');
 }
 
+// For a check that fails.
+export function checkTask({ check, notes, instructions }) {
+  const one = value => clip(value, 200).replace(/\s+/g, ' ');
+  return [`A check of this project fails: ${one(check.name)}. Find the cause in this repository and fix it.`, ground,
+    'The check that fails:\n' + fence([`${one(check.name)} (${check.type || 'check'})`, check.target && 'Address: ' + clip(check.target, 300), check.reason && 'What the check says: ' + clip(check.reason, 500)].filter(Boolean).join('\n')),
+    'If the project has a file that says how it runs (for example docs/how-it-runs.md), read it first. Then look at the newest changes. The runner adds them below.',
+    notes ? 'Notes from the owner about this repository:\n' + fence(clip(notes, 2000)) : '', instructions ? 'More from the owner: ' + clip(instructions, 2000) : '',
+    'End your last message with these three lines, each on one line and in plain words:\nCAUSE: what broke and why\nFIX: what you changed\nPAGE: one or two sentences for the customers on the status page: what does not work for them now. Your change is not live yet, so never say that it works again or is fixed. No names of files, no technical words, no promise of a time'].filter(Boolean).join('\n\n');
+}
+
 export function repairTask({ packages, instructions }) {
   return [`A dependency update broke a check of this project. Repair the code so it works with the new version.`, ground,
     'The packages that changed:\n' + fence(packages.map(item => `${item.name} ${item.from} -> ${item.to} (${item.ecosystem})`).join('\n')),

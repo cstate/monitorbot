@@ -6,14 +6,58 @@ export const recordSections = Object.freeze({ incident: 'issues', experiment: 'e
   'release-note': 'release-notes', changelog: 'changelog', roadmap: 'roadmap',
   'eval-report': 'evals', 'agent-run': 'agent-runs', decision: 'decisions', 'research-note': 'research' });
 const fields = ['id', 'recordType', 'kind', 'title', 'date', 'state', 'severity', 'pin', 'affected', 'summary', 'body', 'scheduledStart', 'scheduledEnd', 'resolvedAt'];
+// What a post can say in fixed places. All of it is optional, so an old post stays valid.
+const factNames = ['works', 'broken', 'workaround', 'nextUpdate', 'impactStart', 'impacts', 'seenAt', 'confirmedAt', 'unconfirmed', 'falseAlarm', 'places'];
 const slug = /^[a-z0-9][a-z0-9-]{0,79}$/;
 function string(value, name, max, empty = false) {
   requireValue(typeof value === 'string' && value.length <= max && (empty || value.trim().length > 0) && !value.includes('\0'), `${name} must be a string of at most ${max} characters.`);
   return value;
 }
+function factsOf(value, incident, date, affected) {
+  const made = {};
+  for (const key of factNames) {
+    const one = value[key];
+    // Null, an empty text and false take a fact away.
+    if (!one) continue;
+    requireValue(incident, `${key} belongs to an incident.`);
+    if (['works', 'broken', 'workaround'].includes(key)) string(one, key, 1000);
+    else if (['unconfirmed', 'falseAlarm'].includes(key)) requireValue(typeof one === 'boolean', `${key} must be boolean.`);
+    else if (key === 'places') requireValue(typeof one === 'string' && /^\d{1,3}\/\d{1,3}$/.test(one), 'places is a text such as 2/3.');
+    else if (key === 'impacts') {
+      requireValue(typeof one === 'object' && !Array.isArray(one), 'impacts gives a severity to each component.');
+      for (const [name, severity] of Object.entries(one)) {
+        requireValue(affected.includes(name), `impacts names ${name}, but affected does not.`);
+        requireValue(['notice', 'disrupted', 'down'].includes(severity), 'A severity in impacts is notice, disrupted or down.');
+      }
+      if (!Object.keys(one).length) continue;
+    } else {
+      requireValue(typeof one === 'string' && /^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/.test(one) && Number.isFinite(Date.parse(one)), `${key} must be an ISO timestamp with timezone.`);
+      requireValue(key !== 'impactStart' || Date.parse(one) <= Date.parse(date), 'impactStart is the start of the problem. It cannot be later than the post.');
+    }
+    made[key] = one;
+  }
+  return made;
+}
+// Where each update of the text ends (in bytes), and its time. An update is new text after the old text. Any other change of the text starts again.
+function marksOf(previous, body, now) {
+  const old = previous?.body || '', known = previous?.marks || [];
+  if (previous?.recordType !== 'incident' || previous.file || !old.trim() || body.includes('{{<') || !body.startsWith(old)) return [];
+  if (!body.slice(old.length).trim()) return known;
+  return [...(known.length ? known : [{ at: previous.date, end: Buffer.byteLength(old) }]), { at: now, end: Buffer.byteLength(body) }];
+}
+// The text with the time of each update, as the status page reads it.
+function markedBody(record) {
+  if (!record.marks?.length) return record.body;
+  const bytes = Buffer.from(record.body); let made = '', from = 0;
+  for (const { at, end } of record.marks) {
+    if (end < from || end > bytes.length) return record.body;
+    made += `${from ? '\n\n' : ''}${bytes.subarray(from, end).toString().trim()} {{< track "${at}" >}}`; from = end;
+  }
+  return made + bytes.subarray(from).toString();
+}
 export function normalizeRecord(input, previous, forcedType) {
   requireValue(input && typeof input === 'object' && !Array.isArray(input), 'Expected a JSON object.');
-  requireValue(Object.keys(input).every(key => fields.includes(key)), 'Unknown record field.');
+  requireValue(Object.keys(input).every(key => fields.includes(key) || factNames.includes(key)), 'Unknown record field.');
   const type = previous?.recordType || forcedType || input.recordType || 'incident';
   requireValue(Object.hasOwn(recordSections, type), 'Unsupported recordType.');
   requireValue(!input.recordType || input.recordType === type, 'recordType cannot change.');
@@ -40,12 +84,15 @@ export function normalizeRecord(input, previous, forcedType) {
     requireValue([value.scheduledStart,value.scheduledEnd].every(v=>typeof v==='string'&&/T.*(?:Z|[+-]\d\d:\d\d)$/.test(v)&&Number.isFinite(Date.parse(v)))&&Date.parse(value.scheduledEnd)>Date.parse(value.scheduledStart),'Maintenance end must follow start, with explicit timezones.');
     Object.assign(window,{scheduledStart:value.scheduledStart,scheduledEnd:value.scheduledEnd});
   }
-  return { ...window, id, recordType: type, kind: string(value.kind ?? type, 'kind', 80),
-    title: string(value.title, 'title', 300), date, state, severity, pin: value.pin ?? false,
+  const facts = factsOf(value, type === 'incident', date, affected), updatedAt = new Date().toISOString(), marks = marksOf(previous, String(value.body ?? ''), updatedAt);
+  // The worst part gives the whole post its severity.
+  const worst = ['down', 'disrupted', 'notice'].find(one => Object.values(facts.impacts || {}).includes(one)) || severity, ends = facts.falseAlarm ? 'completed' : state;
+  return { ...window, ...facts, ...(marks.length ? { marks } : {}), id, recordType: type, kind: string(value.kind ?? type, 'kind', 80),
+    title: string(value.title, 'title', 300), date, state: ends, severity: worst, pin: value.pin ?? false,
     affected: [...new Set(affected)], summary: string(value.summary ?? '', 'summary', 2000, true),
     body: string(value.body ?? '', 'body', 100000, true), revision: (previous?.revision || 0) + 1,
-    updatedAt: new Date().toISOString(),
-    resolvedAt: type === 'incident' && state !== 'active' ? (previous?.resolvedAt || input.resolvedAt || new Date().toISOString()) : null,
+    updatedAt,
+    resolvedAt: type === 'incident' && ends !== 'active' ? (previous?.resolvedAt || input.resolvedAt || updatedAt) : null,
     // A post that was in the site before Monitor. Only setup/site.js sets these.
     ...(previous?.file ? { file: previous.file, front: previous.front || {} } : {}) };
 }
@@ -56,6 +103,8 @@ export function recordMarkdown(record) {
   if (record.recordType === 'incident') {
     frontmatter.section = 'issue'; frontmatter.resolved = record.state !== 'active';
     if(['maintenance','announcement'].includes(record.kind)){frontmatter.informational=true;frontmatter.resolved=true;}
+    for(const key of factNames)if(record[key])frontmatter[key]=record[key];
+    if(record.falseAlarm)frontmatter.informational=true;
     if(record.scheduledStart)Object.assign(frontmatter,{scheduledStart:record.scheduledStart,scheduledEnd:record.scheduledEnd});
     if (record.resolvedAt) frontmatter.resolvedWhen = record.resolvedAt;
   } else {
@@ -64,7 +113,7 @@ export function recordMarkdown(record) {
   // The date and the unknown settings stay as the person wrote them.
   Object.assign(frontmatter, record.front);
   // JSON is valid YAML frontmatter and cannot be escaped by a quoted title or newline.
-  return `---\n${JSON.stringify(frontmatter, null, 2)}\n---\n\n${record.body}\n`;
+  return `---\n${JSON.stringify(frontmatter, null, 2)}\n---\n\n${markedBody(record)}\n`;
 }
 export function contentPath(record) {
   if (record.file) return record.file;

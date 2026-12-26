@@ -85,7 +85,7 @@ A signal can carry `count`, `size` (bytes), `age` (seconds), `seconds` and `log`
 
 ## Posts from checks
 
-These settings are for the server of a status page (MonitorBot).
+These settings are for the server of a status page (MonitorBot), on Node and in Rust.
 
 - `publish` says what a failed check does to the page: `auto` posts at once and says "Nobody has confirmed it yet". `ask` asks you first, as an approval. `never` posts nothing. Set it for all monitors or for one. Monitors from before keep `auto`. New ones start with `ask`.
 - `clearAfter` is how long the checks must pass before the incident ends, in milliseconds. The default is 120000.
@@ -94,6 +94,8 @@ These settings are for the server of a status page (MonitorBot).
 - `POST /v1/quiet` with `monitors`, `minutes` and `reason` starts a quiet time. `DELETE /v1/quiet/<id>` ends it and lists what is still down. The engine has it too.
 
 ## Vendors
+
+The server of a status page has this, on Node and in Rust.
 
 - `GET /v1/vendors` lists the ready sources and the vendors you watch.
 - `POST /v1/vendors` with `{"id": "github"}` starts to watch one. `component`, `affected`, `works`, `broken`, `check` and `public` are optional. Another vendor needs `name` and `page`, and its page must be made with Statuspage.

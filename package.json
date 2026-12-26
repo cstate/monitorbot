@@ -1,6 +1,6 @@
 {
   "name": "cstate-monitorbot",
-  "version": "1.1.0-dev.0",
+  "version": "1.1.0",
   "main": "index.js",
   "type": "module",
   "scripts": {

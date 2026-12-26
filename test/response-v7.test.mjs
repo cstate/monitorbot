@@ -71,7 +71,7 @@ test('scheduled maintenance reminder/start/end uses distinct customer events, tr
 test('probe publication acknowledgements notify subscribers only after the incident threshold, then escalation and recovery',async t=>{
  const st=store(t),site={id:'api',name:'API',url:'http://localhost/'};const delivered=[],subscribers=new Subscribers({store:st,dryRun:false,config:{enabled:true,siteURL:'http://localhost/',email:true},deliver:async n=>delivered.push(n)});
  await subscribers.managed({channel:'email',email:'reader@example.test',consent:true});const events=new EventDispatcher({store:st,dryRun:false,subscribers});let healthy=false;
- const config={monitors:[{...site,type:'http'}],initialDelay:2,escalationThreshold:3,incidentMessages:{initial:'Failed {{site.name}}',escalated:'Still failed',resolved:'Recovered {{site.name}}'}};
+ const config={monitors:[{...site,type:'http'}],initialDelay:2,escalationThreshold:3,clearAfter:0,incidentMessages:{initial:'Failed {{site.name}}',escalated:'Still failed',resolved:'Recovered {{site.name}}'}};
  const files=[],runtime=new MonitorRuntime({store:st,config,events,checks:{http:async()=>publishProbe(site,'http-status',async()=>{if(!healthy)throw new Error('offline');},{dryRun:false,incidentManager:new IncidentManager({config,stateDirectory:st.directory,deployer:{async deploy(content,file){files.push({content,file});}},newId:()=> 'one'})})}});
  await runtime.run();await subscribers.flush();assert.equal(files.length,0);assert.equal(delivered.length,0);
  await runtime.run();await subscribers.flush();assert.equal(delivered.length,1);assert.equal(delivered[0].event.state,'active');

@@ -1,6 +1,13 @@
 # Changelog
 
-## Unreleased Alerts you can trust — 2026-12-25
+## 1.1.0 — 2026-12-26
+
+The first release with programs for Mac and Linux. MonitorBot on Node and in Rust have the same functions and state files.
+
+- MonitorBot on Node now also has everything for status pages, vendors, quiet times and **Let an agent look** from "Alerts you can trust".
+- Fixed in Rust: with remote workers, a monitor with `publish: ask` now asks you. Before, no question came and no post appeared.
+
+### Alerts you can trust — 2026-12-25
 
 - New: vendors (`/v1/vendors`). 27 large services have a ready source. Your own check runs next to their status page: "We saw it at 14:02. They posted at 14:41." It writes the post for you and exports the outages of a month as CSV.
 - New for status pages: a check can ask before it writes a post (`publish`: `auto`, `ask` or `never`). The question is an approval, so it reaches your phone. A post that nobody confirmed says so, and "no" makes it a false alarm that does not count. Monitors that you add now ask first. Checks that were there keep `auto`.
@@ -12,7 +19,7 @@
 - New in the engine: monitors that depend on another one, one alert when most monitors fail, rings only when a fault lasts, a weekly quiet test of each channel, and rules for the result of a job. See [engine/README.md](engine/README.md#alerts).
 - Changed: an alert of a monitor is a normal message first. It gets loud after 2 minutes. `ringAfter: 0` brings the old way back.
 
-## Unreleased MonitorBot in Rust — 2026-12-24
+### MonitorBot in Rust — 2026-12-24
 
 - New: `cstate-monitor bot`, the whole MonitorBot in Rust, without Node. It has the same commands, settings, API and state files, so one version can take over from the other. See [engine/README.md](engine/README.md#monitorbot-in-rust). MonitorBot on Node stays.
 - The cState app for the Mac runs the Rust version for Security and for status pages from a git repository. It needs no Node.js any more.
@@ -27,7 +34,7 @@
 - Fixed: a certificate check works for an IP address, and a timeout with a fraction works.
 - Fixed: a Statuspage source with a wrong component no longer takes the first one. News feeds with several links per entry are read.
 
-## Unreleased Security and git pages on a Mac — 2026-12-24
+### Security and git pages on a Mac — 2026-12-24
 
 - The cState app for the Mac runs this server itself, for Security and for status pages from a git repository. You install and configure nothing.
 - `MONITORBOT_SITE_ADOPT=true` reads the systems and the posts of a cState site that exists already. An edit changes the file of the post and keeps its date and its other settings. `MONITORBOT_SITE_PULL=true` also gets new commits.
@@ -36,11 +43,11 @@
 - Fewer false alarms: SQL that is built from a variable is no longer a finding. SQL that is built from request input is. A secret in test code is low.
 - A scan of a large repository no longer blocks the server, and leaves out files after 1 GB.
 
-## Unreleased new license — 2026-12-24
+### New license — 2026-12-24
 
 - cState Monitor, with the engine, now has the MPL-2.0 license in place of MIT and ISC. If you pass on a changed version, you share the files that you changed. A copy that you got under MIT keeps it.
 
-## Unreleased cState Monitor engine — 2026-12-24
+### CState Monitor engine — 2026-12-24
 
 - New: `engine/`, a program in Rust that runs monitors on a Mac or a Linux server without Node. The Mac app brings it. It keeps everything in one SQLite file. See [engine/README.md](engine/README.md).
 - It checks websites, ports, ping, DNS, certificates, UDP and jobs that report in, opens incidents and sends alerts to the same channels.
@@ -49,7 +56,7 @@
 - An update keeps the options of the service, such as `--public-only`. `service install --reset` removes them.
 - A copy of a monitor starts paused, as in MonitorBot. `add --type ssl` obeys `--every`. An answer to a request says `canApprove: false`.
 
-## Unreleased on-call removal and Console inbox — 2026-12-24
+### On-call removal and Console inbox — 2026-12-24
 
 - `DELETE /v1/oncall/members/{id}` removes a person from every schedule and escalation. It answers 409 when a schedule would have nobody on call.
 - `DELETE /v1/oncall/schedules/{id}` removes a schedule with its routes and cover requests. It answers 409 while an open page uses it.
@@ -59,12 +66,12 @@
 - The Console has an Inbox with approvals, alerts and device alerts. Approve or deny with an optional reason, and acknowledge or resolve alerts.
 - The Console can add, test, change, turn off and delete notification channels, and read, upload and delete agent skills. On-call gets a list of people, with Delete, and Delete schedule, Decline and Withdraw.
 
-## Unreleased monitors for editors — 2026-12-23
+### Monitors for editors — 2026-12-23
 
 - New scope `monitors`: add, change, run, pause and archive checks. The `editor` role has it now. A `control` token includes it. Exports with secrets, on-call and channels still need `control`.
 - cState Cloud can name the person behind a request with a signed header, `X-CState-Person`. MonitorBot then shows that name in timelines and pages. The person never gets more rights than the token.
 
-## Unreleased alerts API — 2026-12-23
+### Alerts API — 2026-12-23
 
 - `POST /v1/alerts` sends an alert from a script, a server or an agent to your cState inbox. An `agent` token is enough. See [docs/alerts-v7.md](docs/alerts-v7.md).
 - Five levels: `quiet`, `normal`, `time-sensitive`, `critical` and `alarm`. The last three can repeat until somebody acknowledges the alert.
@@ -73,14 +80,14 @@
 - With `MONITORBOT_ALERT_EVENTS=all`, chat channels get these alerts too. Add `-alerts` to leave them out.
 - Update cState Cloud before MonitorBot. An older Cloud refuses the new events.
 
-## Unreleased notification channels in the apps — 2026-12-23
+### Notification channels in the apps — 2026-12-23
 
 - You can add Slack, Discord, Teams, Google Chat, Telegram, Mattermost, ntfy and signed webhooks in the iPhone and Mac apps. The API is `/v1/connectors`. See [Chat alerts](README.md#chat-alerts).
 - MonitorBot sends a test message before it saves an address. Addresses and tokens are encrypted and never returned. It refuses private addresses, unless `MONITORBOT_CONNECTORS_PRIVATE=true`.
 - With cState Cloud connected, incidents and checks that fail or recover also become notifications on your devices. Update cState Cloud before MonitorBot.
 - **Back up** the new file `connectors.key` in the state directory, together with `api-state.json`.
 
-## Unreleased safety review — 2026-12-23
+### Safety review — 2026-12-23
 
 **Changed behavior. Read these before you update:**
 
@@ -120,7 +127,7 @@
 - Mail to subscribers goes out at 10 a second (`MONITORBOT_SUBSCRIBER_BATCH`). Before, it was 5.
 - JSON checks from Uptime Kuma compare as text, as Uptime Kuma does, and keep their comparison.
 
-## Unreleased AI threats — 2026-12-23
+### AI threats — 2026-12-23
 
 - New **Threats** tab in Security. It lists 26 threats, most of them easier for attackers with AI. It says which are open here, and shows at most three things to do first. Each threat has steps with the time they take, what they stop and how to check them. Routes: [docs/security-v7.md](docs/security-v7.md#threats).
 - **Who can reach it** sorts websites, open ports and devices into Everyone, Only you and Off. cState tries the ports of each server from outside, because Docker opens ports past ufw. What it cannot prove stands apart.
@@ -131,7 +138,7 @@
 - `ip_gate` takes `minutes: null` (a person ends it). Rules cannot use it. A finding carries `threat`, and `GET /v1/security/findings` takes `threat`.
 - `collector.sh` also reports the key exchanges of SSH. Copy it to your servers again to get this check there.
 
-## Unreleased chat alerts — 2026-12-23
+### Chat alerts — 2026-12-23
 
 - Chat alerts now go to Discord, Telegram, Microsoft Teams, Google Chat, Mattermost and ntfy as well as Slack, with the same content, order and retry rules. Each has a short setting, for example `MONITORBOT_DISCORD_WEBHOOK_URL`. See [Chat alerts](README.md#chat-alerts).
 - New event groups: `checks`, `incidents`, `pages`, `devices`, `asks`, `security` and `all`. `MONITORBOT_ALERT_EVENTS` chooses them for the short settings; `events` of a target takes them too. Without a choice, a channel gets all of them, with findings of high and critical severity. `-asks` leaves a group out, and `MONITORBOT_ALERT_SEVERITY` changes the severity.
@@ -141,7 +148,7 @@
 - **Changed:** Discord, Teams and Google Chat targets without `events` no longer get `monitor.run.completed`. An invalid one is turned off with a log line; before, it stopped the server at startup. After 8 failed attempts the message is dropped; before, it stayed in the queue.
 - **Changed:** on-call pages from security scans name `cState Security` as their agent.
 
-## Unreleased security scanning — 2026-12-15
+### Security scanning — 2026-12-15
 
 - New module: MonitorBot watches code repositories for security problems. Off by default; set `MONITORBOT_SECURITY_ENABLED=true`. Contract and routes: [docs/security-v7.md](docs/security-v7.md). Plan: `cstate-pages/plans/023-cstate-security.md`.
 - Advisory watch: lockfiles (npm, pnpm, Yarn, Composer, Bundler, Poetry, uv, pip requirements, Go, Cargo, Swift Package Manager) are parsed as text. OSV, EPSS and CISA KEV are asked about every stored package every 30 minutes. No push is needed.
@@ -162,14 +169,14 @@
 - Console: the repository sheet adds the GitHub App choice, pull request checks with the fail level and AI review, and fix pull requests; recent scans list pull request checks; a finding can open a fix pull request.
 - Not in this release: hosted runner.
 
-## Unreleased safety fixes — 2026-12-15
+### Safety fixes — 2026-12-15
 
 - A full subscriber queue (10,000 messages) no longer blocks publishing. Before, a queue full of failed messages made `POST /v1/records` and the automatic incident records return 503 `Subscriber delivery queue is full.` until someone edited `api-state.json`. Now MonitorBot drops the oldest failed messages first, then the oldest queued ones, and logs one warning a minute. The record is published and the notices that fit are queued.
 - A subscriber message that fails its 5 attempts keeps `status: "failed"` and gets a `failedAt` time. It is removed 7 days later. Failed messages stored before this change count from their last attempt.
 - A full idempotency journal (10,000 entries) no longer blocks publishing. Before, `POST /v1/records`, the other record writes and signed webhook runs returned 503 `Idempotency capacity reached; retry after older entries expire.` until entries expired after 24 hours. Now MonitorBot drops the oldest entries first (unfinished webhook runs last) and logs one warning a minute. A retry that reuses a dropped key counts as a new request.
 - A signup confirmation can drop failed messages but never queued notices. If only queued messages are left, the signup returns 503 and nothing is stored.
 
-## Unreleased safety fixes — 2026-12-14
+### Safety fixes — 2026-12-14
 
 - Only `TESTMODE=false` (or `testMode: false` in the JSON file) turns live mode on. `0`, `no`, `off` and typos now keep dry run and log a warning. **If you went live with one of those values, set `TESTMODE=false`.**
 - `monitorbot doctor` reports the `dryRun` value the server would use, including the JSON file.
@@ -178,33 +185,33 @@
 - A JSON `sslMonitor` block without `expirationThresholdDays` uses 14 days instead of failing every SSL check.
 - An SSL monitor now uses its own `expirationThresholdDays` (the "Warn before expiry" field in the console). Before, only the global value counted. A value that is not a number of 0 or more falls back to the global value, then to 14.
 
-## Unreleased agent skills — 2026-12-12
+### Agent skills — 2026-12-12
 
 - MonitorBot holds agent skills for its environment: one folder for each skill with a `SKILL.md` at its root. `GET /v1/skills` and `GET /v1/skills/{slug}` serve them to every signed-in principal, including the viewer and agent roles. `PUT` and `DELETE /v1/skills/{slug}` need the owner role or the `control` scope.
 - `MONITORBOT_SKILLS` (default on; `off`, `false` or `0` is the opt-out), `MONITORBOT_SKILLS_DIR` (default `skills` inside the state directory) and `MONITORBOT_ENVIRONMENT` (optional label).
 - Limits: 1 to 40 UTF-8 text files, 256 KB for each file, 1 MB for each skill, at most 4 path levels. Symlinks are refused. Hidden files are refused on write and ignored on read. Nothing outside the skills folder is served.
 - `/v1/auth/capabilities` and the `/v1/status` capabilities report `skills`.
 
-## Unreleased Slack alerts — 2026-12-07
+### Slack alerts — 2026-12-07
 
 - `MONITORBOT_SLACK_WEBHOOK_URL` posts check failures, recoveries and incident opened, updated, reopened and resolved events to a Slack channel. Messages use Block Kit with a plain-text fallback and show the service, state, time, severity and an incident or status-page link.
 - Slack targets keep message order, retry server errors and timeouts up to 8 times, honor `Retry-After`, and drop 4xx answers with a log line. An invalid URL or a full outbox turns Slack off or skips the message; checks never fail because of Slack. Logs never include the webhook URL.
 - `monitorbot slack-test` sends a test message. `monitorbot doctor` reports `slackWebhook` when the URL is set.
 - Outbox items for removed targets no longer take batch slots from other targets.
 
-## Unreleased dashboard icon and disclosure polish — 2026-11-01
+### Dashboard icon and disclosure polish — 2026-11-01
 
 - Applied self-hosted Phosphor Regular icons to navigation and actions, with explicit monitor-detail chevrons and trailing native-disclosure chevrons throughout the console.
 - Unified action pills and 44px targets, improved narrow table/phone row alignment, and kept exact observation timestamps available alongside readable relative ages. Ages continue advancing while the console stays open.
 - Retained native disclosure keyboard behavior, reduced motion, light/dark contrast, existing scopes and the private API boundary. The Astro brand page now documents icon sizes, labels and disclosure behavior.
 
-## Unreleased workflow correctness — 2026-10-31
+### Workflow correctness — 2026-10-31
 
 - Public uptime honors each remote observation's maximum gap instead of filling missing intervals with healthy values.
 - Reject worker/local execution switches while a monitoring incident cycle is open; completed remote cycles are cleared when the switch is accepted.
 - Reject results for superseded probe definitions, issue fresh assignments and hold monitor edits/archives while prepared publications finish. Added handoff, restart, gap and replay regressions.
 
-## Unreleased dashboard follow-up — 2026-10-31
+### Dashboard follow-up — 2026-10-31
 
 - Applied the exact cState identity, ember actions, adaptive light/dark colors and compact desktop sidebar to the web console; phone navigation retains its native View selector.
 - Separated connection entry from the authenticated workspace. Disconnected users no longer see unusable monitor/navigation/export controls. Added explicit connecting/error/retry states, field focus and token disconnect; existing local sign-in, capabilities and scopes remain.
@@ -212,7 +219,7 @@
 - Collapse completed connection setup, retain one refresh action per view and show Last check on mobile.
 - Preserve requested cover status for read-only viewers. Native cState apps remain clients of the MonitorBot CLI/service.
 
-## Unreleased operator design repairs — 2026-10-30
+### Operator design repairs — 2026-10-30
 
 - Active incidents lead the searchable/filterable record stream. Errors appear beside their fields with visible recovery and preserved input.
 - Mobile views retain full monitor states/actions, subscriber/metric fields and shift schedule identity; navigation has a native view selector and URL state. Loaded-state age and refresh are explicit.

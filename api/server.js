@@ -44,7 +44,7 @@ async function body(req, max, parse = true, contentType = /^application\/json(?:
   const raw = Buffer.concat(chunks);
   return { raw, parsed: parse ? parseJson(raw) : null };
 }
-export function createApiServer({ config, records, runtime, store, oncall, components, siteDesign, subscribers, publicMetrics, coordination, maintenance, slack, upstreams, team, workers, asks, skills, security, devices, connectors, limits, alerts }) {
+export function createApiServer({ config, records, runtime, store, oncall, components, siteDesign, subscribers, publicMetrics, coordination, maintenance, slack, upstreams, vendors, team, workers, asks, skills, security, devices, connectors, limits, alerts }) {
   requireValue(Array.isArray(config.tokens || []),'API tokens must be an array.');
   const tokens = (config.tokens || []).map((t,i)=>({...t,id:t.id || `token-${i+1}`,scopes:t.role?roles[t.role]:t.scopes}));
   requireValue((tokens.length || config.team?.enabled || config.team?.proxy?.enabled) && tokens.every(t => typeof t.token === 'string' && t.token.length >= 32 &&
@@ -219,7 +219,7 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
       }
       if (req.method === 'GET' && pathname === '/v1/limits') return send(res, 200, { limits: limits.get(), usage: { monitors: runtime.monitors.length, security_repos: security ? security.repoCount() : 0 } });
       // Security routes check their own scopes: reading needs "security", changes also need "admin".
-      const scope = /^\/v1\/security(?:\/|$)/.test(pathname)?null:pathname==='/v1/auth/logout'?'read':/^\/v1\/skills(?:\/[^/]+)?$/.test(pathname)?(req.method==='GET'?null:'control'):/^\/v1\/(?:asks|pages|devices|alerts)(?:\/|$)/.test(pathname)?(/\/(?:answer|acknowledge)$/.test(pathname)?'respond':'agent'):pathname==='/v1/status'&&req.method==='GET'&&!allowed(principal,'read')?'agent':/^\/v1\/(?:responses|oncall\/(?:pages|covers))(?:\/|$)/.test(pathname)&&req.method!=='GET'?'respond':/^\/v1\/(?:monitors|imports)(?:\/|$)/.test(pathname) && pathname!=='/v1/monitors/export' && (req.method!=='GET' || /^\/v1\/monitors\/[a-z0-9-]+(?:\/heartbeat)?$/.test(pathname)) ? 'monitors' : /^\/v1\/(?:subscribers|migrations|upstreams)(?:\/|$)/.test(pathname) || /^\/v1\/connectors\//.test(pathname) || pathname==='/v1/connectors'&&req.method!=='GET' || /^\/v1\/monitors\/(?:export|[a-z0-9-]+)$/.test(pathname) || pathname.endsWith('/heartbeat') ? 'control' : req.method === 'GET' ? 'read' : /^\/v1\/(monitors|imports|oncall|metrics)/.test(pathname) ? 'control' : 'write';
+      const scope = /^\/v1\/security(?:\/|$)/.test(pathname)?null:pathname==='/v1/auth/logout'?'read':/^\/v1\/skills(?:\/[^/]+)?$/.test(pathname)?(req.method==='GET'?null:'control'):/^\/v1\/(?:asks|pages|devices|alerts)(?:\/|$)/.test(pathname)?(/\/(?:answer|acknowledge)$/.test(pathname)?'respond':'agent'):pathname==='/v1/status'&&req.method==='GET'&&!allowed(principal,'read')?'agent':/^\/v1\/(?:responses|oncall\/(?:pages|covers))(?:\/|$)/.test(pathname)&&req.method!=='GET'?'respond':/^\/v1\/(?:monitors|imports)(?:\/|$)/.test(pathname) && pathname!=='/v1/monitors/export' && (req.method!=='GET' || /^\/v1\/monitors\/[a-z0-9-]+(?:\/heartbeat)?$/.test(pathname)) ? 'monitors' : /^\/v1\/(?:subscribers|migrations|upstreams|vendors)(?:\/|$)/.test(pathname) || /^\/v1\/connectors\//.test(pathname) || pathname==='/v1/connectors'&&req.method!=='GET' || /^\/v1\/monitors\/(?:export|[a-z0-9-]+)$/.test(pathname) || pathname.endsWith('/heartbeat') ? 'control' : req.method === 'GET' ? 'read' : /^\/v1\/(monitors|imports|oncall|metrics)/.test(pathname) ? 'control' : 'write';
       if(scope)authorize(principal,scope);
       if(/^\/v1\/security(?:\/|$)/.test(pathname)){
         // An admin can still learn why the Security view is empty.
@@ -271,6 +271,15 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
         const edit = pathname.match(/^\/v1\/subscribers\/([\w-]+)$/);
         requireValue(edit && req.method === 'PATCH', 'Endpoint not found.', 404); return send(res, 200, await subscribers.update(edit[1], parsed));
       }
+      const vendorPath=pathname.match(/^\/v1\/vendors(?:\/([a-z0-9-]+)(?:\/(draft))?)?$/);
+      if(vendorPath){
+        requireValue(vendors,'Vendors are unavailable.',503);const [,id,draft]=vendorPath;
+        if(req.method==='GET'&&!id)return send(res,200,vendors.list());
+        if(req.method==='GET'&&draft)return send(res,200,{draft:vendors.draft(id)});
+        if(req.method==='GET'&&id==='outages')return send(res,200,vendors.outages(new URL(req.url,'http://localhost').searchParams.get('month') || ''));
+        if(req.method==='POST'&&!id){monitorRoom(1);const {parsed}=await body(req,config.maxBodyBytes || 131072);return send(res,201,{vendor:await vendors.add(parsed,principal)});}
+        requireValue(req.method==='DELETE'&&id&&!draft,'Method not allowed.',405);return send(res,200,await vendors.remove(id));
+      }
       if(pathname==='/v1/upstreams'||pathname.startsWith('/v1/upstreams/')){
         requireValue(upstreams,'Upstream collection is unavailable.',503);
         if(req.method==='GET'&&pathname==='/v1/upstreams')return send(res,200,{components:upstreams.list(),sources:upstreams.sources.map(s=>({id:s.id,name:s.name,kind:s.kind}))});
@@ -293,7 +302,7 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
       if(req.method==='POST'&&integration){const {raw}=await body(req,config.maxBodyBytes || 131072,false);let parsed;try{parsed=JSON.parse(raw);}catch{throw new ApiError(400,'Invalid JSON.');}return send(res,200,await alertReceiver.receive(integration[1],parsed,createHash('sha256').update(raw).digest('hex')));}
       if (req.method === 'GET' && pathname === '/v1/openapi.json') return send(res, 200, apiSchema);
       if (req.method === 'GET' && pathname === '/v1/status') return send(res, 200, { apiVersion: '1.1', dryRun: records.dryRun, running: runtime.running, lastRun: runtime.lastRun,
-        scopes: principal.scopes, principal:{id:principal.id,name:principal.name || principal.id,role:principal.role || null,memberId:principal.memberId || null}, recordTypes: Object.keys(recordSections), capabilities: { subscriptions: !!subscribers?.config.enabled, metrics: !!publicMetrics,team:!!team.config.enabled,asks:true,alerts:true,skills:skills.enabled,security:!!security,deviceAlerts:!!devices,connectors:!!connectors,personPass:!!cloudSecret(),oncallRemove:!!oncall,coverDecline:!!oncall } });
+        scopes: principal.scopes, principal:{id:principal.id,name:principal.name || principal.id,role:principal.role || null,memberId:principal.memberId || null}, recordTypes: Object.keys(recordSections), capabilities: { subscriptions: !!subscribers?.config.enabled, metrics: !!publicMetrics,team:!!team.config.enabled,asks:true,alerts:true,skills:skills.enabled,security:!!security,deviceAlerts:!!devices,connectors:!!connectors,personPass:!!cloudSecret(),oncallRemove:!!oncall,coverDecline:!!oncall,publish:true,quiet:true,vendors:!!vendors } });
       if(req.method==='GET'&&pathname==='/v1/components'){
         requireValue(components,'Component synchronization is unavailable.',503);return send(res,200,{systems:components.list()});
       }
@@ -314,6 +323,13 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
         if(req.method==='GET')return send(res,200,responsePath[2]?coordination.postmortem(responsePath[1]):coordination.get(responsePath[1]));
         requireValue(req.method==='PATCH'&&!responsePath[2],'Method not allowed.',405);
         const {parsed}=await body(req,config.maxBodyBytes || 131072);return send(res,200,await coordination.update(responsePath[1],parsed,principal));
+      }
+      const quietPath=pathname.match(/^\/v1\/quiet(?:\/([a-z0-9-]+))?$/);
+      if(quietPath){
+        if(req.method==='GET'&&!quietPath[1])return send(res,200,{quiet:(store.data.quiet || []).filter(one=>one.until>Date.now())});
+        if(req.method==='DELETE'&&quietPath[1])return send(res,200,await runtime.endQuiet(quietPath[1]));
+        requireValue(req.method==='POST'&&!quietPath[1],'Method not allowed.',405);
+        const {parsed}=await body(req,config.maxBodyBytes || 131072);return send(res,201,{quiet:await runtime.beQuiet(parsed,principal)});
       }
       if(pathname==='/v1/maintenance' || pathname==='/v1/maintenance/calendar'){
         requireValue(maintenance,'Maintenance is unavailable.',503);

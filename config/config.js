@@ -19,6 +19,8 @@ const defaults = {
 		method: process.env.DEPLOYMENT_METHOD || 'local', // local, ftp, git, github, or gitlab
 	},
 	outputMode: 'incident', // incident, any v7 recordType, announcement, or maintenance
+	publish: 'auto', // auto: a failed check is public at once, as "not confirmed". ask: only after a yes. never: checks write no posts
+	clearAfter: 120000, // milliseconds that the checks must pass before an incident ends
 	testMode: testMode(true), // Dry-run by default; explicitly opt into writes
 	runningMethod: process.env.RUNNING_METHOD || 'cron', // cron, single, or API-only server
 	checkInterval: Number(process.env.CHECK_INTERVAL || 5 * 1000), // milliseconds, only for cron running method

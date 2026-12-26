@@ -48,7 +48,7 @@ impl Confirm {
                 add(format!("late:{id}:{next}"), format!("An update is late: {title}"), "The status page promised news by now. Write the news in the note and approve. The page then shows it. Deny: do nothing.".into());
             }
         }
-        for (id, state) in self.store.get("workers").get("monitors").or_else(V::obj).entries() {
+        for (id, state) in self.store.get("workerState").get("monitors").or_else(V::obj).entries() {
             if state.get("waiting").truthy() && self.store.get("postAnswers").get(&id).falsy() {
                 let monitor = self.runtime.monitors().find(|m| m.get("id") == id.as_ref());
                 let (title, detail) = hidden(&monitor.dig("site.name").or(id.as_ref()).text(), &state.get("placesText").or("").text());
@@ -109,7 +109,7 @@ impl Confirm {
                     .exclusive(async {
                         self.store.get("postAnswers").set(id, if yes { "yes" } else { "no" });
                         // A new check at once. The page gets the post when that check fails too.
-                        let state = self.store.get("workers").get("monitors").get(id);
+                        let state = self.store.get("workerState").get("monitors").get(id);
                         if yes && state.is_obj() {
                             state.set("soon", true);
                         }

@@ -21,6 +21,8 @@ import {Upstreams} from './monitoring/upstreams.js';
 import {SlackApp} from './integrations/slack.js';
 import {Coordination} from './response/coordination.js';
 import {Maintenance} from './response/maintenance.js';
+import { Confirm } from './response/confirm.js';
+import { Vendors } from './monitoring/vendors.js';
 import { OnCall } from './response/oncall.js';
 import { createDelivery, createCloudWebhook, cloudEvents, cloudNotifier, teamNotifier } from './response/delivery.js';
 import { Asks } from './api/asks.js';
@@ -81,10 +83,12 @@ const runtime = new MonitorRuntime({ config, store, events, oncall, checkEnv: ap
   ssl: sslMonitor, dns: dnsMonitor, port: portMonitor, ping: pingMonitor,
 } });
 const workers=new WorkerCoordinator({store,runtime,records,workers:apiConfig.workers});
+const confirm=new Confirm({store,asks,records,runtime});
 const components=new ComponentService({store,runtime,deployer:new Deployer(),dryRun:config.testMode});
 const siteDesign=new SiteDesignService({store,deployer:new Deployer(),dryRun:config.testMode});
 const publicMetrics = new PublicMetrics({store,runtime,deployer:new Deployer(),dryRun:config.testMode,sources:apiConfig.metricSources,pollIntervalSeconds:apiConfig.metricPollSeconds,autoPublish:apiConfig.metricAutoPublish});
 const upstreams=new Upstreams({store,deployer:new Deployer(),dryRun:config.testMode,sources:apiConfig.upstreamSources,pollSeconds:apiConfig.upstreamPollSeconds,autoPublish:apiConfig.upstreamAutoPublish});
+const vendors=new Vendors({store,upstreams,runtime});
 // Plan limits from cState Cloud. A MonitorBot that never received any has none.
 const plan = new PlanLimits({ directory: store.directory });
 // On the Mac of one person the cState app starts this server. The alerts then go through the monitor that has the channels of that person.
@@ -101,7 +105,7 @@ async function stop() {
   await security?.stop();
   if (server) await new Promise(resolve => { server.close(resolve); server.closeIdleConnections(); });
   await store.tail;
-  while (runtime.running || events.running || oncall.running || subscribers.running || publicMetrics.running || records.running || workers.running || maintenance.running || slack.running || upstreams.running || site?.running) await new Promise(resolve => setTimeout(resolve, 50));
+  while (runtime.running || events.running || oncall.running || subscribers.running || publicMetrics.running || records.running || workers.running || maintenance.running || slack.running || upstreams.running || vendors.running || confirm.running || site?.running) await new Promise(resolve => setTimeout(resolve, 50));
   unlock();
 }
 process.once('SIGTERM', () => { stop().then(() => process.exit(0)); });
@@ -110,7 +114,7 @@ try {
   await site?.read().catch(error => console.error('The status site was not read: ' + error.message));
   if (apiConfig.enabled) {
     if (!Number.isInteger(apiConfig.port) || apiConfig.port < 1 || apiConfig.port > 65535) throw new Error('Invalid API port.');
-    server = createApiServer({ config: apiConfig, records, runtime, store, oncall,components,siteDesign,subscribers,publicMetrics,coordination,maintenance,slack,upstreams,team,workers,asks,skills,security,devices,connectors,limits:plan,alerts });
+    server = createApiServer({ config: apiConfig, records, runtime, store, oncall,components,siteDesign,subscribers,publicMetrics,coordination,maintenance,slack,upstreams,vendors,team,workers,asks,skills,security,devices,connectors,limits:plan,alerts });
     await new Promise((resolve, reject) => { server.once('error', reject); server.listen(apiConfig.port, apiConfig.host, resolve); });
     console.log(`MonitorBot API listening on ${apiConfig.host}:${apiConfig.port} (dry-run: ${config.testMode}).`);
   }
@@ -129,8 +133,10 @@ try {
   if (config.runningMethod === 'single') { await events.flush(); await oncall.tick(); await subscribers.flush(); await stop(); }
   else outbox = setInterval(() => {
     events.flush().catch(() => console.error('Outbound delivery failed; event remains queued.'));
+    vendors.tick().catch(error=>console.error('The look at the vendors failed: '+error.message));
     upstreams.tick().catch(()=>console.error('Upstream collection failed; previous snapshot retained.'));
     slack.flush().catch(()=>console.error('Slack processing failed; inspect private state.'));
+    confirm.tick().catch(error=>console.error('A question about a post waits for its next try: '+error.message));
     maintenance.tick().catch(()=>console.error('Maintenance processing failed; inspect private state.'));
     oncall.tick().catch(() => console.error('On-call processing failed; inspect the private state and delivery configuration.'));
     records.tick().catch(error => console.error('A record is not published yet; MonitorBot tries again: ' + error.message));

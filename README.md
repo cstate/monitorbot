@@ -121,6 +121,7 @@ export default {
 		method: 'GET', // HTTP method (default: GET)
 		maxRedirects: 5, // Maximum number of redirects to follow (default: 5)
 		outputMode: 'incident', // incident, experiment, announcement, or maintenance
+		publish: 'auto', // auto posts at once, ask waits for your approval, never writes no post
 		},
 		// ... more sites
 	],

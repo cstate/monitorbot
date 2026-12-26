@@ -15,6 +15,7 @@ export function validateMonitor(input) {
   requireValue(typeof site.name === 'string' && site.name.trim() && site.name.length <= 200, 'Monitor needs a name.');
   requireValue(monitorTypes.includes(site.type), 'Unknown monitor type.');
   requireValue(site.enabled === undefined || typeof site.enabled === 'boolean', 'enabled must be boolean.');
+  requireValue(site.publish === undefined || ['auto', 'ask', 'never'].includes(site.publish), 'publish is auto, ask or never.');
   if(site.workers!==undefined)requireValue(site.type!=='heartbeat'&&Array.isArray(site.workers)&&site.workers.length<=20&&site.workers.every(id=>typeof id==='string'&&/^[a-z0-9][a-z0-9-]{0,79}$/.test(id)),'Remote workers require up to 20 worker ids and a pull probe.');
   if (site.diagnostics !== undefined) {
     requireValue(site.diagnostics && typeof site.diagnostics === 'object' && !Array.isArray(site.diagnostics), 'Invalid diagnostics policy.');
