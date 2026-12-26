@@ -30,6 +30,8 @@ async function look(service, id, clean) {
 async function runAgain(service, id, clean) {
   const file = engineFile();
   if (file) return (await engine(file, 'POST', `monitors/${id}/run`, {})).sample || null;
+  // A scheduled run can be busy. This check waits for it, up to a minute.
+  for (let tries = 0; service.runtime.running && tries < 600; tries++) await new Promise(resolve => setTimeout(resolve, 100));
   const run = await service.runtime.run(id);
   return run.skipped.length ? null : look(service, id, clean);
 }

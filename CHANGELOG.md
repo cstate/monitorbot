@@ -6,6 +6,7 @@ The first release with programs for Mac and Linux. MonitorBot on Node and in Rus
 
 - MonitorBot on Node now also has everything for status pages, vendors, quiet times and **Let an agent look** from "Alerts you can trust".
 - Fixed in Rust: with remote workers, a monitor with `publish: ask` now asks you. Before, no question came and no post appeared.
+- Fixed: the check after a fix waits for a scheduled run that is busy. Before, it was tried again only after 20 seconds or a minute.
 
 ### Alerts you can trust — 2026-12-25
 

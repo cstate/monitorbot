@@ -52,6 +52,13 @@ async fn run_again(s: &SecurityService, id: &V) -> Result<V> {
         let sample = engine(file, "POST", &format!("monitors/{id}/run"), &V::obj(), &V::Null).await?.get("sample");
         return Ok(if sample.truthy() { sample } else { V::Null });
     }
+    // A scheduled run can be busy. This check waits for it, up to a minute.
+    for _ in 0..600 {
+        if !s.runtime.running.get() {
+            break;
+        }
+        crate::js::sleep(100.0).await;
+    }
     let run = s.runtime.run(id, None, false).await?;
     Ok(if run.get("skipped").is_empty() { look(s, id).await? } else { V::Null })
 }
