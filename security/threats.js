@@ -9,10 +9,13 @@ const feeds = [
   ['SANS ISC', 'https://isc.sans.edu/rssfeed_full.xml'], ['CISA', 'https://www.cisa.gov/cybersecurity-advisories/all.xml', 15],
 ];
 const breach = /\b(breach(es|ed)?|hacked|data theft|stolen|steal|leak(s|ed)?|compromised?|intrusion|ransomware|unauthori[sz]ed access|supply[- ]chain attack)\b/i;
-const exploited = /\b(exploit(s|ed|ing|ation)?|zero[- ]?days?|0[- ]?days?|in the wild|under attack|mass[- ]scanning)\b/i;
+const exploited = /\b(exploit(s|ed|ing|ation)?|zero[- ]?days?|0[- ]?days?|in the wild|under attack|mass[- ]scanning|backdoor(s|ed)?|trojani[sz]ed|malicious (code|versions?|releases?|updates?))\b/i;
 // The name is only a tool or a lure in these headlines.
 const lure = /\b(fake|phishing|impersonat\w*|lure[sd]?|abus(e|es|ed|ing)|spoof\w*|disguised|posing|typosquat\w*|webinar|how to|best practices|patch tuesday|guide)\b/i;
 const packageWords = /\b(npm|pypi|packagist|composer|crates?|rubygems|package|library|maintainer|supply[- ]chain)\b/i;
+// Packages of a Linux system. A headline must also speak of Linux or packages, and names that are ordinary words do not count.
+const systemWords = /\b(linux|debian|ubuntu|kali|fedora|red hat|distributions?|distros?|open[- ]source|packages?|librar(y|ies)|maintainers?|upstream|supply[- ]chain)\b/i;
+const ordinary = new Set('apport audit automat base bash blinker cairo constantly dash file flite highway incremental lame less linux mesa nettle newt norm opus parted patch pollinate rich screen shadow shine snappy snowball sphinx supervisor tiff time twisted wheel yarl'.split(' '));
 const slug = text => String(text).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
 const plain = value => String(value?.['#text'] ?? value ?? '').replace(/<!\[CDATA\[|\]\]>/g, '').replace(/<[^>]+>/g, ' ').replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Math.min(Number(code), 0x10ffff))).replace(/&(amp|lt|gt|quot|apos|nbsp);/g, (_, name) => ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' })[name]).replace(/\s+/g, ' ').trim();
 const whole = word => new RegExp(`(?<![\\w-])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, /^[A-Z0-9]{2,4}$/.test(word) ? '' : 'i');
@@ -64,12 +67,15 @@ export class News {
     for (const server of this.s.store.servers.all()) for (const item of server.software || []) software.set(item.name, [...new Set([...(software.get(item.name) || []), `${item.version} on ${server.name}`])]);
     for (const host of this.s.store.hosts.all()) if (host.product) software.set(host.product, [...new Set([...(software.get(host.product) || []), host.name])]);
     for (const [name, where] of software) list.push({ type: 'software', name, where, patterns: [whole(name)] });
+    const shown = new Set([...software.keys()].map(name => name.toLowerCase())), system = new Map();
+    for (const server of this.s.store.servers.all()) for (const item of server.report?.packages || []) if (item.name.length >= 4 && !ordinary.has(item.name) && !shown.has(item.name.toLowerCase())) system.set(item.name, [...new Set([...(system.get(item.name) || []), `${item.version} on ${server.name}`])]);
+    for (const [name, where] of system) list.push({ type: 'software', system: true, name, where, patterns: [whole(name)] });
     for (const repo of Object.values(this.s.store.main.repos)) for (const component of this.s.store.repo(repo.id).components) if (component.direct && component.name.length >= 4) packages.set(component.name, [...new Set([...(packages.get(component.name) || []), repo.name])]);
     for (const [name, where] of packages) list.push({ type: 'package', name, where, patterns: [whole(name)] });
     return list;
   }
   judge(item, using = this.using()) {
-    const matches = using.filter(entry => entry.patterns.some(pattern => pattern.test(item.title)) && (entry.type !== 'package' || packageWords.test(item.title + ' ' + item.text))), lured = lure.test(item.title);
+    const matches = using.filter(entry => entry.patterns.some(pattern => pattern.test(item.title)) && (entry.type !== 'package' || packageWords.test(item.title + ' ' + item.text)) && (!entry.system || systemWords.test(item.title + ' ' + item.text))), lured = lure.test(item.title);
     // "Attackers use stolen credentials to access X" is not a breach at X. The name comes first, or right after the breach word.
     const at = breach.exec(item.title)?.index ?? -1;
     for (const match of matches) if (match.type === 'supplier') match.hit = at >= 0 && match.patterns.some(pattern => { const place = pattern.exec(item.title)?.index ?? -1; return place >= 0 && (place < at || /\b(at|of|hits?|hacks?|breach(es)?|breached|compromised?s?)\s+$/i.test(item.title.slice(0, place))); });

@@ -104,7 +104,8 @@ impl Assets {
                 opened.push(finding);
                 continue;
             }
-            let worse = shown.get("exploited").truthy() && known.get("exploited").falsy();
+            // An open finding that becomes urgent is news again, such as a backdoor in a package that already had a small bug.
+            let worse = (shown.get("exploited").truthy() && known.get("exploited").falsy()) || (shown.get("severity") == "critical" && known.get("severity") != "critical");
             known.assign(&shown);
             if known.get("state") == "fixed" {
                 known.set("state", "open");

@@ -34,6 +34,20 @@ export function preserveRedactions(input, previous) {
   if (input && typeof input === 'object') return Object.fromEntries(Object.entries(input).map(([key,value]) => [key,preserveRedactions(value,previous?.[key])]));
   return input;
 }
+// Leaves out the stored secrets that a request did not give anew: a literal value, or an environment name other than the stored one.
+// "[redacted]" does not count, and neither does the stored name, which every reader sees. Returns the paths that were left out.
+export function dropSecrets(site, given, previous) {
+  const dropped = [], object = value => value && typeof value === 'object' ? value : undefined;
+  const walk = (value, input, stored, at) => {
+    for (const [key, child] of Object.entries(value)) {
+      const path = at ? `${at}.${key}` : key, next = input?.[key], env = /Env$/.test(key);
+      if (typeof child === 'string' && (env || sensitive.test(key))) {
+        if (typeof next !== 'string' || next === '[redacted]' || env && next === stored?.[key]) { delete value[key]; dropped.push(path); }
+      } else if (object(child)) walk(child, object(next), object(stored?.[key]), path);
+    }
+  };
+  walk(site, object(given), object(previous), ''); return dropped;
+}
 export function captureResponse(site, response) {
   const policy = site.diagnostics || {}, secrets = requestSecrets(site), headers = {};
   for (const name of policy.headers || ['content-type']) {

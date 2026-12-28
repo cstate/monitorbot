@@ -54,16 +54,19 @@ export class Advisories {
   constructor({ store, fetchImpl = fetch, now = Date.now, logger = console }) { Object.assign(this, { store, fetchImpl, now, logger }); }
 
   // Ask OSV which stored components have advisories. Returns Map(componentKey -> [advisory id]).
-  async match(components) {
-    const queries = components.map(c => ({ package: { name: c.name, ecosystem: c.ecosystem }, version: c.ecosystem === 'Go' ? c.version.replace(/^v/, '') : c.version }));
+  // changed: a Map that gets the time of the last change of each advisory.
+  async match(components, changed = null) {
+    const queue = components.map(component => ({ component, query: { package: { name: component.name, ecosystem: component.ecosystem }, version: component.ecosystem === 'Go' ? component.version.replace(/^v/, '') : component.version } }));
     const hits = new Map();
-    for (let start = 0; start < queries.length; start += 1000) {
-      const chunk = queries.slice(start, start + 1000);
-      const data = await getJson(this.fetchImpl, OSV + '/v1/querybatch', { method: 'POST', body: JSON.stringify({ queries: chunk }) }, 60000);
+    while (queue.length) {
+      const chunk = queue.splice(0, 1000);
+      const data = await getJson(this.fetchImpl, OSV + '/v1/querybatch', { method: 'POST', body: JSON.stringify({ queries: chunk.map(entry => entry.query) }) }, 60000);
       (data.results || []).forEach((result, index) => {
-        const component = components[start + index];
-        const ids = (result.vulns || []).map(vuln => vuln.id);
-        if (ids.length) hits.set(key(component), ids);
+        const { component, query } = chunk[index], vulns = result.vulns || [], id = key(component);
+        for (const vuln of vulns) changed?.set(vuln.id, vuln.modified || null);
+        if (vulns.length) hits.set(id, [...new Set([...(hits.get(id) || []), ...vulns.map(vuln => vuln.id)])]);
+        // A long answer comes in parts. A kernel can have ten thousand advisories; its finding needs no more than the first ones.
+        if (result.next_page_token && (hits.get(id)?.length || 0) < 2000 && result.next_page_token !== query.page_token) queue.push({ component, query: { ...query, page_token: result.next_page_token } });
       });
     }
     return hits;

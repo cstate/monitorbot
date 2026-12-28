@@ -142,7 +142,10 @@ pub mod service {
             let mut args = vec![quote(&program.display().to_string()), "serve".into()];
             args.extend(extra.iter().map(|a| quote(a)));
             // The system makes a user without rights for the service, and only its own folder can be written.
-            let limits = if is_root() { "DynamicUser=yes\nStateDirectory=cstate-monitor\nStateDirectoryMode=0700\nEnvironment=CSTATE_MONITOR_DATA=/var/lib/cstate-monitor\nAmbientCapabilities=CAP_NET_RAW\nCapabilityBoundingSet=CAP_NET_RAW\nProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\nPrivateDevices=yes\nProtectKernelTunables=yes\nProtectKernelModules=yes\nProtectControlGroups=yes\nRestrictSUIDSGID=yes\nLockPersonality=yes\nMemoryMax=512M\n".to_owned() } else { format!("Environment={}\n", quote(&format!("CSTATE_MONITOR_DATA={}", folder.display()))) };
+            let limits = if is_root() { "DynamicUser=yes\nStateDirectory=cstate-monitor\nStateDirectoryMode=0700\nEnvironment=CSTATE_MONITOR_DATA=/var/lib/cstate-monitor\nAmbientCapabilities=CAP_NET_RAW\nCapabilityBoundingSet=CAP_NET_RAW\nProtectSystem=strict\nProtectHome=yes\nPrivateTmp=yes\nPrivateDevices=yes\nProtectKernelTunables=yes\nProtectKernelModules=yes\nProtectControlGroups=yes\nRestrictSUIDSGID=yes\nLockPersonality=yes\nMemoryMax=512M\n".to_owned() } else {
+                // The shells of open terminals go on when this program stops for an update.
+                format!("KillMode=process\nEnvironment={}\n", quote(&format!("CSTATE_MONITOR_DATA={}", folder.display())))
+            };
             let text = format!("{OPTIONS}{}\n[Unit]\nDescription=cState Monitor\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nExecStart={}\nRestart=always\nRestartSec=3\n{limits}\n[Install]\nWantedBy={}\n", serde_json::to_string(extra)?, args.join(" "), if is_root() { "multi-user.target" } else { "default.target" });
             std::fs::create_dir_all(unit().parent().unwrap())?;
             std::fs::write(unit(), text)?;
@@ -154,6 +157,8 @@ pub mod service {
         bail!("The service was installed but does not answer. Look at its log.")
     }
     pub async fn uninstall(folder: &Path) -> Result<()> {
+        // Nobody can reach the open terminals after this.
+        for open in super::super::terminal::list(folder).await { let _ = super::super::terminal::end(folder, open["id"].as_str().unwrap_or("")).await; }
         if cfg!(target_os = "macos") {
             let _ = Command::new("launchctl").args(["bootout", &format!("gui/{}/{LABEL}", uid()?)]).output();
             if agent().exists() { std::fs::remove_file(agent())?; }

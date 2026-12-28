@@ -4,6 +4,8 @@ import {allowed,capabilities,serviceAccess} from './access.js';
 
 const text=(value,max)=>typeof value==='string'&&value.length<=max;
 const iso=value=>value?new Date(value).toISOString():null;
+// Who acts. A person who acts through an AI app (cState Cloud says so) is another actor than the same person in the app.
+const actor=principal=>principal&&typeof principal==='object'?principal.id+(principal.via?'\n'+principal.via:''):'local-service';
 const publicAsk=a=>({id:a.id,title:a.title,detail:a.detail ?? null,agent:a.agent ?? null,device:a.device ?? null,kind:a.kind,state:a.state,
   createdAt:iso(a.createdAt),expiresAt:iso(a.expiresAt),answeredAt:iso(a.answeredAt),answeredBy:a.answeredBy ?? null,note:a.note ?? null});
 // An agent asks; a responder answers. Asks live in the same private state file as pages and records.
@@ -32,9 +34,12 @@ export class Asks{
   needed(ask){return ask.kind==='approval'&&ask.state==='pending'?this.requires?.(ask) ?? null:null;}
   mayApprove(ask,principal){
     if(!principal||typeof principal!=='object')return true;
+    // Nobody approves what they asked for themselves. They can still deny it.
+    if(this.own(ask,principal))return false;
     const need=this.needed(ask),held=capabilities(principal);
     return need==='admin'?held.includes('admin'):need==='respond'?held.includes('respond')||held.includes('admin'):allowed(principal,'respond');
   }
+  own(ask,principal){return !!principal&&typeof principal==='object'&&actor(principal)===(ask.actor ?? ask.createdBy);}
   public(ask,principal){return {...publicAsk(ask),requires:this.needed(ask),canApprove:ask.state==='pending'&&this.mayApprove(ask,principal)};}
   // The service that made these asks does not need an answer any more.
   async withdraw(ids){
@@ -65,7 +70,7 @@ export class Asks{
     await this.expire();
     const ask=await this.change(()=>{
       const now=this.now(),ask={id:randomUUID(),title:input.title.trim(),detail:input.detail || null,agent:input.agent || null,device:input.device || null,kind,state:'pending',
-        createdAt:now,expiresAt:now+expiresIn*1000,answeredAt:null,answeredBy:null,note:null,createdBy:principal?.id || 'local-service'};
+        createdAt:now,expiresAt:now+expiresIn*1000,answeredAt:null,answeredBy:null,note:null,createdBy:principal?.id || 'local-service',actor:actor(principal)};
       this.data.push(ask);
       // Keep the newest asks. Closed asks leave first; a pending ask leaves only when nothing else can.
       while(this.data.length>this.limit){const closed=this.data.findIndex(a=>a.state!=='pending');this.data.splice(closed<0?0:closed,1);}
@@ -99,7 +104,7 @@ export class Asks{
     const ask=await this.change(()=>{
       const ask=this.find(id,principal);requireValue(ask.state==='pending',`Ask is already ${ask.state}.`,409);
       // Anyone who may answer can say no.
-      requireValue(input.decision==='deny'||this.mayApprove(ask,principal),this.needed(ask)==='admin'?'An admin approves this. You can still deny it.':'This token cannot approve security steps. Sign in as a person who can respond.',403,'approval_not_allowed');
+      requireValue(input.decision==='deny'||this.mayApprove(ask,principal),this.own(ask,principal)?'You asked for this, so another person approves it. You can still deny it.':this.needed(ask)==='admin'?'An admin approves this. You can still deny it.':'This token cannot approve security steps. Sign in as a person who can respond.',403,'approval_not_allowed');
       Object.assign(ask,{state:input.decision==='approve'?'approved':'denied',answeredAt:this.now(),answeredBy:principal?.name || principal?.id || 'local-service',note:input.note || null});
       this.audit(principal,'ask.answered',ask.id,{decision:input.decision});return ask;
     });

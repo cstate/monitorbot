@@ -54,7 +54,9 @@ enum Command {
         #[arg(long)] server: bool,
         /// The other device belongs to another person
         #[arg(long)] teammate: bool,
-        #[arg(long, default_value = "admin")] role: String,
+        /// admin, editor or viewer. A device of yours is admin, a teammate is editor, unless you say otherwise.
+        /// A teammate never manages devices or sees the secrets of monitors, also as admin
+        #[arg(long)] role: Option<String>,
     },
     /// Use a code from cState on another device, which then manages the monitors here
     Join {
@@ -74,6 +76,10 @@ enum Command {
     Serve(Serve),
     /// Run MonitorBot: records, on-call, alerts, agents and cState Security, with its own API. See `bot help`
     #[command(disable_help_flag = true)] Bot { #[arg(trailing_var_arg = true, allow_hyphen_values = true)] arguments: Vec<String> },
+    /// Show or change what a phone can control on this computer
+    Remote { #[command(subcommand)] action: Option<Remote> },
+    /// Hold one terminal
+    #[command(hide = true)] Hold { id: String, #[arg(long, default_value_t = 80)] cols: u16, #[arg(long, default_value_t = 24)] rows: u16, #[arg(long)] folder: Option<String> },
     /// MonitorBot for one person on this Mac. The app starts it with a file of settings
     #[command(hide = true)] Desk { file: Option<String> },
 }
@@ -86,6 +92,15 @@ enum Service {
     },
     Uninstall,
     Status,
+}
+#[derive(Subcommand)]
+enum Remote {
+    /// Allow a device to use the terminal and the local sites. Name what you allow, or nothing for both
+    Allow { device: String, #[arg(value_parser = ["terminal", "ports", "actions"])] levels: Vec<String> },
+    /// Take everything away from a device
+    Deny { device: String },
+    /// End all open sessions now
+    Stop,
 }
 #[derive(Args, Clone, Default)]
 struct Place {
@@ -294,6 +309,7 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Serve(options) => return serve(folder, options).await,
         Command::Bot { .. } | Command::Desk { .. } => return Ok(()), // `main` ran it.
         Command::Ensure => { println!("{}", serde_json::to_string(&files::ensure(&folder).await?)?); return Ok(()); }
+        Command::Hold { id, cols, rows, folder: place } => return cstate_core::engine::terminal::hold(&folder, &id, cols, rows, place).await,
         Command::Stop => { println!("{}", if files::stop(&folder).await { "The monitor stopped. Nothing is watched from this computer now." } else { "No monitor runs here." }); return Ok(()); }
         Command::Service { action } => {
             match action {
@@ -362,7 +378,7 @@ async fn run(cli: Cli) -> Result<()> {
             show(&v, &|v| println!("{} runs {n} {}. cState Monitor {}.\nDevice id: {}", text(&v["name"]), if n == 1 { "monitor" } else { "monitors" }, text(&v["engine"]), v["id"].as_str().unwrap_or("none, the direct connection is off"))); }
         Command::Locations => show(&c.call("GET", "/locations", None).await?, &|v| table(v["locations"].as_array().into_iter().flatten().map(|l| vec![text(&l["name"]), if l["self"] == true { "this computer".into() } else { l["path"].as_str().unwrap_or("not connected").into() }, text(&l["id"])]).collect())),
         Command::Invite { server, teammate, role } => {
-            let v = c.call("POST", "/invites", Some(json!({ "purpose": if server { "location" } else { "device" }, "role": role, "person": if teammate { json!("new") } else { Value::Null } }))).await?;
+            let v = c.call("POST", "/invites", Some(json!({ "purpose": if server { "location" } else { "device" }, "role": role.unwrap_or_else(|| if teammate { "editor" } else { "admin" }.into()), "person": if teammate { json!("new") } else { Value::Null } }))).await?;
             show(&v, &|v| {
                 let code = text(&v["code"]);
                 if server { println!("Run this on the server in the next 10 minutes:\n\n  curl -fsSL https://cstate.app/install.sh | sh -s -- {code}\n"); }
@@ -376,6 +392,31 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Join { code, visit } => {
             let v = c.call("POST", "/join", Some(json!({ "code": code, "purpose": if visit { "device" } else { "location" } }))).await?;
             show(&v, &|v| println!("{}", if visit { format!("Connected to {}.", text(&v["name"])) } else { format!("Connected. {} now manages the monitors on this computer.", text(&v["name"])) }));
+        }
+        Command::Remote { action } => {
+            let about = c.call("GET", "/remote", None).await?;
+            let find = |name: &str| -> Result<Value> {
+                let found: Vec<&Value> = about["devices"].as_array().into_iter().flatten().filter(|d| d["id"] == name || d["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name))).collect();
+                match found.as_slice() { [one] => Ok((*one).clone()), [] => bail!("No own device has the name \"{name}\". See `devices`."), _ => bail!("More than one device has the name \"{name}\". Use its id.") }
+            };
+            match action {
+                None => show(&about, &|v| {
+                    let list = v["devices"].as_array().cloned().unwrap_or_default();
+                    if list.is_empty() { println!("No own device is connected. Make a code: cstate-monitor invite"); }
+                    let levels = |d: &Value| { let l: Vec<String> = d["levels"].as_array().into_iter().flatten().map(text).collect(); if l.is_empty() { "nothing".into() } else { l.join(", ") } };
+                    table(list.iter().map(|d| vec![text(&d["name"]), levels(d), text(&d["id"])]).collect());
+                }),
+                Some(Remote::Allow { device, levels }) => {
+                    let d = find(&device)?;
+                    let mut all: Vec<String> = d["levels"].as_array().into_iter().flatten().map(text).collect();
+                    all.extend(if levels.is_empty() { vec!["terminal".into(), "ports".into()] } else { levels });
+                    all.sort(); all.dedup();
+                    c.call("PUT", &format!("/remote/devices/{}", text(&d["id"])), Some(json!({ "levels": all }))).await?;
+                    println!("{} can use here: {}.", text(&d["name"]), all.join(", "));
+                }
+                Some(Remote::Deny { device }) => { let d = find(&device)?; c.call("PUT", &format!("/remote/devices/{}", text(&d["id"])), Some(json!({ "levels": [] }))).await?; println!("{} can control nothing here now.", text(&d["name"])); }
+                Some(Remote::Stop) => { c.call("DELETE", "/remote/sessions", None).await?; println!("All sessions ended."); }
+            }
         }
         Command::Devices { remove: Some(id) } => { c.call("DELETE", &format!("/peers/{id}"), None).await?; println!("Removed. The device has no access now."); }
         Command::Devices { remove: None } => show(&c.call("GET", "/peers", None).await?, &|v| {

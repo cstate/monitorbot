@@ -216,7 +216,7 @@ export class Surface {
   async versions(name, first, add) {
     const rows = [...`${first.headers.server || ''} ${first.headers['x-powered-by'] || ''}`.matchAll(/(nginx|Apache|PHP|OpenSSL|Tomcat)\/(\d+\.\d+(?:\.\d+)?)/gi)].map(match => ({ ecosystem: 'Bitnami', name: match[1].toLowerCase(), version: match[2], label: match[1], where: name }));
     if (!rows.length) return;
-    const bugs = await this.s.servers.bugs(rows).catch(() => []);
+    const bugs = (await this.s.servers.bugs(rows).catch(() => [])).filter(bug => bug.fixes.length);
     for (const { row, fixes, compare } of bugs) { const exploited = fixes.some(fix => fix.kev), target = fixes.map(fix => fix.version).sort(compare).at(-1); add('version', row.name, exploited ? 'critical' : fixes[0].severity === 'critical' ? 'high' : 'medium', `${row.label} ${row.version} on ${name}: ${exploited ? 'attackers use a bug in this version' : `${fixes.length} known bug${fixes.length > 1 ? 's' : ''}`}`, `The answer of the server names this version. A Linux distribution can fix bugs without a new number, so check the package. ${fixes.slice(0, 3).map(fix => fix.cve).join(', ')}`, `Update ${row.label} to ${target} or later, and hide the version.`, { exploited, verdict: exploited ? 'confirmed' : 'plausible', advisories: fixes.map(fix => ({ id: fix.cve, kev: fix.kev })) }); }
     if (!bugs.length) add('version-shown', 'header', 'info', `${name} tells the version of ${rows.map(row => row.label).join(' and ')}`, rows.map(row => `${row.label} ${row.version}`).join(', '), 'Hide it (server_tokens off, expose_php=Off). It helps attackers to pick targets.');
   }

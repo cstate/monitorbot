@@ -1,10 +1,11 @@
 import { ApiError, requireValue } from './errors.js';
-import { groups, validateMonitor } from '../monitoring/catalog.js';
+import { groups, validateMonitor, metadataTarget, targetOf } from '../monitoring/catalog.js';
 import { MonitorMetrics } from '../monitoring/metrics.js';
 import { Heartbeats } from '../monitoring/heartbeats.js';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { redactDefinition, preserveRedactions } from '../monitoring/diagnostics.js';
-import { assertEnvNames } from '../monitoring/env-names.js';
+import { redactDefinition, preserveRedactions, dropSecrets } from '../monitoring/diagnostics.js';
+import { assertMonitorEnv, envNames } from '../monitoring/env-names.js';
+import { allowed } from './access.js';
 import { mapLimit } from '../security/util.js';
 
 // A check whose result could not be published runs again after this time, also when its interval is longer.
@@ -49,10 +50,18 @@ export class MonitorRuntime {
       try { const result = action(); this.store.save(); return result; } catch (error) { this.store.data = before; this.monitors = monitors; throw error; }
     });
   }
-  // Without a principal the caller is MonitorBot itself.
-  assertCredentials(site, principal) {
-    const stored = [...this.monitors, ...Object.values(this.store.data.monitorArchives || {})];
-    assertEnvNames(site, site.url, { principal, list: this.checkEnv, inUse: stored.map(m => [m.site, m.site.url]) });
+  // Without a principal the caller is MonitorBot itself. An admin may do anything.
+  // Any other principal uses only what it can see. A stored secret stays only while the target and the method stay,
+  // and the request names no link-local or metadata address and turns on no body capture. Returns the paths of the secrets left out.
+  guard(site, principal, { previous, given } = {}) {
+    if (!principal || typeof principal !== 'object' || allowed(principal, 'admin')) return [];
+    const method = value => (value?.method || 'GET').toUpperCase(), moved = !previous || targetOf(site) !== targetOf(previous) || method(site) !== method(previous);
+    const dropped = previous && moved ? dropSecrets(site, given, previous) : [];
+    if (moved) requireValue(!metadataTarget(site), 'Only an owner account can check a link-local or cloud metadata address.', 403);
+    requireValue(site.diagnostics?.body !== true || previous?.diagnostics?.body === true && !moved, 'Only an owner account can keep response bodies. Turn body capture off, or ask an owner.', 403);
+    const kept = previous && !moved ? envNames(previous) : [], stored = [...this.monitors, ...Object.values(this.store.data.monitorArchives || {})];
+    assertMonitorEnv(envNames(site).filter(name => !kept.includes(name)), { method: method(site), list: this.checkEnv, inUse: new Set(stored.flatMap(m => envNames(m.site))) });
+    return dropped;
   }
   async update(id, changes, principal) {
     requireValue(changes && typeof changes === 'object' && !Array.isArray(changes), 'Supply monitor changes.');
@@ -61,7 +70,8 @@ export class MonitorRuntime {
       this.assertNoPreparedWorkerResult(id);
       requireValue(!changes.id || changes.id === id, 'Monitor id cannot change; clone it instead.');
       requireValue(!changes.type || changes.type === type, 'Monitor type cannot change; clone it instead.');
-      const next = validateMonitor({ ...monitor.site, ...preserveRedactions(changes, monitor.site), id, type });this.validateWorkers?.(next);this.assertCredentials(next, principal);
+      const next = validateMonitor({ ...monitor.site, ...preserveRedactions(changes, monitor.site), id, type });this.validateWorkers?.(next);
+      const dropped = this.guard(next, principal, { previous: monitor.site, given: changes });
       if (!!monitor.site.workers?.length !== !!next.workers?.length) {
         const remote = this.store.data.workerState?.monitors[id];
         requireValue(!remote?.recordId || this.store.data.records[remote.recordId]?.state !== 'active',
@@ -79,9 +89,10 @@ export class MonitorRuntime {
       if (managed >= 0) this.store.data.managedMonitors[managed] = next;
       else this.store.data.monitorOverrides[id] = next;
       if (changes.enabled !== undefined) { this.store.data.paused = this.store.data.paused.filter(value => value !== id); if (!next.enabled) this.store.data.paused.push(id); }
-      return { monitor: this.definition(id) };
+      return { monitor: this.definition(id), ...(dropped.length ? { dropped } : {}) };
     });
   }
+  // A clone keeps the target and the method, so it keeps the secrets as well. Moving it later drops them (see guard).
   async clone(id, input) {
     requireValue(input && input.id && !this.monitors.some(m => m.id === input.id) && !this.store.data.monitorArchives?.[input.id], 'Choose an unused clone id.');
     const site = this.definition(id, { includeSecrets: true });
@@ -123,7 +134,7 @@ export class MonitorRuntime {
     requireValue(Array.isArray(inputs) && inputs.length > 0 && inputs.length <= 1000, 'Supply 1–1000 monitors.');
     const sites = inputs.map(validateMonitor);for(const site of sites){
       // A new monitor asks before it tells the world. The owner can choose another way.
-      site.publish ??= 'ask';this.validateWorkers?.(site);this.assertCredentials(site,principal);}
+      site.publish ??= 'ask';this.validateWorkers?.(site);if(!this.monitors.some(m=>m.id===site.id)&&!this.store.data.monitorArchives?.[site.id])this.guard(site,principal);}
     requireValue(new Set(sites.map(s=>s.id)).size === sites.length, 'Duplicate monitor ids.');
     const added=sites.filter(s=>!this.monitors.some(m=>m.id===s.id) && !this.store.data.monitorArchives?.[s.id]);
     await this.store.exclusive(() => {

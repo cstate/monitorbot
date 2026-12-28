@@ -89,6 +89,76 @@ pub fn validate(mut site: Value) -> Result<Value, Refusal> {
 /// A check sends the value of a variable to the address in the monitor. The environment also holds other secrets, so not every name is allowed.
 pub fn may_send(name: &str) -> bool { name.starts_with("CHECK_") || std::env::var("MONITORBOT_CHECK_ENV").is_ok_and(|list| list.split(',').any(|n| n.trim() == name)) }
 
+// MARK: the secrets of a monitor
+
+/// What a person who is not the owner sees in place of a secret.
+pub const HIDDEN: &str = "[redacted]";
+/// The fields that decide where a monitor sends its secrets, and what it asks there.
+const WHERE: [&str; 9] = ["url", "host", "method", "body", "query", "portConfig", "udpConfig", "followRedirect", "maxRedirects"];
+fn secret_name(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    ["auth", "cookie", "token", "secret", "key", "session", "password", "signature"].iter().any(|w| n.contains(w))
+}
+fn uses_env(auth: &Value) -> bool { ["tokenEnv", "passwordEnv"].iter().any(|k| auth[*k].is_string()) }
+fn has_hidden(v: &Value) -> bool { match v { Value::String(s) => s == HIDDEN, Value::Object(m) => m.values().any(has_hidden), _ => false } }
+
+/// An address with the secrets in its query hidden, such as `?token=`.
+pub fn hide_url(text: &str) -> String {
+    let Ok(mut url) = url::Url::parse(text) else { return text.into() };
+    if !url.query_pairs().any(|(k, _)| secret_name(&k)) { return text.into(); }
+    let pairs: Vec<(String, String)> = url.query_pairs().map(|(k, v)| { let hide = secret_name(&k); (k.into_owned(), if hide { HIDDEN.into() } else { v.into_owned() }) }).collect();
+    url.query_pairs_mut().clear().extend_pairs(pairs);
+    url.to_string()
+}
+
+/// Hides the secrets of a monitor from a person who is not the owner.
+pub fn hide_secrets(site: &mut Value) {
+    if let Some(url) = site["url"].as_str().map(hide_url) { site["url"] = json!(url); }
+    for k in ["token", "password"] { if site["auth"][k].is_string() { site["auth"][k] = json!(HIDDEN); } }
+    for field in ["headers", "query"] {
+        if let Some(map) = site[field].as_object_mut() { for (name, value) in map.iter_mut() { if secret_name(name) { *value = json!(HIDDEN); } } }
+    }
+}
+
+/// A new monitor or a change by a person who is not the owner. They cannot use the secrets of this computer (tokenEnv, passwordEnv).
+/// A change of the target or of the request drops the stored secrets, unless the same change gives new ones.
+/// So nobody sends the owner's token to another address, or with another method or body.
+pub fn guard_secrets(old: Option<&Value>, change: &mut Value) -> Result<(), Refusal> {
+    need!(change.is_object(), "Expected a JSON object.");
+    let Some(old) = old else {
+        need!(!uses_env(&change["auth"]), "Only the owner can use a secret of this computer, such as tokenEnv or passwordEnv.");
+        need!(!has_hidden(change), "Give the secrets of this monitor in full.");
+        return Ok(());
+    };
+    // The address as the person saw it, with its secrets hidden, is the stored one.
+    if let (Some(url), Some(stored)) = (change["url"].as_str(), old["url"].as_str()) && url == hide_url(stored) { change["url"] = json!(stored); }
+    need!(!change["url"].as_str().is_some_and(|u| u.contains(HIDDEN) || u.contains("%5Bredacted%5D")), "Give the secrets in this address again when you change it.");
+    let moved = WHERE.iter().any(|k| change.get(*k).is_some_and(|v| v != &old[*k]));
+    // The owner's secret of this computer stays where the owner put it. A form that sends it back unchanged is fine.
+    let same_auth = change.get("auth").is_none_or(|a| { let mut a = a.clone(); for k in ["token", "password"] { if a[k] == HIDDEN { a[k] = old["auth"][k].clone(); } } a == old["auth"] });
+    need!(!uses_env(&change["auth"]) || !moved && same_auth, "Only the owner can use a secret of this computer, such as tokenEnv or passwordEnv.");
+    match change.get("auth") {
+        // A hidden value that comes back is the stored one, on the same target only.
+        Some(auth) if has_hidden(auth) => change["auth"] = if moved { Value::Null } else { old["auth"].clone() },
+        Some(_) => {}
+        None => if moved && !old["auth"].is_null() { change["auth"] = Value::Null },
+    }
+    for field in ["headers", "query"] {
+        let given = change.get(field).cloned();
+        let Some(base) = given.clone().unwrap_or_else(|| old[field].clone()).as_object().cloned() else { continue };
+        let mut kept = serde_json::Map::new();
+        for (name, value) in base {
+            let hidden = value == HIDDEN;
+            if hidden && !moved { if let Some(stored) = old[field].get(&name) { kept.insert(name, stored.clone()); } continue; }
+            // A stored secret does not go to a new target.
+            if hidden || (given.is_none() && moved && secret_name(&name)) { continue; }
+            kept.insert(name, value);
+        }
+        if given.is_some() || moved { change[field] = Value::Object(kept); }
+    }
+    Ok(())
+}
+
 pub fn interval(site: &Value) -> i64 {
     match site["type"].as_str() {
         // Looks often enough to see a missed beat soon.
@@ -102,7 +172,8 @@ pub fn timeout(site: &Value) -> i64 { site["timeout"].as_i64().unwrap_or(15_000)
 pub fn watched(site: &Value) -> i64 { interval(site) * 2 + timeout(site) + 30_000 }
 /// What the monitor looks at, for people.
 pub fn target(site: &Value) -> String {
-    let host = site["host"].as_str().or(site["url"].as_str()).unwrap_or("");
+    let url = site["url"].as_str().map(hide_url);
+    let host = site["host"].as_str().or(url.as_deref()).unwrap_or("");
     match site["type"].as_str() {
         Some("heartbeat") => "Waits for a signal".into(),
         Some("tcp") => format!("{host}:{}", site["portConfig"]["port"]),

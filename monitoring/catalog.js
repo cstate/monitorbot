@@ -1,5 +1,29 @@
 import { requireValue } from '../api/errors.js';
 import { CronTime } from 'cron';
+import { BlockList, isIP } from 'node:net';
+
+// Where a cloud answers with the keys of the machine: link-local addresses and the metadata services.
+const inside = new BlockList();
+inside.addSubnet('169.254.0.0', 16, 'ipv4'); inside.addAddress('100.100.100.200', 'ipv4');
+inside.addSubnet('fe80::', 10, 'ipv6'); inside.addAddress('fd00:ec2::254', 'ipv6');
+const metadataNames = new Set(['metadata', 'metadata.google.internal', 'metadata.goog', 'metadata.azure.com', 'metadata.azure.internal', 'instance-data', 'instance-data.ec2.internal', 'metadata.tencentyun.com', 'metadata.oraclecloud.com']);
+// The host as a connection reads it: 2852039166, 0xa9fea9fe and ::ffff:169.254.169.254 are 169.254.169.254.
+export function metadataHost(value) {
+  let host = String(value ?? '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/%.*$/, '').replace(/\.+$/, '');
+  if (!isIP(host) && URL.canParse(`http://${host}`)) host = new URL(`http://${host}`).hostname.replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  const kind = isIP(host);
+  return kind ? inside.check(host, kind === 6 ? 'ipv6' : 'ipv4') : metadataNames.has(host);
+}
+const hostOf = value => typeof value === 'string' && /^https?:/i.test(value) && URL.canParse(value) ? new URL(value).hostname : value;
+// True when a check would connect to a link-local or metadata address that its definition names.
+export function metadataTarget(site) {
+  const hosts = ['http', 'api'].includes(site.type) ? [hostOf(site.url)] : site.type === 'dns' ? (site.dnsConfig?.servers || []).map(server => String(server).replace(/^\[([^\]]+)\](?::\d+)?$/, '$1').replace(/^([\d.]+):\d+$/, '$1'))
+    : site.type === 'heartbeat' ? [] : [hostOf(site.host), hostOf(site.url)];
+  return hosts.some(host => host && metadataHost(host));
+}
+// The target of a check: the origin of an HTTP check, the host and the port of the others.
+export const targetOf = site => ['http', 'api'].includes(site.type) ? (URL.canParse(site.url) ? new URL(site.url).origin : String(site.url))
+  : JSON.stringify([site.host, site.url, site.portConfig?.port, site.udpConfig?.port, site.dnsConfig?.host, site.dnsConfig?.servers]);
 
 export const monitorTypes = ['http', 'api', 'heartbeat', 'ping', 'tcp', 'udp', 'dns', 'ssl'];
 export const groups = [['http', 'httpMonitor', 'urls'], ['ssl', 'sslMonitor', 'sites'],

@@ -10,11 +10,26 @@ const REFRESH_MARGIN = 2 * 60000;
 export const fullNamePattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9_.-]{1,100}$/;
 
 export const signBody = (secret, raw) => 'sha256=' + createHmac('sha256', secret).update(raw).digest('hex');
+const digest = value => createHash('sha256').update(String(value)).digest();
 // Constant-time check of an "sha256=<hex>" header against the HMAC of the raw bytes.
 export function signatureMatches(secret, raw, header) {
   if (!secret || typeof header !== 'string') return false;
-  const digest = value => createHash('sha256').update(String(value)).digest();
   return timingSafeEqual(digest(header), digest(signBody(secret, raw)));
+}
+// Version 2 between cState Cloud and MonitorBot covers the time, the method and the path too, so a request cannot be sent again
+// later or to another route. X-CState-Signature-V2 is "sha256=" and the hex HMAC-SHA256 of "timestamp\nMETHOD\npath\nbody",
+// with the path and the query that the receiver routes on. X-CState-Timestamp is Unix seconds, valid for 300 seconds either way.
+export const signV2 = (secret, timestamp, method, path, raw) => 'sha256=' + createHmac('sha256', secret).update(`${timestamp}\n${method.toUpperCase()}\n${path}\n`).update(raw).digest('hex');
+// Both versions, for a request to cState Cloud. Cloud reads version 2 once it knows it.
+export function cloudHeaders(secret, method, path, raw, now = Date.now()) {
+  const timestamp = String(Math.floor(now / 1000));
+  return { 'X-CState-Signature': signBody(secret, raw), 'X-CState-Timestamp': timestamp, 'X-CState-Signature-V2': signV2(secret, timestamp, method, path, raw) };
+}
+// headers: the request headers, with lower-case names as Node gives them.
+export function signatureV2Matches(secret, headers, method, path, raw, now = Date.now()) {
+  const timestamp = headers['x-cstate-timestamp'], header = headers['x-cstate-signature-v2'];
+  if (!secret || typeof header !== 'string' || typeof timestamp !== 'string' || !/^\d{1,12}$/.test(timestamp) || Math.abs(Math.floor(now / 1000) - Number(timestamp)) > 300) return false;
+  return timingSafeEqual(digest(header), digest(signV2(secret, timestamp, method, path, raw)));
 }
 
 const localHost = new Set(['localhost', '127.0.0.1', '[::1]']);
@@ -77,12 +92,13 @@ export class GitHub {
   }
   forget(token) { for (const [key, entry] of this.cache) if (entry.token === token) this.cache.delete(key); }
 
-  // One signed request to the Cloud workspace API. The signature covers the raw body.
+  // One signed request to the Cloud workspace API, with both versions of the signature.
   async cloud(method, route, raw = '') {
     let response;
     try {
+      const url = new URL(this.base + route);
       response = await this.fetchImpl(this.base + route, { method, redirect: 'error', signal: AbortSignal.timeout(this.timeout),
-        headers: { 'X-CState-Signature': signBody(this.secret, raw), ...(method === 'GET' ? {} : { 'Content-Type': 'application/json' }) }, ...(method === 'GET' ? {} : { body: raw }) });
+        headers: { ...cloudHeaders(this.secret, method, url.pathname + url.search, raw, this.now()), ...(method === 'GET' ? {} : { 'Content-Type': 'application/json' }) }, ...(method === 'GET' ? {} : { body: raw }) });
     } catch { throw new SecurityError(502, 'cState Cloud could not be reached.', 'github_cloud_unreachable'); }
     let json = null;
     try { json = await response.json(); } catch { /* no JSON body */ }

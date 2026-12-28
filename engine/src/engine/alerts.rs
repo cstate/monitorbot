@@ -136,6 +136,24 @@ impl Engine {
         }
         self.post.store(true, std::sync::atomic::Ordering::Relaxed);
     }
+    /// An agent waits for an answer, so the phones of the person hear about it. Only the title leaves this computer, because the details can hold a command or a secret.
+    /// `over`: somebody answered, or it is too late.
+    pub(super) fn tell_ask(self: &Arc<Self>, ask: &Value, over: bool) {
+        let by = ask["agent"].as_str().filter(|a| !a.is_empty()).unwrap_or("An agent");
+        let title: String = format!("{by} {}: {}", if ask["kind"] == "question" { "has a question" } else { "asks" }, ask["title"].as_str().unwrap_or("")).chars().take(200).collect();
+        let message = json!({ "key": format!("ask:{}", ask["id"].as_str().unwrap_or("")), "title": title, "message": "Open cState to read it and answer.", "level": "time-sensitive", "createdMs": now_ms(), "resolvedMs": now_ms() });
+        for channel in self.store.all(Table::Channels).unwrap_or_default().into_iter().filter(|c| c["enabled"] == true && c["kind"] == "cstate") {
+            let (engine, message, id) = (self.clone(), message.clone(), ask["id"].as_str().unwrap_or("").to_owned());
+            tokio::spawn(async move {
+                for wait in [0, 5, 30] {
+                    tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+                    // An answer can come between two tries.
+                    if !over && !engine.store.one(Table::Asks, &id).ok().flatten().is_some_and(|a| a["state"] == "pending") { return; }
+                    match send(&engine.http, &channel, &message, if over { "alert.resolved" } else { "alert.created" }).await { Err(Miss { again: true, .. }) => {} _ => return }
+                }
+            });
+        }
+    }
     /// Sends what waits. Each message goes on its own, so a slow channel does not hold the others.
     pub(super) fn send_due(self: &Arc<Self>) -> rusqlite::Result<()> {
         for s in self.store.due(now_ms(), 60_000)? {

@@ -54,6 +54,7 @@ impl Checker {
             Err(_) => tokio::net::lookup_host((host, 0)).await.map_err(|_| format!("The name {host} has no address"))?.map(|a| a.ip()).collect(),
         };
         if found.is_empty() { return Err(format!("The name {host} has no address")); }
+        if found.iter().any(is_metadata) { return Err(METADATA.into()); }
         if self.public_only && !found.iter().all(is_public) { return Err("This address is private, and this location checks public addresses only".into()); }
         Ok(found)
     }
@@ -168,8 +169,9 @@ impl Checker {
         let hops = if site["followRedirect"] == true { site["maxRedirects"].as_u64().unwrap_or(5) as usize } else { 0 };
         let redirect = if hops == 0 { redirect::Policy::none() } else {
             redirect::Policy::custom(move |a| {
-                let private = public_only && a.url().host_str().and_then(|h| h.trim_matches(['[', ']']).parse::<IpAddr>().ok()).is_some_and(|ip| !is_public(&ip));
-                if private { a.error("a redirect to a private address") } else if a.previous().len() > hops { a.error("too many redirects") } else { a.follow() }
+                let ip = a.url().host_str().and_then(|h| h.trim_matches(['[', ']']).parse::<IpAddr>().ok());
+                if ip.is_some_and(|ip| is_metadata(&ip)) { a.error(METADATA) }
+                else if public_only && ip.is_some_and(|ip| !is_public(&ip)) { a.error("a redirect to a private address") } else if a.previous().len() > hops { a.error("too many redirects") } else { a.follow() }
             })
         };
         // A new connection for each check, so a check sees what a new visitor sees.
@@ -313,10 +315,19 @@ impl dns::Resolve for Names {
     fn resolve(&self, name: dns::Name) -> dns::Resolving {
         let public_only = self.public_only;
         Box::pin(async move {
-            let list: Vec<SocketAddr> = tokio::net::lookup_host((name.as_str(), 0)).await?.filter(|a| !public_only || is_public(&a.ip())).collect();
+            let list: Vec<SocketAddr> = tokio::net::lookup_host((name.as_str(), 0)).await?.filter(|a| !is_metadata(&a.ip()) && (!public_only || is_public(&a.ip()))).collect();
             if list.is_empty() { return Err("The name has no address that can be checked".into()); }
             Ok(Box::new(list.into_iter()) as dns::Addrs)
         })
+    }
+}
+
+const METADATA: &str = "This is the address of a cloud metadata service, which holds the keys of the server. No monitor checks it";
+/// The metadata services of cloud servers (AWS, Google, Azure, ECS, Alibaba). Their answers hold keys, so no monitor may read them.
+pub fn is_metadata(ip: &IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(a) => [[169, 254, 169, 254], [169, 254, 170, 2], [100, 100, 100, 200]].contains(&a.octets()),
+        IpAddr::V6(a) => a.segments() == [0xfd00, 0xec2, 0, 0, 0, 0, 0, 0x254],
     }
 }
 

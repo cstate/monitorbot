@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- New in the engine: your own iPhone can control the computer that it runs on. A terminal that goes on when the phone is away, the sites on localhost, and on a Mac the screen, control and actions. Everything is off until you allow it for a device: `cstate-monitor remote allow <device>`. See [docs/live.md](docs/live.md).
+- New: a device remembers the Tailscale address of another device, and an invitation carries it. So the two connect directly from everywhere, also without a relay.
+- New: a relay of cState for devices that cannot connect directly. See [docs/relay.md](docs/relay.md).
+- New: a server finding says when a version has a backdoor. It is critical, also when there is no fix yet.
+- New: a bug that attackers use, without a fix, is a critical finding. Other serious bugs without a fix are one quiet finding.
+- New: Debian testing, Debian unstable and Kali get the package check. For other systems, a finding says that cState cannot check the packages.
+- New: security news about packages on your servers counts, and so do headlines about a backdoor.
+- New: programs and scripts in a temporary folder show also when they have no right to run.
+- Fixed: an open finding that becomes critical alerts again. Before, only a bug that attackers use did.
+- Fixed: one bug with two advisories counts once.
+- Fixed: a long list of advisories is read in parts. Before, some bugs of a large package were missed.
+- Fixed: a changed advisory is read at once. Before, that could take 14 days.
+
 ## 1.1.0 — 2026-12-26
 
 The first release with programs for Mac and Linux. MonitorBot on Node and in Rust have the same functions and state files.

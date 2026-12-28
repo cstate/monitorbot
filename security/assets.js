@@ -39,7 +39,8 @@ export class Assets {
         const finding = { id: 'fnd-' + fingerprint.slice(0, 12), repo_id: ref, asset: { type, id, name }, fingerprint, kind, rule: entry.rule, verdict: entry.verdict || 'confirmed', state: 'open', state_reason: null, state_by: null, snoozed_until: null, file: null, first_seen: at, first_scan_id: null, events: [{ at, kind: 'opened', by: 'scan', note: null }], ...shown };
         this.add(finding); opened.push(finding); continue;
       }
-      const worse = shown.exploited && !known.exploited;
+      // An open finding that becomes urgent is news again, such as a backdoor in a package that already had a small bug.
+      const worse = (shown.exploited && !known.exploited) || (shown.severity === 'critical' && known.severity !== 'critical');
       Object.assign(known, shown);
       if (known.state === 'fixed') { known.state = 'open'; known.events.push({ at, kind: 'reopened', by: 'scan', note: null }); opened.push(known); }
       else if (worse && known.state === 'open') opened.push(known);

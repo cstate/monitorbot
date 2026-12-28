@@ -42,7 +42,9 @@ impl Store {
             CREATE TABLE IF NOT EXISTS answers(key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, status INTEGER NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS sends(alert TEXT NOT NULL, event TEXT NOT NULL, channel TEXT NOT NULL, via TEXT NOT NULL, at INTEGER NOT NULL, next INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(alert, event, via, channel)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS mesh(slot TEXT PRIMARY KEY, data TEXT NOT NULL, updated INTEGER NOT NULL, expires INTEGER NOT NULL) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY, name TEXT NOT NULL, monitors INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, seen INTEGER, ended INTEGER) WITHOUT ROWID;
             PRAGMA user_version=1;")?;
+        db.execute_batch(super::remote::TABLES)?;
         Ok(Self { db: Mutex::new(db), folder: path.parent().unwrap_or(Path::new(".")).to_owned() })
     }
     /// A panic in one request must not stop the others.
@@ -181,6 +183,16 @@ impl Store {
         }.map(|_| ())
     }
     pub fn delete(&self, table: Table, id: &str) -> rusqlite::Result<bool> { Ok(self.db().execute(&format!("DELETE FROM {} WHERE id=?1", table.name()), [id])? > 0) }
+    /// Closes a request that waits. False when it has an answer already.
+    pub fn close_ask(&self, v: &Value) -> rusqlite::Result<bool> {
+        Ok(self.db().execute("UPDATE asks SET data=?2, state=?3 WHERE id=?1 AND state='pending'", params![v["id"].as_str(), v.to_string(), v["state"].as_str()])? > 0)
+    }
+    /// The requests that nobody answered in time.
+    pub fn late_asks(&self, now: i64) -> rusqlite::Result<Vec<Value>> {
+        let db = self.db();
+        let mut q = db.prepare_cached("SELECT data FROM asks WHERE state='pending' AND expires<=?1")?;
+        q.query_map([now], |r| Ok(text(r.get(0)?)))?.collect()
+    }
     /// The alert that is not over yet for this problem.
     /// Saves an alert only while it is open. False when somebody took it or ended it.
     pub fn save_open(&self, v: &Value) -> rusqlite::Result<bool> {
@@ -227,6 +239,19 @@ impl Store {
     pub fn save_location(&self, id: &str, name: &str) -> rusqlite::Result<()> { self.db().execute("INSERT INTO locations VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET name=?2", params![id, name, now_ms()]).map(|_| ()) }
     pub fn delete_location(&self, id: &str) -> rusqlite::Result<bool> { Ok(self.db().execute("DELETE FROM locations WHERE id=?1", [id])? > 0) }
 
+    // MARK: AI apps on this computer
+
+    pub fn agents(&self) -> rusqlite::Result<Vec<Agent>> {
+        let db = self.db();
+        let mut q = db.prepare_cached("SELECT id, name, monitors, created, seen, ended FROM agents ORDER BY created, id")?;
+        q.query_map([], |r| Ok(Agent { id: r.get(0)?, name: r.get(1)?, monitors: r.get(2)?, created: r.get(3)?, seen: r.get(4)?, ended: r.get(5)? }))?.collect()
+    }
+    pub fn save_agent(&self, a: &Agent) -> rusqlite::Result<()> {
+        self.db().execute("INSERT OR REPLACE INTO agents VALUES(?1,?2,?3,?4,?5,?6)", params![a.id, a.name, a.monitors, a.created, a.seen, a.ended]).map(|_| ())
+    }
+    pub fn agent_seen(&self, id: &str) -> rusqlite::Result<()> { self.db().execute("UPDATE agents SET seen=?2 WHERE id=?1", params![id, now_ms()]).map(|_| ()) }
+    pub fn delete_agent(&self, id: &str) -> rusqlite::Result<bool> { Ok(self.db().execute("DELETE FROM agents WHERE id=?1", [id])? > 0) }
+
     // MARK: sealed items of the owner's devices
 
     /// Items that other items would add up to, without the one in `slot`.
@@ -252,6 +277,8 @@ impl Store {
         self.db().execute("INSERT INTO invites VALUES(?1,?2,?3,?4,?5,?6,?7)", params![hash(secret), i.purpose, i.name, i.role, i.person, i.expires, i.space]).map(|_| ())
     }
     /// Takes an invitation out, so it works one time. The wrong use leaves it in place: a person can have mixed up two buttons.
+    /// Somebody can join with a code now.
+    pub fn has_invites(&self) -> rusqlite::Result<bool> { self.db().query_row("SELECT EXISTS(SELECT 1 FROM invites WHERE expires>?1)", [now_ms()], |r| r.get(0)) }
     pub fn take_invite(&self, secret: &str, purpose: &str) -> Result<Invite, Refusal> {
         let db = self.db();
         let hash = hash(secret);
@@ -284,6 +311,10 @@ pub struct Send { pub alert: String, pub event: String, pub channel: String, pub
 #[derive(Clone, Copy)]
 pub enum Table { Records, Alerts, Channels, Asks }
 impl Table { fn name(self) -> &'static str { match self { Self::Records => "records", Self::Alerts => "alerts", Self::Channels => "channels", Self::Asks => "asks" } } }
+
+/// An AI app on this computer. `monitors`: it may change them without asking. `ended`: a person took its access away.
+#[derive(Clone, Debug)]
+pub struct Agent { pub id: String, pub name: String, pub monitors: bool, pub created: i64, pub seen: Option<i64>, pub ended: Option<i64> }
 
 /// A device or a person that may ask this engine. The id is its key.
 #[derive(Clone, Debug, Serialize)]

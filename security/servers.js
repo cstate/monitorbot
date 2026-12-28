@@ -42,7 +42,9 @@ export function origin(name, version, os) {
   if (/^(mysql|mariadb)/.test(name) && /(\+maria~|\d+(ubuntu|debian)\d+\.\d+$)/.test(version) && !/-0ubuntu/.test(version)) return name.startsWith('mysql') ? 'mysql.com' : 'mariadb.org';
   return os.name === 'ubuntu' ? 'Ubuntu' : os.name === 'debian' ? 'Debian' : os.pretty?.split(' ')[0] || 'system';
 }
-const distro = new Set(['Ubuntu', 'Debian', 'system']);
+const distro = new Set(['Ubuntu', 'Debian', 'Kali', 'system']);
+// Debian testing and unstable have a name and no number. Kali takes its packages from Debian testing.
+const debianNumbers = { trixie: '13', forky: '14', duke: '15' }, debianTesting = '14';
 const upstreamOf = version => (/^(?:\d+:)?(\d+(?:\.\d+)+)/.exec(version) || [])[1] || null;
 // Names people know, and the name that OSV ("Bitnami") and endoflife.date use for the upstream program.
 const known = [
@@ -65,7 +67,7 @@ export function parseReport(text) {
     containers: of('ctr').map(row => ({ name: row[1], image: row[2], ports: row[3] || '' })), container_versions: of('ctrver').map(row => ({ container: row[1], name: row[2], version: row[3] })), stale: of('stale').map(row => ({ name: row[1], count: Number(row[2]) || 1 })),
     addresses: of('addr').map(row => row[1]).filter(Boolean), listeners: of('listen').map(row => { const cut = row[2].lastIndexOf(':'); return { proto: row[1], address: row[2].slice(0, cut).replace(/^\[|\]$/g, '').replace(/%.*/, ''), port: Number(row[2].slice(cut + 1)), process: row[3] || null }; }).filter(row => row.port),
     ssh: Object.fromEntries(of('ssh').map(row => [row[1], row[2]])), users: of('user').map(row => ({ name: row[1], uid: Number(row[2]) })), keys: of('key').map(row => ({ user: row[1], fingerprint: row[2], type: (row[3] || '').replace(/[()]/g, '') })), jobs: of('job').map(row => ({ file: row[1], sum: row[2] })),
-    drops: of('drop').map(row => ({ file: row[1], at: row[2], size: Number(row[3]) || 0, owner: row[4] })), login: login ? { accepted: Number(login[1]) || 0, addresses: Number(login[2]) || 0, failed: Number(login[3]) || 0 } : null,
+    drops: of('drop').map(row => ({ file: row[1], at: row[2], size: Number(row[3]) || 0, owner: row[4], ...(row[5] === 'x' ? { plain: true } : {}) })), login: login ? { accepted: Number(login[1]) || 0, addresses: Number(login[2]) || 0, failed: Number(login[3]) || 0 } : null,
     auto: { timer: auto[1] === 'enabled', on: auto[2] === '1' || (auto[1] === 'enabled' && !auto[2]), origins: auto[3] || '' }, firewall: firewall ? { name: firewall[1], active: ['active', 'running'].includes(firewall[2]) || Number(firewall[2]) > 0 } : null, allow: of('allow').map(row => ({ to: row[1], from: row[2] })) };
 }
 
@@ -173,17 +175,19 @@ export class Servers {
     else if (outside.length) add('updates', 'sources', 'medium', `${outside.map(item => item.name).filter((name, index, all) => all.indexOf(name) === index).join(', ')} ${outside.length > 1 ? 'are' : 'is'} not updated automatically`, `They come from ${[...new Set(outside.map(item => item.source))].join(', ')}. The automatic updates of this server cover only the system's own packages.`, 'Add these sources to Unattended-Upgrade::Origins-Pattern, or let a cState runner do it with the command "update-packages".');
     if (report.reboot_required) add('restart', 'reboot', report.uptime_s > 14 * 86400 ? 'medium' : 'low', 'A restart is needed to finish an update', 'A new kernel or library is installed, and the old one still runs.', 'Restart the server at a quiet hour.');
     if (report.stale.length) add('restart', 'stale', 'low', `${report.stale.length} program${report.stale.length > 1 ? 's' : ''} still run an old version`, report.stale.map(item => item.name).join(', '), 'Restart these services.');
+    if (report.packages.length && !this.ecosystem(report.os)) add('coverage', 'packages', 'medium', `cState cannot check the packages of ${report.os.pretty || report.os.name}`, 'It has no list of known bugs for this system. Only well-known programs from other sources are checked, by their version.', 'Turn on the automatic security updates of the system and follow its security notices.');
     if (baseline) {
       for (const key of report.keys) if (!baseline.keys.includes(`${key.user} ${key.fingerprint}`)) add('new-key', `${key.user} ${key.fingerprint}`, 'high', `New SSH key for ${key.user}`, `${key.type} ${key.fingerprint}. It was not there in the first report.`, 'If you did not add it: remove the key, look at the sign-ins since then and change every secret on this server. If you did, dismiss this.', { topic: 'intrusion' });
       if (baseline.root || !report.root) for (const user of report.users) if (!baseline.users.includes(user.name)) add('new-user', user.name, 'high', `New user with a shell: ${user.name}`, `User id ${user.uid}.`, 'If you did not add this user, treat it as a break-in. If you did, dismiss this.', { topic: 'intrusion' });
       for (const job of report.jobs) if (!(job.file in baseline.jobs) && !/\/(snap|run-)|\.(dpkg|apt)|cstate/.test(job.file)) add('new-job', job.file, 'medium', `New scheduled job or service: ${job.file.split('/').pop()}`, job.file, 'Open the file and check what it starts. If you know it, dismiss this.', { topic: 'intrusion' });
-      const places = new Set();
-      for (const drop of report.drops) { const place = this.place(drop.file); if (baseline.drops.includes(place) || places.has(place)) continue; places.add(place); const php = /\.(php\d?|phtml|phar|jsp)$/i.test(drop.file); add('new-program', place, php ? 'critical' : 'high', php ? 'A script appeared in an upload folder' : 'A program appeared in a temporary folder', `${drop.file}, ${drop.size} bytes, owner ${drop.owner}, changed ${drop.at}.`, 'Upload folders must not hold scripts. Copy the file for evidence, then take it away and look at the web log around that time.', { topic: 'intrusion' }); }
+      const places = new Set(), plain = report.drops.filter(drop => drop.plain && !baseline.drops.includes(this.place(drop.file)));
+      if (plain.length) add('new-program', 'plain', 'medium', `${plain.length} program${plain.length > 1 ? 's' : ''} without the right to run in a temporary folder`, plain.slice(0, 10).map(drop => `${drop.file}, ${drop.size} bytes, owner ${drop.owner}, changed ${drop.at}`).join('\n'), 'Another program can still start such a file. Find out who wrote it. If you do not know it, copy it for evidence, then delete it.', { topic: 'intrusion' });
+      for (const drop of report.drops) { if (drop.plain) continue; const place = this.place(drop.file); if (baseline.drops.includes(place) || places.has(place)) continue; places.add(place); const php = /\.(php\d?|phtml|phar|jsp)$/i.test(drop.file); add('new-program', place, php ? 'critical' : 'high', php ? 'A script appeared in an upload folder' : 'A program appeared in a temporary folder', `${drop.file}, ${drop.size} bytes, owner ${drop.owner}, changed ${drop.at}.`, 'Upload folders must not hold scripts. Copy the file for evidence, then take it away and look at the web log around that time.', { topic: 'intrusion' }); }
     }
     return out;
   }
   settle(server, entries) {
-    const outcome = this.s.assets.reconcile(this.asset(server), ['listener', 'firewall', 'ssh', 'updates', 'restart', 'new-key', 'new-user', 'new-job', 'new-program', ...(server.report?.ssh.kexalgorithms || server.outside?.exchanges ? ['quantum'] : [])], entries);
+    const outcome = this.s.assets.reconcile(this.asset(server), ['listener', 'firewall', 'ssh', 'updates', 'restart', 'coverage', 'new-key', 'new-user', 'new-job', 'new-program', ...(server.report?.ssh.kexalgorithms || server.outside?.exchanges ? ['quantum'] : [])], entries);
     this.react(server, outcome.opened);
   }
   react(server, opened) {
@@ -202,7 +206,7 @@ export class Servers {
   }
 
   // ---------- known bugs in what runs ----------
-  ecosystem(os) { const major = String(os.version).split('.')[0]; return os.name === 'ubuntu' ? `Ubuntu:${os.version}${Number(major) % 2 === 0 && /\.04$/.test(os.version) ? ':LTS' : ''}` : os.name === 'debian' ? `Debian:${major}` : os.name === 'alpine' ? `Alpine:v${os.version.split('.').slice(0, 2).join('.')}` : os.name === 'rocky' ? `Rocky Linux:${major}` : os.name === 'almalinux' ? `AlmaLinux:${major}` : null; }
+  ecosystem(os) { const major = String(os.version).split('.')[0], number = major || debianNumbers[os.codename || /(\w+)\/sid/.exec(os.pretty)?.[1]]; return os.name === 'ubuntu' ? `Ubuntu:${os.version}${Number(major) % 2 === 0 && /\.04$/.test(os.version) ? ':LTS' : ''}` : os.name === 'debian' ? (number ? `Debian:${number}` : null) : os.name === 'kali' ? `Debian:${debianTesting}` : os.name === 'alpine' ? `Alpine:v${os.version.split('.').slice(0, 2).join('.')}` : os.name === 'rocky' ? `Rocky Linux:${major}` : os.name === 'almalinux' ? `AlmaLinux:${major}` : null; }
   // What to ask: distribution packages by source package, and everything built elsewhere by its upstream version.
   inventory(server) {
     const { report } = server, ecosystem = this.ecosystem(report.os), rows = [], software = new Map();
@@ -220,33 +224,47 @@ export class Servers {
     for (const item of report.container_versions) { const match = nameOf(item.name); if (match) { const version = upstreamOf(item.version) || item.version, shown = show(match[1], version, 'container image', item.container, match); if (match[2]) rows.push({ ecosystem: 'Bitnami', name: match[2], version, label: match[1], shown, source: 'container image', where: item.container }); } }
     return { rows, software };
   }
-  // The bugs of each row that have a fix above its version. rows: [{ ecosystem, name, version, where, deb }].
+  // The bugs of each row: fixes have a fix above its version, waiting have no fix yet. rows: [{ ecosystem, name, version, where, deb }].
   async bugs(rows) {
-    const cache = this.s.store.os, hits = await this.s.advisories.match(rows.map(row => ({ ...row, manifest_path: row.where }))), out = [];
+    const cache = this.s.store.os, changed = new Map(), hits = await this.s.advisories.match(rows.map(row => ({ ...row, manifest_path: row.where })), changed), out = [];
     const found = rows.map(row => ({ row, ids: hits.get([row.ecosystem, row.name, row.version, row.where].join('\u0000')) || [] })).filter(entry => entry.ids.length);
-    const wanted = [...new Set(found.flatMap(entry => entry.ids))].filter(id => !cache.get(id) || this.s.now() - cache.get(id).at > 14 * DAY);
-    await mapLimit(wanted, 32, async id => { try { const response = await this.s.fetchImpl(`https://api.osv.dev/v1/vulns/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(20000) }); if (response.ok) cache.set(id, shrink(await response.json(), this.s.now())); } catch { /* the next check asks again */ } });
+    const wanted = [...new Set(found.flatMap(entry => entry.ids))].filter(id => { const known = cache.get(id); return !known || this.s.now() - known.at > 14 * DAY || (known.modified ?? null) !== (changed.get(id) ?? null); });
+    await mapLimit(wanted, 32, async id => { try { const response = await this.s.fetchImpl(`https://api.osv.dev/v1/vulns/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(20000) }); if (response.ok) cache.set(id, { ...shrink(await response.json(), this.s.now()), modified: changed.get(id) ?? null }); } catch { /* the next check asks again */ } });
     const kev = await this.s.advisories.kev().catch(() => new Set(this.s.store.main.kev.ids));
     for (const { row, ids } of found) {
-      const compare = row.deb ? compareDeb : compareVersions, fixes = [];
+      const compare = row.deb ? compareDeb : compareVersions, fixes = new Map(), waiting = new Map();
       for (const id of ids) {
         const advisory = cache.get(id); if (!advisory) continue;
-        const version = (advisory.fixed[`${row.ecosystem}|${row.name}`] || []).filter(value => compare(value, row.version) > 0).sort(compare)[0];
-        if (version) fixes.push({ id, version, severity: advisory.severity, kev: advisory.cves.some(cve => kev.has(cve)), cve: advisory.cves[0] || id, summary: advisory.summary });
+        const fixed = advisory.fixed[`${row.ecosystem}|${row.name}`] || [], version = fixed.filter(value => compare(value, row.version) > 0).sort(compare)[0] || null; if (!version && fixed.length) continue;
+        const bug = { id, version, severity: advisory.backdoor ? 'critical' : advisory.severity, kev: advisory.cves.some(cve => kev.has(cve)), backdoor: !!advisory.backdoor, cve: advisory.cves[0] || id, summary: advisory.summary }, list = version ? fixes : waiting, known = list.get(bug.cve);
+        // Two advisories can tell of the same bug, for example the CVE and the notice of the distribution.
+        if (!known) { list.set(bug.cve, bug); continue; }
+        if (version && compare(version, known.version) > 0) known.version = version; if (severityRank[bug.severity] < severityRank[known.severity]) known.severity = bug.severity; known.kev ||= bug.kev; known.backdoor ||= bug.backdoor;
       }
-      if (fixes.length) out.push({ row, compare, fixes: fixes.sort((a, b) => Number(b.kev) - Number(a.kev) || severityRank[a.severity] - severityRank[b.severity]) });
+      const sorted = list => [...list.values()].sort((a, b) => Number(b.backdoor) - Number(a.backdoor) || Number(b.kev) - Number(a.kev) || severityRank[a.severity] - severityRank[b.severity]);
+      for (const cve of fixes.keys()) waiting.delete(cve);
+      if (fixes.size || waiting.size) out.push({ row, compare, fixes: sorted(fixes), waiting: sorted(waiting) });
     }
     return out;
   }
   async match(server) {
-    const { rows, software } = this.inventory(server), findings = [];
-    for (const { row, compare, fixes } of await this.bugs(rows)) {
-      const exploited = fixes.some(fix => fix.kev), target = fixes.map(fix => fix.version).sort(compare).at(-1), place = row.where === 'system' ? '' : ` in ${row.where}`;
-      findings.push({ rule: 'software', key: `${row.name} ${row.where}`, severity: exploited ? 'critical' : fixes[0].severity, exploited, title: `${row.label} ${upstreamOf(row.version) || row.version}${place}: ${exploited ? 'attackers use a bug in this version' : `${fixes.length} known bug${fixes.length > 1 ? 's' : ''} with a fix`}`,
-        detail: fixes.slice(0, 5).map(fix => `${fix.cve}${fix.kev ? ' (exploited)' : ''}: ${fix.summary}`).join('\n'), fix: row.where === 'system' ? `Update ${row.name} to ${target} or later, then restart it.` : `Pull a newer image for ${row.where}. It needs ${row.label} ${target} or later.`,
+    const { rows, software } = this.inventory(server), findings = [], quiet = [];
+    const tell = bugs => bugs.slice(0, 5).map(bug => `${bug.cve}${bug.backdoor ? ' (backdoor)' : bug.kev ? ' (exploited)' : ''}: ${bug.summary}`).join('\n');
+    for (const { row, compare, fixes, waiting } of await this.bugs(rows)) {
+      const place = row.where === 'system' ? '' : ` in ${row.where}`, name = `${row.label} ${upstreamOf(row.version) || row.version}${place}`;
+      // A usual system has hundreds of bugs without a fix, most of them old or minor. Only a backdoor and a bug that attackers use are urgent.
+      const urgent = waiting.filter(bug => bug.backdoor || bug.kev), serious = waiting.filter(bug => !urgent.includes(bug) && severityRank[bug.severity] <= 1);
+      if (serious.length) quiet.push(`${name}: ${serious.length}`);
+      if (urgent.length) findings.push({ rule: 'software-unfixed', key: `${row.name} ${row.where}`, severity: 'critical', exploited: urgent.some(bug => bug.kev), title: `${name}: ${urgent[0].backdoor ? 'this version has a backdoor' : 'attackers use a bug in this version'}, and there is no fix yet`,
+        detail: tell(urgent), fix: `${row.where === 'system' ? `Remove ${row.name} or turn it off` : `Stop ${row.where} or use another image`} until there is a fixed version. cState tells you when there is one.`, advisories: urgent.map(bug => ({ id: bug.cve, kev: bug.kev })) });
+      if (!fixes.length) continue;
+      const exploited = fixes.some(fix => fix.kev), backdoor = fixes[0].backdoor, target = fixes.map(fix => fix.version).sort(compare).at(-1);
+      findings.push({ rule: 'software', key: `${row.name} ${row.where}`, severity: exploited ? 'critical' : fixes[0].severity, exploited, title: `${name}: ${backdoor ? 'this version has a backdoor' : exploited ? 'attackers use a bug in this version' : `${fixes.length} known bug${fixes.length > 1 ? 's' : ''} with a fix`}`,
+        detail: tell(fixes), fix: `${row.where === 'system' ? `Update ${row.name} to ${target} or later, then restart it.` : `Pull a newer image for ${row.where}. It needs ${row.label} ${target} or later.`}${backdoor ? ' Then check the sign-ins, users and scheduled jobs, because someone could have used the backdoor.' : ''}`,
         package: { name: row.label, version: row.version, fixed_version: target, source: row.source }, advisories: fixes.map(fix => ({ id: fix.cve, kev: fix.kev })) });
       if (row.shown) { const item = software.get(row.shown); item.exploited ||= exploited; item.fixed_version = target; }
     }
+    if (quiet.length) findings.push({ rule: 'software-waiting', key: 'packages', severity: 'info', title: `${quiet.length} package${quiet.length > 1 ? 's have' : ' has'} serious bugs without a fix`, detail: quiet.slice(0, 20).join('\n') + (quiet.length > 20 ? `\nand ${quiet.length - 20} more` : ''), fix: 'There is nothing to install yet. cState looks for a fix by itself.' });
     // Old release lines get no more fixes, so an advisory may never name them.
     for (const item of software.values()) {
       const cycle = item.eol ? await this.cycle(item.eol, item.version) : null; delete item.eol; if (!cycle) continue;
@@ -255,7 +273,7 @@ export class Servers {
       if (over && !distro.has(item.source)) findings.push({ rule: 'software-end', key: `${item.name} ${cycle.cycle} ${item.where}`, severity: 'medium', title: `${item.name} ${cycle.cycle}${item.where === 'system' ? '' : ' in ' + item.where} gets no more security fixes`, detail: item.ends_at ? `Support ended on ${item.ends_at}.` : null, fix: `Move to a newer ${item.name} release line.`, package: { name: item.name, version: item.version, fixed_version: null, source: item.source } });
     }
     server.software = [...software.values()].map(item => ({ exploited: false, fixed_version: null, latest: null, ends_at: null, ...item })).sort((a, b) => Number(b.exploited) - Number(a.exploited) || a.name.localeCompare(b.name)); server.matched_at = this.s.now(); this.all.touch(server.id);
-    const outcome = this.s.assets.reconcile(this.asset(server), ['software', 'software-end'], findings);
+    const outcome = this.s.assets.reconcile(this.asset(server), ['software', 'software-end', 'software-unfixed', 'software-waiting'], findings);
     if (outcome.fixed.length) this.event(server, `${outcome.fixed.length} finding${outcome.fixed.length > 1 ? 's' : ''} fixed`);
     this.react(server, outcome.opened); this.settle(server, this.settings(server));
   }
@@ -284,11 +302,14 @@ export class Servers {
   }
 }
 
+// The words of an advisory about code that someone put in on purpose. "Attackers can install a backdoor" is not one.
+const planted = /\bmalicious code (was|has been|is) (discovered|found|injected|added|present)|\bbackdoored\b|\b(has|had|contain(s|ed|ing)?|includ(es|ed|ing)|hidden|embedded|introduc(es|ed|ing))\b[^.;]{0,60}\bbackdoor/i;
+const isBackdoor = vuln => planted.test(`${vuln.summary || ''}\n${vuln.details || ''}`) || (vuln.affected || []).some(affected => /backdoor/i.test(affected.ecosystem_specific?.priority_reason || ''));
 // Keep only what a server check needs from an OSV record.
 export function shrink(vuln, at) {
   const cves = [...new Set(JSON.stringify([vuln.id, vuln.aliases, vuln.upstream, vuln.related]).match(/CVE-\d{4}-\d{4,}/g) || [])].slice(0, 20), fixed = {};
   for (const affected of vuln.affected || []) { const key = `${affected.package?.ecosystem}|${affected.package?.name}`; for (const range of affected.ranges || []) for (const event of range.events || []) if (event.fixed && range.type !== 'GIT' && !(fixed[key] ||= []).includes(event.fixed)) fixed[key].push(event.fixed); }
   const named = { critical: 'critical', high: 'high', important: 'high', medium: 'medium', moderate: 'medium', low: 'low', negligible: 'info', unimportant: 'info' }, vendor = named[String((vuln.severity || []).find(entry => /^(Ubuntu|Debian)$/i.test(entry.type))?.score || vuln.database_specific?.severity || '').toLowerCase()];
   const score = cvss3((vuln.severity || []).find(entry => /CVSS_V3/.test(entry.type))?.score);
-  return { at, cves, fixed, severity: vendor || (score !== null ? severityFromScore(score) : 'medium'), summary: String(vuln.summary || vuln.details || vuln.id).split('\n')[0].slice(0, 200) };
+  return { at, cves, fixed, severity: vendor || (score !== null ? severityFromScore(score) : 'medium'), summary: String(vuln.summary || vuln.details || vuln.id).split('\n')[0].slice(0, 200), ...(isBackdoor(vuln) ? { backdoor: true } : {}) };
 }

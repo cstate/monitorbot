@@ -3910,7 +3910,7 @@
         "x-required-scope": "monitors"
       },
       "patch": {
-        "summary": "Edit a monitor without changing its id or type",
+        "summary": "Edit a monitor without changing its id or type. Without admin, a new address or method drops the stored secrets that the request does not give again (dropped lists them), and a link-local or metadata address and body capture are refused.",
         "requestBody": {
           "required": true,
           "content": {
@@ -6157,7 +6157,7 @@
     },
     "/v1/security/github/events": {
       "post": {
-        "summary": "Events relayed by cState Cloud from the GitHub App (push, pull_request, installation, installation_repositories). Needs an admin token and X-CState-Signature: sha256=<HMAC-SHA256 of the raw body, key MONITORBOT_CLOUD_WEBHOOK_SECRET>.",
+        "summary": "Events relayed by cState Cloud from the GitHub App (push, pull_request, installation, installation_repositories). Needs an admin token and X-CState-Timestamp (Unix seconds, within 300 seconds) with X-CState-Signature-V2: sha256=<hex HMAC-SHA256 of timestamp + \"\\n\" + METHOD + \"\\n\" + path?query + \"\\n\" + raw body, key MONITORBOT_CLOUD_WEBHOOK_SECRET>. The old X-CState-Signature is no longer enough.",
         "responses": {
           "202": {
             "description": "Accepted"
@@ -6208,7 +6208,7 @@
     },
     "/api/limits": {
       "put": {
-        "summary": "Store the plan limits sent by cState Cloud. Needs an admin token and X-CState-Signature: sha256=<HMAC-SHA256 of the raw body, key MONITORBOT_CLOUD_WEBHOOK_SECRET>. A body with an older issued_at answers 409 (code limits_stale).",
+        "summary": "Store the plan limits sent by cState Cloud. Needs an admin token and X-CState-Timestamp (Unix seconds, within 300 seconds) with X-CState-Signature-V2: sha256=<hex HMAC-SHA256 of timestamp + \"\\n\" + METHOD + \"\\n\" + path?query + \"\\n\" + raw body, key MONITORBOT_CLOUD_WEBHOOK_SECRET>. The old X-CState-Signature is no longer enough. A body with an older issued_at answers 409 (code limits_stale).",
         "responses": {
           "200": {
             "description": "OK"
@@ -8499,7 +8499,7 @@
         "type": "apiKey",
         "in": "header",
         "name": "X-CState-Person",
-        "description": "Optional, next to a bearer token. cState Cloud names the person behind a request: base64url JSON {id, name, email, exp}. X-CState-Person-Signature signs it. The person never gets more rights than the token."
+        "description": "Optional, next to a bearer token. cState Cloud names the person behind a request: base64url JSON {id, name, email, exp, via?}. via is the AI app or the script that acts for the person. X-CState-Person-Signature signs it. It counts only on a request with a valid X-CState-Signature-V2 (see /api/limits). The person never gets more rights than the token."
       }
     },
     "schemas": {

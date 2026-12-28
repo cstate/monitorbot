@@ -1411,7 +1411,7 @@ impl Surface {
         if rows.is_empty() {
             return;
         }
-        let bugs = self.s().servers.bugs(&rows).await.unwrap_or_else(|_| V::arr());
+        let bugs = self.s().servers.bugs(&rows).await.unwrap_or_else(|_| V::arr()).filter(|bug| !bug.get("fixes").is_empty());
         for bug in bugs.list() {
             let (row, fixes) = (bug.get("row"), bug.get("fixes").list());
             let (label, version) = (row.get("label"), row.get("version"));

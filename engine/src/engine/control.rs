@@ -69,9 +69,9 @@ fn ok(body: Value) -> Result<Response, Refusal> { Ok(Response { status: 200, bod
 fn is_name(id: &str) -> bool { !id.is_empty() && id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') }
 
 /// `/v1/mac/...`. The app on this Mac reports and takes work. The own devices of the owner read and ask.
-pub async fn route(control: &Control, who: &Caller, kind: Option<&str>, method: &str, parts: &[&str], query: &BTreeMap<String, String>, body: &str) -> Result<Response, Refusal> {
-    // A teammate, a backup and a viewer see monitors. They never see or control the Mac.
-    if who.space.is_some() || who.person != OWNER || who.role != "admin" { return Err(Refusal(403, "This Mac can only be controlled from the devices of its owner.".into())); }
+pub async fn route(control: &Control, who: &Caller, kind: Option<&str>, actions: bool, method: &str, parts: &[&str], query: &BTreeMap<String, String>, body: &str) -> Result<Response, Refusal> {
+    // A teammate, a backup and a viewer see monitors. They never see or control the Mac. Nor does a server, which only keeps sealed items.
+    if who.space.is_some() || who.person != OWNER || who.role != "admin" || kind == Some("server") { return Err(Refusal(403, "This Mac can only be controlled from the devices of its owner.".into())); }
     let app = || -> Result<(), Refusal> { if who.local { Ok(()) } else { Err(gone()) } };
     let json_body = || serde_json::from_str::<Value>(body).map_err(|_| Refusal(400, "The request is not valid JSON.".into()));
     let number = |k: &str| query.get(k).and_then(|v| v.parse::<i64>().ok());
@@ -139,23 +139,24 @@ pub async fn route(control: &Control, who: &Caller, kind: Option<&str>, method: 
             }
         }
         ("GET", ["history"]) => ok(json!({ "history": control.lock().history })),
-        // The app and the own devices agree on the key of the mesh: the oldest one stays. A server never gets it,
-        // also when it was added as a device.
+        // The app and the own phones and Macs agree on the key of the mesh: the newest rotation wins, and in one rotation the oldest key.
+        // Only a phone or a Mac of the owner gets it. A server never does, also when it was added as a device.
         ("PUT", ["key"]) => {
-            need!(who.local || kind != Some("server"), "A server does not get this key.");
-            let made = |v: &Value| v["text"].as_str().and_then(|t| t.split('.').next()?.parse::<i64>().ok());
+            need!(who.local || matches!(kind, Some("phone" | "mac")), "Only a phone or a Mac of the owner gets this key.");
             let key = json_body()?;
-            let new = made(&key).ok_or_else(|| Refusal(400, "This key is not readable.".into()))?;
+            let new = key["text"].as_str().and_then(MeshKey::read).ok_or_else(|| Refusal(400, "This key is not readable.".into()))?;
             let mut inner = control.lock();
-            if inner.key.as_ref().and_then(made).is_none_or(|old| new < old) { inner.key = Some(key); }
+            if inner.key.as_ref().and_then(|k| MeshKey::read(k["text"].as_str()?)).is_none_or(|old| new.beats(&old)) { inner.key = Some(json!({ "text": key["text"] })); }
             ok(json!({}))
         }
-        ("GET", ["key"]) => { need!(who.local || kind != Some("server"), "A server does not get this key."); ok(json!({ "key": control.lock().key })) }
+        ("GET", ["key"]) => { need!(who.local || matches!(kind, Some("phone" | "mac")), "Only a phone or a Mac of the owner gets this key."); ok(json!({ "key": control.lock().key })) }
         ("GET", ["offers"]) => { let mut inner = control.lock(); inner.clean(); ok(json!({ "offers": inner.offers.iter().map(|o| &o.0).collect::<Vec<_>>() })) }
         ("POST", ["work"]) => {
             let v = json_body()?;
             let (id, kind) = (v["id"].as_str().unwrap_or(""), v["kind"].as_str().unwrap_or(""));
-            need!(is_name(id) && ["command", "file"].contains(&kind), "This request is not complete.");
+            need!(is_name(id) && ["command", "file", "action"].contains(&kind), "This request is not complete.");
+            // Shortcuts and apps can do anything, so the person allows them for each device on the Mac.
+            if kind == "action" && !(who.local || actions) { return Err(Refusal(403, "Actions are off for your device. Turn them on in cState on the Mac: Settings, Remote control.".into())); }
             let mut inner = control.lock();
             inner.clean();
             // The connection can send a question twice. The Mac runs it once.
@@ -240,5 +241,24 @@ pub async fn desk(http: &reqwest::Client, data: &Path, who: &Caller, kind: Optio
 }
 
 impl Control {
+    pub fn is_open(&self) -> bool { self.lock().app_is_open() }
     fn lock(&self) -> MutexGuard<'_, Inner> { self.inner.lock().unwrap_or_else(|e| e.into_inner()) }
+}
+
+/// The key of the sealed items, as the apps write it: `<made, in ms>.<key>`, or `r<rotation>:<made>.<key>` after a device was removed.
+/// The apps read it the same way (CSMeshKey in CSDirectLink.swift).
+#[derive(Debug, PartialEq)]
+pub struct MeshKey { pub rotation: u32, pub made: i64 }
+impl MeshKey {
+    /// No key is older than this feature (2026-01-01), and none comes from more than a day ahead.
+    const FIRST: i64 = 1_767_225_600_000;
+    const MOST_ROTATIONS: u32 = 1_000_000;
+    pub fn read(text: &str) -> Option<Self> {
+        let (rotation, rest) = match text.strip_prefix('r') { Some(r) => { let (n, rest) = r.split_once(':')?; (n.parse::<u32>().ok().filter(|n| (1..=Self::MOST_ROTATIONS).contains(n))?, rest) } None => (0, text) };
+        let (made, key) = rest.split_once('.')?;
+        let made = made.parse::<i64>().ok().filter(|m| (Self::FIRST..=now_ms() + 86_400_000).contains(m) && !made.starts_with('+'))?;
+        (data_encoding::BASE64.decode(key.as_bytes()).ok()?.len() == 32).then_some(Self { rotation, made })
+    }
+    /// A newer rotation wins. In the same rotation the oldest key wins, so all devices come to the same one.
+    pub fn beats(&self, old: &Self) -> bool { self.rotation > old.rotation || self.rotation == old.rotation && self.made < old.made }
 }

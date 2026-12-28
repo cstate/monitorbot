@@ -2,6 +2,7 @@
 //! With the `engine` feature it also runs monitors. The apps link it without that feature.
 
 pub mod ffi;
+pub mod live;
 pub mod merge;
 pub mod net;
 pub mod time;

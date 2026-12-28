@@ -1,5 +1,5 @@
 import nodemailer from 'nodemailer';
-import {createHmac} from 'node:crypto';
+import {cloudHeaders} from '../security/github.js';
 import {chatText,isChat,sendChatMessage,targetProblem} from '../integrations/chat-alerts.js';
 
 const xml=value=>String(value).replace(/[<>&"']/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&apos;'}[c]));
@@ -58,7 +58,7 @@ export async function sendX(target,event,fetchImpl=fetch,env=process.env){
  if(!response.ok){await response.body?.cancel();throw new Error('X rejected the status post.');}const result=await response.json();if(!result.data?.id)throw new Error('X did not confirm a post id.');return {id:result.data.id};
 }
 
-// Hosted-backend webhook for asks and pages. The signature covers the exact body.
+// Hosted-backend webhook for asks and pages. Both versions of the signature go with it (security/github.js): the old one covers the exact body.
 // Delivery never blocks or fails its caller: one attempt plus bounded retries, then the event is dropped.
 export function createCloudWebhook({url,secret,fetchImpl=fetch,dryRun=false,retries=2,timeout=5000,backoff=1000,logger=console}={}){
   if(!url&&!secret)return null;
@@ -67,11 +67,12 @@ export function createCloudWebhook({url,secret,fetchImpl=fetch,dryRun=false,retr
   if(typeof secret!=='string'||secret.length<32)throw new Error('Cloud webhook needs a secret of at least 32 characters.');
   return async function send(payload){
     if(dryRun)return false;
-    const body=JSON.stringify(payload),signature='sha256='+createHmac('sha256',secret).update(body).digest('hex');
+    const body=JSON.stringify(payload);
     for(let attempt=0;attempt<=retries;attempt++){
       if(attempt)await new Promise(resolve=>setTimeout(resolve,backoff*2**(attempt-1)).unref?.());
       try{
-        const response=await fetchImpl(target,{method:'POST',redirect:'error',signal:AbortSignal.timeout(timeout),headers:{'Content-Type':'application/json','X-CState-Signature':signature},body});
+        // Each try signs again, so a late retry still has a fresh time.
+        const response=await fetchImpl(target,{method:'POST',redirect:'error',signal:AbortSignal.timeout(timeout),headers:{'Content-Type':'application/json',...cloudHeaders(secret,'POST',target.pathname+target.search,body)},body});
         await response.body?.cancel();if(response.ok)return true;
       }catch{/* Retry; destination details never enter logs. */}
     }
@@ -104,11 +105,13 @@ export function cloudEvents(send){
   };
 }
 // Maps ask/page changes to the hosted-backend payload. Member emails are the only addresses this service knows.
+// cState Cloud gets the start of the detail only: it can hold a command or a path. MonitorBot keeps the whole detail.
+// hasDetail of an ask stays true for any detail: Cloud offers Approve in a phone alert only when it is false, because the alert shows the title only.
 export function cloudNotifier({send,members=()=>({})}){
   if(!send)return ()=>{};
   return (event,subject,memberIds)=>{
-    const page=event.startsWith('page.'),all=members(),ids=page?memberIds || subject.recipients || []:Object.keys(all);
-    send({event,id:subject.id,title:subject.title,detail:subject.detail || '',...(page?{}:{hasDetail:Boolean(subject.detail)}),...(subject.recordId?{recordId:subject.recordId}:{}),...securityFields(subject),target:page?'oncall':'all',
+    const page=event.startsWith('page.'),all=members(),ids=page?memberIds || subject.recipients || []:Object.keys(all),detail=String(subject.detail || '');
+    send({event,id:subject.id,title:subject.title,detail:detail.slice(0,280),...(page?detail.length>280?{hasDetail:true}:{}:{hasDetail:Boolean(detail)}),...(subject.recordId?{recordId:subject.recordId}:{}),...securityFields(subject),target:page?'oncall':'all',
       user_emails:[...new Set(ids.map(id=>all[id]?.email).filter(Boolean))]}).catch(()=>{});
   };
 }

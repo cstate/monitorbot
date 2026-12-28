@@ -26,10 +26,16 @@ impl Caller {
             "admin" => &["read", "write", "monitors", "control", "respond", "agent", "admin"],
             "editor" => &["read", "write", "monitors", "respond", "agent"],
             super::backup::ROLE => &[],
+            super::agents::ROLE => &["read", "agent"],
+            super::agents::TRUSTED => &["read", "agent", "monitors", "write"],
             _ => &["read"],
         }
     }
     fn need(&self, scope: &str) -> Result<(), Refusal> { if self.scopes().contains(&scope) { Ok(()) } else { Err(Refusal(403, "Your access does not allow this.".into())) } }
+    /// The owner, on this computer or on one of their own devices. Only the owner decides who gets in, and only the owner sees the secrets of monitors.
+    /// A teammate with the role admin manages alerts, not access.
+    fn owns(&self) -> Result<(), Refusal> { if self.is_owner() { Ok(()) } else { Err(Refusal(403, "Only the owner of this location can do this.".into())) } }
+    pub fn is_owner(&self) -> bool { self.person == OWNER && self.space.is_none() && self.scopes().contains(&"admin") }
 }
 
 /// A question that came through the direct connection. The key of the device proves who it is.
@@ -66,6 +72,7 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
     // Another computer of the same person asks for the monitors that it stands by for. It may do nothing else.
     if let ("POST", ["backup"]) = (request.method.as_str(), parts) { if ![super::backup::ROLE, "admin"].contains(&who.role.as_str()) || who.local { return Err(gone()); } return ok(engine.answer_backup(who, &body()?)?); }
     who.need("read")?;
+    if who.role.starts_with(super::agents::ROLE) && !super::agents::may(&request.method, parts) { return Err(Refusal(403, "An agent cannot do this.".into())); }
     // `?space=7` asks for one workspace, and `?space=` for what is in none. A person with access to one workspace always gets that one.
     let scope: Option<Option<String>> = who.space.clone().map(Some).or_else(|| query.get("space").map(|s| Some(s.clone()).filter(|s| !s.is_empty())));
     let space = scope.clone().flatten();
@@ -88,7 +95,7 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
         ("GET", ["node"]) => ok(json!({ "id": engine.node().ok().map(|n| n.id()), "name": engine.options.name, "version": crate::VERSION, "engine": true, "kind": KIND, "at": engine.node().ok().filter(|_| who.role == "admin").map(|n| n.addresses()) })),
         ("GET", ["status"]) => ok(json!({ "apiVersion": "1.1", "engine": crate::VERSION, "name": engine.options.name, "kind": KIND, "id": engine.node().ok().map(|n| n.id()), "running": true, "dryRun": false, "scopes": who.scopes(),
             "principal": { "id": who.id, "name": who.name, "role": who.role, "memberId": who.person }, "recordTypes": ["incident"],
-            "capabilities": { "deviceAlerts": true, "direct": engine.node().is_ok(), "control": cfg!(target_os = "macos"), "mesh": true, "library": true, "tryOut": true, "failAfter": true, "trust": true, "care": true, "quiet": true, "backups": engine.node().is_ok(), "locations": who.local, "security": false } })),
+            "capabilities": { "deviceAlerts": true, "direct": engine.node().is_ok(), "control": cfg!(target_os = "macos"), "remote": true, "mesh": true, "library": true, "tryOut": true, "failAfter": true, "trust": true, "care": true, "quiet": true, "agents": true, "heldActions": true, "backups": engine.node().is_ok(), "locations": who.local, "security": false } })),
         ("GET", ["limits"]) => ok(json!({ "monitors": { "used": engine.list()?.len(), "limit": 1000 } })),
 
         // MARK: monitors
@@ -105,11 +112,19 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
             }
             if let Some(space) = &space { site["space"] = json!(space); }
             if site["type"] == "heartbeat" && site["secret"].is_null() { site["secret"] = json!(crate::random_token(32)); }
+            if !who.is_owner() { definition::guard_secrets(None, &mut site)?; }
             Ok(reply(201, json!({ "monitor": engine.add(site)?, "dryRun": false })))
         }
-        ("POST", ["check"]) => { who.need("monitors")?; ok(engine.try_out(body()?).await?) }
-        ("GET", ["monitors", id]) => { who.need("monitors")?; let mut site = engine.find(id)?; if let Some(o) = site.as_object_mut() { o.remove("secret"); } ok(json!({ "monitor": site, "state": engine.describe(id)? })) }
-        ("PATCH", ["monitors", id]) => { who.need("monitors")?; ok(json!({ "monitor": engine.change(id, { let mut patch = body()?; if let Some(space) = &space && patch.is_object() { patch["space"] = json!(space); } patch })?, "dryRun": false })) }
+        ("POST", ["check"]) => { who.need("monitors")?; let mut site = body()?; if !who.is_owner() { definition::guard_secrets(None, &mut site)?; } ok(engine.try_out(site).await?) }
+        // Only the owner sees the secrets of a monitor. Others see "[redacted]", which keeps the secret when it comes back unchanged.
+        ("GET", ["monitors", id]) => { who.need("monitors")?; let mut site = engine.find(id)?; if let Some(o) = site.as_object_mut() { o.remove("secret"); } if !who.is_owner() { definition::hide_secrets(&mut site); } ok(json!({ "monitor": site, "state": engine.describe(id)? })) }
+        ("PATCH", ["monitors", id]) => {
+            who.need("monitors")?;
+            let mut patch = body()?;
+            if !who.is_owner() { definition::guard_secrets(Some(&engine.find(id)?), &mut patch)?; }
+            if let Some(space) = &space && patch.is_object() { patch["space"] = json!(space); }
+            ok(json!({ "monitor": engine.change(id, patch)?, "dryRun": false }))
+        }
         ("DELETE", ["monitors", id]) => { who.need("monitors")?; engine.archive(id)?; done() }
         ("GET", ["monitors", id, "metrics"]) => ok(engine.metrics(id, query.get("from").and_then(|f| normal(f)).and_then(|f| chrono::DateTime::parse_from_rfc3339(&f).ok()).map(|d| d.timestamp_millis()))?),
         ("GET", ["monitors", id, "heartbeat"]) => {
@@ -119,7 +134,8 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
             ok(json!({ "url": format!("{}/v1/heartbeats/{id}/{}", engine.url(), site["secret"].as_str().unwrap_or("")) }))
         }
         ("POST", ["monitors", id, action]) => {
-            who.need("monitors")?;
+            // One more check changes nothing, so an agent may ask for it.
+            who.need(if *action == "run" { "agent" } else { "monitors" })?;
             match *action {
                 "run" => { engine.find(id)?; let sample = engine.check(id).await; ok(json!({ "accepted": true, "dryRun": false, "sample": sample, "monitor": engine.describe(id)? })) }
                 "pause" | "disable" => ok(json!({ "monitor": engine.pause(id, true)?, "dryRun": false })),
@@ -157,6 +173,14 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
         ("GET", ["oncall", "calendar"]) => ok(json!({ "events": [] })),
         ("POST", ["oncall", "pages", id, action @ ("acknowledge" | "resolve")]) => { who.need("respond")?; engine.act_on_alert(id, action, &who.name)?; done() }
         ("GET", ["alerts"]) => ok(json!({ "alerts": engine.alerts(query.get("state").is_none_or(|s| s != "all"), |a| sees(a))? })),
+        ("POST", ["alerts"]) if who.role.starts_with(super::agents::ROLE) => {
+            let v = body()?;
+            let level = v["level"].as_str().unwrap_or("normal");
+            need!(["quiet", "normal", "time-sensitive"].contains(&level), "The level is quiet, normal or time-sensitive.");
+            let key = v["key"].as_str().map(|k| format!("{}:{k}", who.id));
+            let (alert, new) = engine.raise(json!({ "title": v["title"], "message": v["message"], "level": level, "key": key, "source": who.name }))?;
+            Ok(reply(if new { 201 } else { 200 }, json!({ "alert": alert })))
+        }
         ("POST", ["alerts"]) => { who.need("respond")?; let mut input = body()?; need!(input.is_object(), "Expected a JSON object."); if let Some(space) = &space { input["space"] = json!(space); } if let Some(key) = input["key"].as_str() { input["key"] = json!(super::alerts::client_key(who.space.as_deref(), key)?); } input["via"] = Value::Null; let (alert, new) = engine.raise(input)?; Ok(reply(if new { 201 } else { 200 }, json!({ "alert": alert }))) }
         ("POST", ["alerts", "resolve"]) => { who.need("respond")?; engine.resolve_key(&super::alerts::client_key(who.space.as_deref(), body()?["key"].as_str().unwrap_or(""))?)?; done() }
         ("POST", ["alerts", id, action @ ("acknowledge" | "resolve")]) => { who.need("respond")?; ok(json!({ "alert": engine.act_on_alert(id, action, &who.name)? })) }
@@ -194,17 +218,7 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
         ("GET", ["asks"]) => ok(json!({ "asks": asks(engine, who, query.get("state").is_some_and(|s| s == "all"))? })),
         ("POST", ["asks"]) => {
             who.need("agent")?;
-            let v = body()?;
-            let title = v["title"].as_str().unwrap_or("").trim().to_owned();
-            need!(!title.is_empty() && title.chars().count() <= 200, "A request needs a title of up to 200 characters.");
-            let kind = v["kind"].as_str().unwrap_or("approval");
-            need!(["approval", "question"].contains(&kind), "The kind is approval or question.");
-            let (now, life) = (now_ms(), v["expiresIn"].as_i64().unwrap_or(3600));
-            need!((1..=86_400).contains(&life), "expiresIn is 1 to 86400 seconds.");
-            let ask = json!({ "id": crate::random_token(12), "title": title, "detail": v["detail"], "agent": v["agent"], "device": v["device"], "kind": kind, "state": "pending", "createdAt": iso(now), "expiresAt": iso(now + life * 1000), "expiresMs": now + life * 1000,
-                "answeredAt": null, "answeredBy": null, "note": null, "createdBy": who.id });
-            engine.store.save(Table::Asks, &ask)?;
-            Ok(reply(201, json!({ "ask": ask })))
+            Ok(reply(201, json!({ "ask": engine.ask(who, &body()?)? })))
         }
         ("GET", ["asks", id]) => {
             // The agent waits here until a person answers.
@@ -217,15 +231,27 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
         }
         ("POST", ["asks", id, "answer"]) => {
             who.need("respond")?;
+            // The list hides the requests that this person does not see.
+            let Some(ask) = asks(engine, who, true)?.into_iter().find(|a| a["id"] == *id) else { return Err(gone()) };
             let v = body()?;
-            let decision = v["decision"].as_str().unwrap_or("");
-            need!(["approve", "deny"].contains(&decision), "The decision is approve or deny.");
-            let mut ask = asks(engine, who, true)?.into_iter().find(|a| a["id"] == *id).ok_or_else(gone)?;
-            if ask["state"] != "pending" { return Err(Refusal(409, format!("This request is already {}.", ask["state"].as_str().unwrap_or("closed")))); }
-            ask["state"] = json!(if decision == "approve" { "approved" } else { "denied" }); ask["answeredAt"] = json!(iso(now_ms())); ask["answeredBy"] = json!(who.name); ask["note"] = v["note"].clone(); ask["canApprove"] = json!(false);
-            engine.store.save(Table::Asks, &ask)?;
-            ok(json!({ "ask": ask }))
+            // A device does not approve what it asked for itself. It can still say no. This Mac asks and answers as one caller, so it is not counted.
+            if !who.local && v["decision"] == "approve" && ask["createdBy"] == who.id.as_str() { return Err(Refusal(403, "This device asked for it, so another device approves it. You can still deny it.".into())); }
+            ok(json!({ "ask": engine.answer(who, id, &v).await? }))
         }
+        ("POST", ["pages"]) => {
+            who.need("agent")?;
+            let v = body()?;
+            let by = if who.role.starts_with(super::agents::ROLE) { who.name.clone() } else { short(&v["agent"], "An agent") };
+            let (alert, _) = engine.raise(json!({ "title": v["title"], "message": v["detail"], "level": "time-sensitive", "page": true, "source": by, "ringAfter": 0, "space": space }))?;
+            Ok(reply(201, json!({ "page": { "id": alert["id"], "title": alert["title"], "status": "triggered", "recipients": [OWNER] } })))
+        }
+
+        // MARK: AI apps on this computer
+        ("GET", ["agents"]) => { who.need("admin")?; ok(json!({ "agents": engine.agents()? })) }
+        // The token stays on this computer, so only this computer gets one.
+        ("POST", ["agents"]) if who.local => Ok(reply(201, engine.add_agent(&body()?)?)),
+        ("PATCH", ["agents", id]) => { who.need("admin")?; ok(json!({ "agent": engine.change_agent(id, &body()?)? })) }
+        ("DELETE", ["agents", id]) => { who.need("admin")?; engine.end_agent(id)?; done() }
 
         // MARK: the Mac of the owner, controlled from their iPhone
         (_, ["desk", ..]) => {
@@ -235,8 +261,17 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
 
         (method, ["mac", rest @ ..]) => {
             let kind = engine.store.peers()?.into_iter().find(|p| p.id == who.id).map(|p| p.kind);
-            super::control::route(&engine.control, who, kind.as_deref(), method, rest, &query, &request.body).await
+            super::control::route(&engine.control, who, kind.as_deref(), super::remote::levels(engine, &who.id)?.iter().any(|l| l == "actions"), method, rest, &query, &request.body).await
         }
+
+        ("PUT", ["relays"]) => {
+            if !who.local { return Err(gone()); }
+            let v: Value = serde_json::from_str(&request.body).map_err(|_| Refusal(400, "The request is not valid JSON.".into()))?;
+            ok(json!({ "used": engine.take_relays(Some(v)).await? }))
+        }
+
+        // MARK: terminals, local sites and the screen, for the devices of the owner
+        (method, ["remote", rest @ ..]) => super::remote::route(engine, who, method, rest, &request.body).await,
 
         // MARK: sealed items that the owner's computers keep and pass on
         (method, ["mesh", rest @ ..]) => engine.mesh(who, method, rest, &query, &request.body),
@@ -252,10 +287,31 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
             Ok(Response { status: 200, body: text })
         }
 
-        // MARK: devices and places
-        ("GET", ["peers"]) => { who.need("admin")?; ok(json!({ "peers": engine.store.peers()?, "you": who.id })) }
-        ("POST", ["peers"]) => {
+        // The prompts of the owner, without the marks of the sync.
+        ("GET", ["prompts"]) if who.person == OWNER || who.role.starts_with(super::agents::ROLE) => {
+            let library: Value = serde_json::from_str(&engine.store.library(OWNER)?.unwrap_or_else(|| "{}".into())).unwrap_or_default();
+            ok(json!({ "prompts": library["prompts"].as_array().into_iter().flatten().filter(|p| p["deleted"] != true).map(|p| json!({ "id": p["id"], "title": p["title"], "body": p["body"], "labels": p["labels"], "updatedAt": p["updated_at"] })).collect::<Vec<_>>() }))
+        }
+        ("POST", ["prompts"]) if who.person == OWNER => {
             who.need("admin")?;
+            let v = body()?;
+            let mut raw = [0u8; 16];
+            getrandom::fill(&mut raw).map_err(|e| Refusal(500, e.to_string()))?;
+            raw[6] = raw[6] & 0x0f | 0x40; raw[8] = raw[8] & 0x3f | 0x80;
+            let hex = data_encoding::HEXUPPER.encode(&raw);
+            let id = format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]);
+            let new = json!({ "prompts": [{ "id": id, "title": v["title"], "body": v["body"], "labels": if v["labels"].is_array() { v["labels"].clone() } else { json!([]) }, "updated_at": iso(now_ms()) }] });
+            let new = serde_json::from_value::<crate::merge::Library>(new).map_err(|_| Refusal(400, "A prompt needs a title and a text.".into()))?;
+            let stored = serde_json::from_str(&engine.store.library(OWNER)?.unwrap_or_else(|| "{}".into())).map_err(|_| Refusal(500, "The library is not readable.".into()))?;
+            let merged = crate::merge::merge(stored, new, now_ms()).map_err(|e| Refusal(422, e.to_string()))?;
+            engine.store.save_library(OWNER, &serde_json::to_string(&merged).map_err(|e| Refusal(500, e.to_string()))?)?;
+            Ok(reply(201, json!({ "id": id })))
+        }
+
+        // MARK: devices and places
+        ("GET", ["peers"]) => { who.owns()?; ok(json!({ "peers": engine.store.peers()?, "you": who.id })) }
+        ("POST", ["peers"]) => {
+            who.owns()?;
             let v = body()?;
             let id = crate::net::parse_id(v["id"].as_str().unwrap_or(""))?.to_z32();
             let backup = v["role"] == super::backup::ROLE;
@@ -266,16 +322,18 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
             ok(json!({ "peer": peer }))
         }
         ("DELETE", ["peers", id]) => {
-            who.need("admin")?;
+            who.owns()?;
             if !engine.store.delete_peer(id)? { return Err(gone()); }
-            // The device also loses the servers that it got through this location.
-            if who.local { everywhere(engine, "DELETE", format!("/v1/peers/{id}"), Value::Null); }
+            super::remote::leave(engine, id).await?;
+            // The device also loses the servers that it got through this location, also when the owner removes it from a phone.
+            // A computer that has no such device any more stops there.
+            everywhere(engine, "DELETE", format!("/v1/peers/{id}"), Value::Null);
             done()
         }
         // The computers that this one stands by for.
-        ("GET", ["follows"]) => { who.need("admin")?; ok(json!({ "follows": engine.follow_list()? })) }
+        ("GET", ["follows"]) => { who.owns()?; ok(json!({ "follows": engine.follow_list()? })) }
         ("POST", ["follows"]) => {
-            who.need("admin")?;
+            who.owns()?;
             let v = body()?;
             let id = crate::net::parse_id(v["id"].as_str().unwrap_or(""))?.to_z32();
             // Where the main computer and the earlier backups are in this network.
@@ -286,9 +344,9 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
             engine.start_to_follow(&id, &short(&v["name"], "Location"), if v["kind"] == "mac" { "mac" } else { "server" })?;
             done()
         }
-        ("DELETE", ["follows", id]) => { who.need("admin")?; engine.unfollow(id)?; done() }
+        ("DELETE", ["follows", id]) => { who.owns()?; engine.unfollow(id)?; done() }
         ("POST", ["invites"]) => {
-            who.need("admin")?;
+            who.owns()?;
             let v = body()?;
             let purpose = v["purpose"].as_str().unwrap_or("device");
             need!(["device", "location"].contains(&purpose), "An invitation is for a device or for a location.");
@@ -298,15 +356,20 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
             let code = node.ticket(&raw);
             let expires = now_ms() + INVITE_MINUTES * 60_000;
             // Another person gets an own library. A device of the same person shares it.
-            let person = if v["person"] == "new" { format!("person-{}", crate::random_token(5)) } else { who.person.clone() };
-            engine.store.save_invite(&data_encoding::BASE32_NOPAD.encode(&raw), &Invite { purpose: purpose.into(), name: short(&v["name"], ""), role: role(&v)?, person, expires, space: workspace(&v)? })?;
+            let teammate = v["person"] == "new";
+            let person = if teammate { format!("person-{}", crate::random_token(5)) } else { who.person.clone() };
+            // A teammate changes monitors unless the owner chose otherwise.
+            let role = if teammate && v["role"].is_null() { "editor".into() } else { role(&v)? };
+            engine.store.save_invite(&data_encoding::BASE32_NOPAD.encode(&raw), &Invite { purpose: purpose.into(), name: short(&v["name"], ""), role, person, expires, space: workspace(&v)? })?;
+            // The new device can be outside of the account, so it must find this computer on the public relays.
+            let _ = engine.take_relays(None).await;
             // Outside of this network the other device needs the relay.
             let reachable = node.online(Duration::from_secs(6)).await;
             Ok(reply(201, json!({ "code": code, "expiresAt": iso(expires), "reachable": reachable, "purpose": purpose })))
         }
         ("POST", ["join"]) if who.local => { let v = body()?; ok(join(engine, v["code"].as_str().unwrap_or(""), v["purpose"].as_str().unwrap_or("device")).await?) }
         ("GET", ["locations"]) => {
-            who.need("admin")?;
+            who.owns()?;
             let mut list = vec![json!({ "id": engine.node().ok().map(|n| n.id()), "name": engine.options.name, "self": true, "kind": KIND })];
             for (id, name) in engine.store.locations()? { let path = match engine.node() { Ok(n) => n.path(&id).await, Err(_) => None }; 
                 let about: Value = engine.store.meta(&format!("about:{id}"))?.and_then(|a| serde_json::from_str(&a).ok()).unwrap_or_default();
@@ -315,7 +378,7 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
         }
         // An iPhone of the owner added a server and tells this computer about it.
         ("POST", ["locations"]) => {
-            who.need("admin")?;
+            who.owns()?;
             let v = body()?;
             let id = crate::net::parse_id(v["id"].as_str().unwrap_or(""))?.to_z32();
             engine.store.save_location(&id, &short(&v["name"], "Location"))?;
@@ -361,8 +424,13 @@ fn claimed(engine: &Arc<Engine>, peer: &str, request: &Request) -> Result<Value,
         for p in engine.store.peers()?.into_iter().filter(|p| p.person == OWNER && p.role == "admin") { let (engine, peer) = (engine.clone(), peer.to_owned()); tokio::spawn(async move { grant(&engine, &peer, &p).await; }); }
         return Ok(me);
     }
-    let new = Peer { id: peer.into(), name, role: invite.role, person: invite.person, kind: short(&v["kind"], "device"), created: now_ms(), seen: Some(now_ms()), space: invite.space }.limited();
+    // The device says what it is. Only a phone or a Mac of the owner gets the key of the sealed items.
+    let kind = v["kind"].as_str().filter(|k| ["phone", "mac", "server", "watch"].contains(k)).unwrap_or("device");
+    let new = Peer { id: peer.into(), name, role: invite.role, person: invite.person, kind: kind.into(), created: now_ms(), seen: Some(now_ms()), space: invite.space }.limited();
     engine.store.save_peer(&new)?;
+    // A code that somebody else used must not go unnoticed.
+    let what = if new.person == OWNER { "as one of your own devices".to_owned() } else if new.role == "viewer" { "as a teammate who can look".into() } else { format!("as a teammate who can change monitors{}", if new.space.is_some() { " of one workspace" } else { "" }) };
+    let _ = engine.raise(json!({ "key": format!("joined:{}", new.id), "title": format!("{} has access to {}", new.name, engine.options.name), "message": format!("A code was used {}. If this was not you, remove the device in the settings of {}.", what, engine.options.name), "level": "normal", "source": engine.options.name }));
     let mut me = me;
     if new.person == OWNER && new.role == "admin" {
         let others = engine.store.locations()?;
@@ -406,7 +474,7 @@ pub async fn join(engine: &Arc<Engine>, code: &str, purpose: &str) -> Result<Val
     let v: Value = serde_json::from_str(&answer.body).unwrap_or_default();
     if answer.status != 200 { return Err(Refusal(if answer.status == 409 { 409 } else { 422 }, v["error"].as_str().unwrap_or("The other device refused this code.").into())); }
     let name = short(&v["name"], "Device");
-    if purpose == "location" { engine.store.save_peer(&Peer { id: ticket.device(), name: name.clone(), role: "admin".into(), person: OWNER.into(), kind: "mac".into(), created: now_ms(), seen: Some(now_ms()), space: None })?; }
+    if purpose == "location" { engine.store.save_peer(&Peer { id: ticket.device(), name: name.clone(), role: "admin".into(), person: OWNER.into(), kind: if v["kind"] == "phone" { "phone" } else { "mac" }.into(), created: now_ms(), seen: Some(now_ms()), space: None })?; }
     else { engine.store.save_location(&ticket.device(), &name)?; about(engine, &ticket.device(), &v)?; }
     Ok(json!({ "id": ticket.device(), "name": name, "purpose": purpose, "kind": v["kind"], "role": v["role"], "space": v["space"] }))
 }
@@ -419,7 +487,7 @@ fn asks(engine: &Engine, who: &Caller, all: bool) -> Result<Vec<Value>, Refusal>
 
 const FACTS: [&str; 11] = ["works", "broken", "workaround", "nextUpdate", "impactStart", "impacts", "seenAt", "confirmedAt", "unconfirmed", "falseAlarm", "places"];
 const FIELDS: [&str; 17] = ["cause", "fix", "space", "id", "recordType", "kind", "title", "date", "state", "severity", "pin", "affected", "summary", "body", "scheduledStart", "scheduledEnd", "resolvedAt"];
-fn record(input: Value, old: Option<&Value>) -> Result<Value, Refusal> {
+pub(super) fn record(input: Value, old: Option<&Value>) -> Result<Value, Refusal> {
     let Some(fields) = input.as_object() else { return Err(Refusal(400, "Expected a JSON object.".into())) };
     if let Some(name) = fields.keys().find(|k| !FIELDS.contains(&k.as_str()) && !FACTS.contains(&k.as_str())) { return Err(Refusal(400, format!("\"{name}\" is not a field of an incident."))); }
     let mut r = old.cloned().unwrap_or_else(|| json!({ "id": crate::random_token(10), "recordType": "incident", "kind": "incident", "date": iso(now_ms()), "state": "active", "severity": "notice", "pin": false, "affected": [], "summary": "", "body": "", "revision": 0, "resolvedAt": null }));
@@ -496,10 +564,12 @@ async fn http_request(engine: &Arc<Engine>, request: axum::http::Request<axum::b
         return match engine.take_number(id, secret, &query, &body) { Ok(true) => reply(200, json!({ "ok": true })), Ok(false) => refuse(gone()), Err(e) => refuse(e) };
     }
     let token = head.headers.get("authorization").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
-    if !crate::same_secret(token, &engine.token) { return refuse(Refusal(401, "This needs the token of this location.".into())); }
+    let caller = if crate::same_secret(token, &engine.token) {
+        Caller { id: "local".into(), name: owner(engine).unwrap_or_else(|_| "You".into()), role: "admin".into(), person: OWNER.into(), local: true, space: None }
+    } else {
+        match engine.agent(token) { Ok(Some(agent)) => agent, Ok(None) => return refuse(Refusal(401, "This needs the token of this location.".into())), Err(e) => return refuse(e) }
+    };
     let Ok(body) = axum::body::to_bytes(body, 8 * 1024 * 1024).await else { return refuse(Refusal(413, "The request is too large.".into())) };
     let headers = head.headers.iter().filter(|(k, _)| ["if-match", "idempotency-key", "content-type"].contains(&k.as_str())).filter_map(|(k, v)| Some((k.to_string(), v.to_str().ok()?.to_owned()))).collect();
-    let name = owner(engine).unwrap_or_else(|_| "You".into());
-    let caller = Caller { id: "local".into(), name, role: "admin".into(), person: OWNER.into(), local: true, space: None };
     handle(engine, caller, Request { method: head.method.to_string(), path, headers, body: String::from_utf8_lossy(&body).into_owned() }).await
 }

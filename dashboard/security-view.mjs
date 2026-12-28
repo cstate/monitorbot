@@ -657,10 +657,10 @@ export function createSecurityView({request,node,table,action,show,can}){
    function sync(){go.disabled=!date.value;}
    return h('div',{class:'sec-triage-panel'},h('p',{class:'sec-triage-title'},'Snooze until'),chips,field('Or pick a date',date),h('div',{class:'actions'},go,Button({label:'Cancel',variant:'text',onClick:closeTriage})));
   };
-  if(f.state==='open')put(actions,[begin,copy,asset,link,Button({label:'Snooze',icon:'clock',onClick:()=>openTriage(snoozePanel())}),Button({label:'Dismiss',icon:'eye-slash',onClick:()=>openTriage(dismissPanel())})]);
+  if(f.state==='open')put(actions,[begin,copy,asset,link,Button({label:'Snooze',icon:'clock',onClick:()=>openTriage(snoozePanel())}),admin()?Button({label:'Dismiss',icon:'eye-slash',onClick:()=>openTriage(dismissPanel())}):null]);
   else put(actions,[Button({label:'Reopen',icon:'arrow-counter-clockwise',variant:'primary',onClick:(e,b)=>busy(b,async()=>{try{await reopen();}catch(error){status.say(error.message,'error');return;}await afterChange('Finding reopened.',null);},'Reopening…')}),copy,link]);
   sheet.foot.replaceChildren(triage,status,actions);
-  if(mode==='dismiss'&&f.state==='open')openTriage(dismissPanel());
+  if(mode==='dismiss'&&f.state==='open'&&admin())openTriage(dismissPanel());
   if(mode==='snooze'&&f.state==='open')openTriage(snoozePanel());
  }
  async function refreshCounts(){

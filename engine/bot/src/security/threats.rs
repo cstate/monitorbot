@@ -24,7 +24,7 @@ fn breach() -> &'static Re {
     re!(r"\b(breach(es|ed)?|hacked|data theft|stolen|steal|leak(s|ed)?|compromised?|intrusion|ransomware|unauthori[sz]ed access|supply[- ]chain attack)\b", "i")
 }
 fn exploited() -> &'static Re {
-    re!(r"\b(exploit(s|ed|ing|ation)?|zero[- ]?days?|0[- ]?days?|in the wild|under attack|mass[- ]scanning)\b", "i")
+    re!(r"\b(exploit(s|ed|ing|ation)?|zero[- ]?days?|0[- ]?days?|in the wild|under attack|mass[- ]scanning|backdoor(s|ed)?|trojani[sz]ed|malicious (code|versions?|releases?|updates?))\b", "i")
 }
 /// The name is only a tool or a lure in these headlines.
 fn lure() -> &'static Re {
@@ -33,6 +33,11 @@ fn lure() -> &'static Re {
 fn package_words() -> &'static Re {
     re!(r"\b(npm|pypi|packagist|composer|crates?|rubygems|package|library|maintainer|supply[- ]chain)\b", "i")
 }
+/// Packages of a Linux system. A headline must also speak of Linux or packages, and names that are ordinary words do not count.
+fn system_words() -> &'static Re {
+    re!(r"\b(linux|debian|ubuntu|kali|fedora|red hat|distributions?|distros?|open[- ]source|packages?|librar(y|ies)|maintainers?|upstream|supply[- ]chain)\b", "i")
+}
+const ORDINARY: &str = "apport audit automat base bash blinker cairo constantly dash file flite highway incremental lame less linux mesa nettle newt norm opus parted patch pollinate rich screen shadow shine snappy snowball sphinx supervisor tiff time twisted wheel yarl";
 fn slug(text: &str) -> String {
     text::cut(&re!("^-|-$", "g").swap(re!("[^a-z0-9]+", "g").swap(text.to_lowercase(), "-"), ""), 60).into()
 }
@@ -113,6 +118,8 @@ impl Word {
 /// Something you use, with the words that name it.
 struct Used {
     kind: &'static str,
+    /// A package of a Linux system.
+    system: bool,
     name: V,
     /// Only for a supplier.
     id: V,
@@ -288,7 +295,7 @@ impl News {
         let mut list: Vec<Rc<Used>> = Vec::new();
         for entry in self.data().values() {
             let words = entry.get("words").list().iter().map(|word| Word::new(&word.text())).collect();
-            list.push(Rc::new(Used { kind: "supplier", name: entry.get("name"), id: entry.get("id"), places: V::Undefined, words, hit: Cell::new(None) }));
+            list.push(Rc::new(Used { kind: "supplier", system: false, name: entry.get("name"), id: entry.get("id"), places: V::Undefined, words, hit: Cell::new(None) }));
         }
         let (mut software, mut packages) = (Places::default(), Places::default());
         for server in self.store.servers.all() {
@@ -308,16 +315,25 @@ impl News {
                 }
             }
         }
-        for (kind, places) in [("software", software), ("package", packages)] {
-            list.extend(places.rows.into_iter().map(|(name, places)| Rc::new(Used { kind, words: vec![Word::new(&name.text())], name, id: V::Undefined, places, hit: Cell::new(None) })));
+        let (mut system, shown) = (Places::default(), software.rows.iter().map(|(name, _)| name.text().to_lowercase()).collect::<HashSet<String>>());
+        for server in self.store.servers.all() {
+            for item in server.dig("report.packages").list() {
+                let name = item.get("name");
+                if name.len() >= 4 && !ORDINARY.split(' ').any(|word| name == word) && !shown.contains(&name.text().to_lowercase()) {
+                    system.add(name, v(format!("{} on {}", item.get("version"), server.get("name"))));
+                }
+            }
+        }
+        for (kind, system, places) in [("software", false, software), ("software", true, system), ("package", false, packages)] {
+            list.extend(places.rows.into_iter().map(|(name, places)| Rc::new(Used { kind, system, words: vec![Word::new(&name.text())], name, id: V::Undefined, places, hit: Cell::new(None) })));
         }
         list
     }
     fn judge(item: &V, using: &[Rc<Used>]) -> Verdict {
         let (title, text) = (item.get("title"), item.get("text"));
         let (title, headline) = (title.s(), Headline::new(title.s()));
-        let packaged = package_words().test(format!("{title} {text}"));
-        let matches: Vec<Rc<Used>> = using.iter().filter(|entry| (entry.kind != "package" || packaged) && entry.words.iter().any(|word| word.find(&headline).is_some())).cloned().collect();
+        let (packaged, linux) = (package_words().test(format!("{title} {text}")), system_words().test(format!("{title} {text}")));
+        let matches: Vec<Rc<Used>> = using.iter().filter(|entry| (entry.kind != "package" || packaged) && (!entry.system || linux) && entry.words.iter().any(|word| word.find(&headline).is_some())).cloned().collect();
         let lured = lure().test(title);
         // "Attackers use stolen credentials to access X" is not a breach at X. The name comes first, or right after the breach word.
         let at = breach().exec(title).map(|found| found.start);

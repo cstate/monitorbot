@@ -31,6 +31,8 @@ impl Response {
 pub type Answer = Pin<Box<dyn Future<Output = Response> + Send>>;
 /// Answers another device. The first value is its id, proven by its key.
 pub type Handler = Arc<dyn Fn(String, Request) -> Answer + Send + Sync>;
+/// Takes a live connection of another device: a terminal, the screen or a local site.
+pub type Live = Arc<dyn Fn(Connection) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
 /// Whether a device has access. Without it every device counts as known.
 pub type Knows = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
@@ -44,7 +46,11 @@ pub struct Options {
     pub port: u16,
 }
 
-pub struct Node { endpoint: Endpoint, open: Mutex<HashMap<EndpointId, Connection>>, known: Mutex<HashMap<EndpointId, Vec<SocketAddr>>>, dials: Mutex<HashMap<EndpointId, Dial>> }
+pub struct Node { endpoint: Endpoint, open: Mutex<HashMap<EndpointId, Connection>>, known: Mutex<HashMap<EndpointId, Vec<SocketAddr>>>, dials: Mutex<HashMap<EndpointId, Dial>>,
+    /// The relays that replace the public ones now.
+    relays: Mutex<Vec<RelayUrl>>,
+    /// The live connections that this device opened.
+    pub lives: crate::live::Lives }
 /// One attempt to connect at a time. It holds when the last one failed.
 type Dial = Arc<Mutex<Option<Instant>>>;
 /// A device that is off must not hold up the questions to the others.
@@ -55,16 +61,16 @@ const VISIT: Duration = Duration::from_secs(30);
 const VISIT_MESSAGE: usize = 16 * 1024;
 
 impl Node {
-    pub async fn start(key: [u8; 32], options: Options, handler: Option<Handler>, knows: Option<Knows>) -> Result<Arc<Self>> {
+    pub async fn start(key: [u8; 32], options: Options, handler: Option<Handler>, knows: Option<Knows>, live: Option<Live>) -> Result<Arc<Self>> {
         let relays = options.relays.iter().map(|r| r.parse::<RelayUrl>().with_context(|| format!("{r} is not a relay address"))).collect::<Result<Vec<_>>>()?;
         let start = async |port: u16| {
             let builder = if options.local_only { Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled) } else { Endpoint::builder(presets::N0) };
             let builder = if relays.is_empty() { builder } else { builder.relay_mode(RelayMode::custom(relays.clone())) };
-            builder.secret_key(SecretKey::from_bytes(&key)).alpns(vec![ALPN.to_vec()]).bind_addr((Ipv4Addr::UNSPECIFIED, port))?.bind().await.map_err(|e| anyhow!("The direct connection could not start: {e}"))
+            builder.secret_key(SecretKey::from_bytes(&key)).alpns(if live.is_some() { vec![ALPN.to_vec(), crate::live::ALPN.to_vec()] } else { vec![ALPN.to_vec()] }).bind_addr((Ipv4Addr::UNSPECIFIED, port))?.bind().await.map_err(|e| anyhow!("The direct connection could not start: {e}"))
         };
         // Another program can have the port.
         let endpoint = match start(options.port).await { Ok(e) => e, Err(_) if options.port != 0 => start(0).await?, Err(e) => return Err(e) };
-        let node = Arc::new(Self { endpoint, open: Default::default(), known: Default::default(), dials: Default::default() });
+        let node = Arc::new(Self { endpoint, open: Default::default(), known: Default::default(), dials: Default::default(), relays: Default::default(), lives: Default::default() });
         if let Some(handler) = handler {
             let endpoint = node.endpoint.clone();
             tokio::spawn(async move {
@@ -72,8 +78,8 @@ impl Node {
                 let (doors, visitors) = (Arc::new(Semaphore::new(256)), Arc::new(Semaphore::new(32)));
                 while let Some(incoming) = endpoint.accept().await {
                     let Ok(door) = doors.clone().try_acquire_owned() else { incoming.refuse(); continue };
-                    let (handler, knows, visitors) = (handler.clone(), knows.clone(), visitors.clone());
-                    tokio::spawn(async move { let _ = serve(incoming, door, handler, knows, visitors).await; });
+                    let (handler, knows, visitors, live) = (handler.clone(), knows.clone(), visitors.clone(), live.clone());
+                    tokio::spawn(async move { let _ = serve(incoming, door, handler, knows, visitors, live).await; });
                 }
             });
         }
@@ -83,16 +89,30 @@ impl Node {
     pub fn id(&self) -> String { self.endpoint.id().to_z32() }
     /// Waits until the relay answers, so that a device outside of this network can find this one.
     pub async fn online(&self, wait: Duration) -> bool { tokio::time::timeout(wait, self.endpoint.online()).await.is_ok() }
-    pub async fn network_changed(&self) { self.open.lock().await.clear(); self.dials.lock().await.clear(); self.endpoint.network_change().await; }
+    pub async fn network_changed(&self) { self.open.lock().await.clear(); self.lives.clear().await; self.dials.lock().await.clear(); self.endpoint.network_change().await; }
+    /// Uses these relays in place of the public ones, or the public ones again when the list is empty. A device finds this one
+    /// through its relay, so every device that comes here must be allowed there.
+    pub async fn use_relays(&self, urls: &[String]) -> Result<()> {
+        let wanted = urls.iter().map(|r| r.parse::<RelayUrl>().with_context(|| format!("{r} is not a relay address"))).collect::<Result<Vec<_>>>()?;
+        let public = RelayMode::Default.relay_map().relays::<Vec<_>>();
+        if wanted.is_empty() { for relay in &public { self.endpoint.insert_relay(relay.url.clone(), relay.clone()).await; } }
+        for url in &wanted { self.endpoint.insert_relay(url.clone(), Arc::new(url.clone().into())).await; }
+        let mut now = self.relays.lock().await;
+        for old in now.iter().chain(public.iter().map(|r| &r.url).filter(|_| !wanted.is_empty())) { if !wanted.contains(old) { self.endpoint.remove_relay(old).await; } }
+        *now = wanted;
+        Ok(())
+    }
     pub async fn close(&self) { self.endpoint.close().await; }
 
-    /// Up to three addresses in the local network. They make pairing work without the internet.
+    /// Up to three addresses in the local network and in Tailscale. They make pairing work without the internet.
     pub fn addresses(&self) -> Vec<SocketAddr> {
         let mut list: Vec<SocketAddr> = self.endpoint.addr().ip_addrs().copied().filter(|a| a.is_ipv4()).collect();
         if list.is_empty() {
             list = self.endpoint.bound_sockets().into_iter().filter(SocketAddr::is_ipv4).map(|a| if a.ip().is_unspecified() { SocketAddr::new(Ipv4Addr::LOCALHOST.into(), a.port()) } else { a }).collect();
         }
-        list.sort_by_key(|a| match a { SocketAddr::V4(v) => !v.ip().is_private(), _ => true });
+        list.sort_by_key(|a| match a { SocketAddr::V4(v) if v.ip().is_private() => 0, SocketAddr::V4(v) if is_tailscale(*v.ip()) => 1, _ => 2 });
+        // A computer with many virtual networks still names its address in Tailscale, which works from everywhere.
+        if let Some(at) = list.iter().position(|a| matches!(a, SocketAddr::V4(v) if is_tailscale(*v.ip()))) && at > 2 { list.swap(2, at); }
         list.truncate(3);
         list
     }
@@ -102,12 +122,12 @@ impl Node {
     pub async fn remember(&self, ticket: &Ticket) { self.dials.lock().await.remove(&ticket.id); self.known.lock().await.insert(ticket.id, ticket.addrs.clone()); }
     /// An address from an earlier connection. It saves the search when both devices are in one network.
     pub async fn hint(&self, id: &str, addrs: &[SocketAddr]) { if let Ok(id) = parse_id(id) && !addrs.is_empty() { self.known.lock().await.entry(id).or_insert_with(|| addrs.to_vec()); } }
-    /// The addresses in the local network that the open connection to a device uses.
+    /// The addresses in the local network or in Tailscale that the open connection to a device uses.
     pub async fn seen_at(&self, id: &str) -> Vec<SocketAddr> {
         let Ok(id) = parse_id(id) else { return vec![] };
         let open = self.open.lock().await;
         let Some(connection) = open.get(&id).filter(|c| c.close_reason().is_none()) else { return vec![] };
-        let mut list: Vec<SocketAddr> = connection.paths().iter().filter_map(|p| match p.remote_addr() { TransportAddr::Ip(a) => Some(*a), _ => None }).filter(|a| match a { SocketAddr::V4(v) => v.ip().is_private() || v.ip().is_loopback(), _ => false }).collect();
+        let mut list: Vec<SocketAddr> = connection.paths().iter().filter_map(|p| match p.remote_addr() { TransportAddr::Ip(a) => Some(*a), _ => None }).filter(|a| match a { SocketAddr::V4(v) => v.ip().is_private() || v.ip().is_loopback() || is_tailscale(*v.ip()), _ => false }).collect();
         list.sort(); list.dedup(); list.truncate(3);
         list
     }
@@ -137,6 +157,14 @@ impl Node {
         Ok(connection)
     }
 
+    /// A new connection for another protocol. `open` does not keep it.
+    pub async fn dial(&self, to: &str, alpn: &[u8]) -> Result<Connection> {
+        let id = parse_id(to)?;
+        let addrs = self.known.lock().await.get(&id).cloned().unwrap_or_default();
+        let target = EndpointAddr::from_parts(id, addrs.into_iter().map(TransportAddr::Ip));
+        tokio::time::timeout(DIAL, self.endpoint.connect(target, alpn)).await.map_err(|_| anyhow!("The other device does not answer."))?.map_err(|e| anyhow!("{e:#} {e:?}"))
+    }
+
     /// Asks another device. A connection that went quiet is replaced one time. Changes carry an Idempotency-Key, so a repeat does no harm.
     pub async fn request(&self, to: &str, request: &Request, timeout: Duration) -> Result<Response> {
         let id = parse_id(to)?;
@@ -160,18 +188,28 @@ impl Node {
     pub async fn path(&self, id: &str) -> Option<&'static str> {
         let id = parse_id(id).ok()?;
         let open = self.open.lock().await;
-        let connection = open.get(&id).filter(|c| c.close_reason().is_none())?;
-        let paths = connection.paths();
-        let selected = paths.iter().find(|p| p.is_selected())?;
-        Some(if selected.is_relay() { "relay" } else { "direct" })
+        way(open.get(&id).filter(|c| c.close_reason().is_none())?)
     }
 }
+/// Tailscale gives each device an address in 100.64.0.0/10. It stays the same in every network.
+fn is_tailscale(ip: Ipv4Addr) -> bool { let [a, b, ..] = ip.octets(); a == 100 && b & 0xc0 == 64 }
+/// How the traffic of a connection goes now.
+pub fn way(connection: &Connection) -> Option<&'static str> {
+    let paths = connection.paths();
+    let selected = paths.iter().find(|p| p.is_selected())?;
+    Some(if selected.is_relay() { "relay" } else { "direct" })
+}
 
-async fn serve(incoming: Incoming, door: OwnedSemaphorePermit, handler: Handler, knows: Option<Knows>, visitors: Arc<Semaphore>) -> Result<()> {
+async fn serve(incoming: Incoming, door: OwnedSemaphorePermit, handler: Handler, knows: Option<Knows>, visitors: Arc<Semaphore>, live: Option<Live>) -> Result<()> {
     let connection = tokio::time::timeout(Duration::from_secs(10), incoming).await??;
     drop(door);
     let peer = connection.remote_id().to_z32();
     let known = || knows.as_ref().is_none_or(|k| k(&peer));
+    if connection.alpn() == crate::live::ALPN {
+        // A stranger gets no live connection, not even for a moment.
+        if let Some(live) = live.filter(|_| known()) { live(connection).await; } else { connection.close(2u32.into(), b"no access"); }
+        return Ok(());
+    }
     let room = Arc::new(Semaphore::new(32));
     // The place of a stranger, and the time until it has to go. A device that joins in this time stays.
     let mut visit: Option<(OwnedSemaphorePermit, tokio::time::Instant)> = None;

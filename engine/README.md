@@ -35,6 +35,21 @@ cstate-monitor service install
 - A device gets in with a one-time code (10 minutes) or because an own app allowed it. Roles: `admin`, `editor`, `viewer`, and `backup`, which may only ask what it must take over.
 - A device of a teammate has one workspace. It sees and changes nothing outside of it.
 
+## Control from the phone
+
+The owner's iPhone can open a terminal and the local sites of this computer. On a Mac it can also see and control the screen. Nothing is allowed at first, and no teammate can get it.
+
+```sh
+cstate-monitor remote                          # who may do what
+cstate-monitor remote allow "My iPhone"        # terminal and local sites
+cstate-monitor remote deny "My iPhone"
+cstate-monitor remote stop                     # end all open sessions
+```
+
+The phone must open this computer one time first, so that it sends its key. Each terminal, site and control session then needs a signature from the secure chip of the phone. [docs/live.md](../docs/live.md) has the protocol.
+
+A terminal has the rights of the user that runs this program. The Linux service that `install` makes as root has a user without a shell, so it offers no terminal. Install it as your own user for that.
+
 ## Backups
 
 A backup asks the first computer every 20 seconds which monitors name it. After three questions and 40 seconds without an answer it checks them itself.
@@ -92,6 +107,17 @@ These settings are for the server of a status page (MonitorBot), on Node and in 
 - With several workers, two places must see the problem before it becomes an incident.
 - A post can have `works`, `broken`, `workaround`, `nextUpdate`, `impactStart` and `impacts`.
 - `POST /v1/quiet` with `monitors`, `minutes` and `reason` starts a quiet time. `DELETE /v1/quiet/<id>` ends it and lists what is still down. The engine has it too.
+
+## Access for agents
+
+Each AI app on this computer gets its own token. `cstate connect claude-code` and `cstate mcp` ask for it, so nobody copies one.
+
+- `POST /v1/agents` with `{"name": "Claude Code"}` makes a token that starts with `cse_`. Only a program of the person on this computer can call it. The engine keeps the hash only.
+- `GET /v1/agents` lists them with the last use. `PATCH /v1/agents/<id>` with `{"monitors": false}` takes the right to change monitors away. `DELETE` ends the access.
+- An access that was ended stays ended. Only `{"again": true}` brings it back, and `cstate connect` sends that.
+- An agent can read, change monitors, ask and send alerts. It cannot answer an ask, change settings or make another token.
+
+An ask can carry `action` with `method`, `path`, `body` and `revision`. The engine makes this change itself after a person approves it, one time, exactly as the ask shows it. An ask is also an alert, so the push reaches the phone.
 
 ## Vendors
 

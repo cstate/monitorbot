@@ -444,7 +444,7 @@ Server = {"id": "web-1", "name": "web-1", "source": "ssh" | "push", "paused": fa
   "counts": {…open by severity}, "packages": 812, "firewall": "ufw active" | null, "auto_updates": "system packages only" | "off" | "on" | null, "pending": 0 | null, "error": null}
 ```
 
-The collector is a read-only shell script. It reads package versions, running services, listening ports, SSH settings, SSH key fingerprints, cron and timer names, new files under web roots with PHP in upload folders, and recent sign-in counts. MonitorBot counts only bugs that have a fix; a distribution lists many without one. It sends no file contents, no key material, no environment variables and no log lines.
+The collector is a read-only shell script. It reads package versions, running services, listening ports, SSH settings, SSH key fingerprints, cron and timer names, new files under web roots with PHP in upload folders, and recent sign-in counts. It also lists new programs and scripts in `/tmp`, `/var/tmp` and `/dev/shm`, with or without the right to run. MonitorBot counts bugs that have a fix (rule `software`). A distribution lists many without one: a backdoor or a bug in CISA KEV without a fix is a critical finding (`software-unfixed`), and the other serious ones are one `info` finding (`software-waiting`). A version with a backdoor is always critical. Debian testing, Debian unstable and Kali use the advisories of Debian 14. A system without advisories gets a medium finding (`coverage`). An open finding that becomes critical or exploited alerts again. It sends no file contents, no key material, no environment variables and no log lines.
 
 ### Attack surface
 
@@ -463,7 +463,7 @@ Host = {"name": "admin.example.com", "domain_id": "example-com", "state": "live|
 
 ### Suppliers and news
 
-`GET /suppliers` → `{"suppliers": [{"id", "name", "why": "MX record of example.com" | "Added by you", "words": ["…"], "confirmed": true, "added_at": "…", "news": 1}]}`. `POST /suppliers {"name", "words"}`, `DELETE /suppliers/{id}` (admin). `GET /news?limit=50` → `{"news": [{"id", "title", "url", "source", "at", "matches": [{"type": "supplier|software|package", "name", "where", "hit"}], "exploited": true, "breach": false}]}`. Feeds are read every 5 minutes. An item counts only when its headline names something you use. A supplier breach from one source is a `plausible` finding; two sources, or CISA, make it `confirmed` and start the rule.
+`GET /suppliers` → `{"suppliers": [{"id", "name", "why": "MX record of example.com" | "Added by you", "words": ["…"], "confirmed": true, "added_at": "…", "news": 1}]}`. `POST /suppliers {"name", "words"}`, `DELETE /suppliers/{id}` (admin). `GET /news?limit=50` → `{"news": [{"id", "title", "url", "source", "at", "matches": [{"type": "supplier|software|package", "name", "where", "hit"}], "exploited": true, "breach": false}]}`. Feeds are read every 5 minutes. An item counts only when its headline names something you use, installed system packages included. For a system package, the headline must also be about Linux or packages. A supplier breach from one source is a `plausible` finding; two sources, or CISA, make it `confirmed` and start the rule.
 
 ### Tests (pentests)
 

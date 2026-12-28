@@ -42,12 +42,15 @@ url = { version = "2.5.9", optional = true }
 rustls-platform-verifier = { version = "0.7", optional = true }
 qrcode = { version = "0.14", default-features = false, optional = true }
 x509-parser = { version = "0.18.1", optional = true }
+libc = { version = "0.2", optional = true }
+ring = { version = "0.17", optional = true }
+vt100 = { version = "0.18.1", optional = true }
 futures-util = { version = "0.3.34", default-features = false, features = ["std"], optional = true }
 
 [features]
 default = ["engine"]
 # Everything that runs monitors. The phone app builds the library without it: keys, connections and merging only.
-engine = ["dep:rusqlite", "dep:axum",  "dep:reqwest", "dep:hickory-resolver", "dep:tokio-rustls", "dep:rustls", "dep:x509-parser", "dep:croner", "dep:chrono", "dep:chrono-tz", "dep:rustls-platform-verifier","dep:qrcode", "dep:url", "dep:clap", "dep:cstate-monitorbot", "dep:futures-util"]
+engine = ["dep:rusqlite", "dep:axum",  "dep:reqwest", "dep:hickory-resolver", "dep:tokio-rustls", "dep:rustls", "dep:x509-parser", "dep:croner", "dep:chrono", "dep:chrono-tz", "dep:rustls-platform-verifier","dep:qrcode", "dep:url", "dep:clap", "dep:cstate-monitorbot", "dep:futures-util", "dep:libc", "dep:ring", "dep:vt100"]
 
 [profile.release]
 lto = "thin"

@@ -18,6 +18,8 @@ const ITEM: usize = 6 * 1024 * 1024;
 const HELD: usize = 120 * 1024 * 1024;
 const COUNT: usize = 600;
 const LONGEST: i64 = 90 * 86_400_000;
+/// How far ahead the clock of another device may be.
+const SKEW: i64 = 5 * 60_000;
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct Item { pub slot: String, pub data: String, pub updated: i64, pub expires: i64 }
@@ -30,7 +32,8 @@ impl Engine {
         let now = now_ms();
         need!(is_slot(&item.slot), "The name of this item is not valid.");
         need!(item.data.len() <= ITEM, "This item is too large.");
-        item.updated = item.updated.min(now + 86_400_000);
+        // The apps seal the time of an item with it. A time far ahead would hold back each newer item until then.
+        need!(item.updated <= now + SKEW, "The clock of this device is ahead. Set it to the right time.");
         item.expires = item.expires.min(now + LONGEST);
         if item.expires <= now { return Ok(false); }
         let (count, held) = self.store.mesh_size(&item.slot)?;
@@ -70,9 +73,10 @@ impl Engine {
             let theirs: HashMap<String, i64> = serde_json::from_str::<Value>(&answer.body).ok().and_then(|v| v["items"].as_array().map(|list| list.iter().filter_map(|i| Some((i["slot"].as_str()?.to_owned(), i["updated"].as_i64()?))).collect())).unwrap_or_default();
             let Ok(mine) = self.store.mesh_index() else { return };
             let mine: HashMap<String, i64> = mine.into_iter().map(|(slot, updated, _)| (slot, updated)).collect();
-            for (slot, _) in theirs.iter().filter(|(slot, at)| is_slot(slot) && mine.get(*slot).is_none_or(|m| m < at)) {
+            // An item from the future waits until its time. Another computer must not hold back the new items of this one.
+            for (slot, _) in theirs.iter().filter(|(slot, at)| is_slot(slot) && **at <= now_ms() && mine.get(*slot).is_none_or(|m| m < at)) {
                 let Ok(answer) = node.request(&id, &ask("GET", format!("/v1/mesh/item?slot={slot}"), String::new()), Duration::from_secs(60)).await else { break };
-                if let (200, Ok(item)) = (answer.status, serde_json::from_str::<Item>(&answer.body)) { let _ = self.keep(item); }
+                if let (200, Ok(item)) = (answer.status, serde_json::from_str::<Item>(&answer.body)) && item.slot == *slot && item.updated <= now_ms() { let _ = self.keep(item); }
             }
             for (slot, _) in mine.iter().filter(|(slot, at)| theirs.get(*slot).is_none_or(|t| t < at)) {
                 let Ok(Some(item)) = self.store.mesh_item(slot) else { continue };

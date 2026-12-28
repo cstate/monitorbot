@@ -20,6 +20,16 @@ export function envNames(definition) {
   };
   walk(definition); return [...names];
 }
+// The names that a monitor from a principal without admin adds (api/runtime.js). Each one must be allowed, goes out with GET or HEAD only,
+// and may not be one that another check sends already: that value belongs to the person who set up that check.
+export function assertMonitorEnv(names, { method = 'GET', list = [], inUse = new Set() } = {}) {
+  for (const name of names) {
+    const shown = name.slice(0, 80), refuse = text => { throw new ApiError(403, text, 'env_not_allowed'); };
+    if (!['GET', 'HEAD'].includes(method)) refuse(`Only an owner account can send the environment variable ${shown} with ${method}.`);
+    if (inUse.has(name)) refuse(`Another check sends the environment variable ${shown} already. Only an owner account can use it again.`);
+    if (![...always, ...list].some(pattern => matches(pattern, name))) refuse(`This access may not send the environment variable ${shown}. Add the name to MONITORBOT_CHECK_ENV, use a name that starts with CHECK_, or save it with an owner account.`);
+  }
+}
 const origin = url => { try { return new URL(url).origin; } catch { return null; } };
 // inUse: the definitions that MonitorBot has now, as [definition, url].
 export function assertEnvNames(definition, url, { principal, inUse = [], list = [] } = {}) {

@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { publishProbe } from './probe.js';
 import { captureResponse, sensitive } from '../monitoring/diagnostics.js';
+import { metadataHost } from '../monitoring/catalog.js';
 
 export function matchesStatus(code, values) {
   return (Array.isArray(values) ? values : [values]).some(value => {
@@ -55,6 +56,8 @@ export async function httpProbe(site, dependencies = {}, type = 'http-status') {
     const secretHeaders = [...Object.keys(site.headers || {}).filter(name => sensitive.test(name)), ...(site.auth ? ['Authorization', site.auth.name || 'X-API-Key'] : [])].map(name => name.toLowerCase());
     const beforeRedirect = options => {
       const next = new URL(options.href);
+      // A definition names its address, and only an owner can name a metadata address. A redirect never leads there.
+      if (metadataHost(next.hostname)) throw new Error('A redirect to a link-local or cloud metadata address was not followed');
       if (next.host === url.host && ['https:', url.protocol].includes(next.protocol)) return;
       for (const name of Object.keys(options.headers || {})) if (secretHeaders.includes(name.toLowerCase())) delete options.headers[name];
       delete options.auth;

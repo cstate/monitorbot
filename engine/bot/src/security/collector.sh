@@ -39,6 +39,9 @@ for f in /etc/crontab /etc/cron.d/* /etc/cron.hourly/* /etc/cron.daily/* /etc/cr
 for d in /var/www /srv /home /opt; do [ -d "$d" ] || continue
   timeout 40 find "$d" -xdev \( -name node_modules -o -name vendor -o -name .git -o -name cache -o -path '*/storage/app/private' \) -prune -o -type f \( -iname '*.php' -o -iname '*.phtml' -o -iname '*.phar' -o -iname '*.jsp' \) \( -path '*/uploads/*' -o -path '*/upload/*' -o -path '*/storage/app/*' -o -path '*/public/storage/*' -o -path '*/tmp/*' \) -printf 'drop|%p|%TY-%Tm-%TdT%TH:%TM|%s|%u\n' 2>/dev/null | head -50; done
 find /tmp /var/tmp /dev/shm -xdev -maxdepth 3 -type f -perm /111 -printf 'drop|%p|%TY-%Tm-%TdT%TH:%TM|%s|%u\n' 2>/dev/null | head -30
+# A program without the right to run hides as a plain file. The first two or four bytes tell it; they are not printed.
+find /tmp /var/tmp /dev/shm -xdev -maxdepth 3 -type f ! -perm /111 -size -40960k -printf '%p|%TY-%Tm-%TdT%TH:%TM|%s|%u\n' 2>/dev/null | head -500 | while IFS='|' read -r p t s u; do [ -f "$p" ] && [ -r "$p" ] || continue
+  case $(timeout 2 head -c 4 "$p" 2>/dev/null | od -An -tx1 | tr -d ' \n') in 7f454c46|2321*) echo "drop|$p|$t|$s|$u|x";; esac; done | head -30
 
 if has journalctl; then journalctl -q -t sshd -t sshd-session --since '-24 hours' -o cat 2>/dev/null | awk '/^Accepted/{a++; for(i=1;i<NF;i++) if($i=="from") ip[$(i+1)]=1} /^(Failed|Invalid user|Connection closed by (invalid|authenticating))/{f++} END{n=0; for(x in ip) n++; print "login|" a+0 "|" n "|" f+0}'; fi
 if has apt-config; then row auto "$(systemctl is-enabled apt-daily-upgrade.timer 2>/dev/null)" "$(apt-config dump APT::Periodic::Unattended-Upgrade 2>/dev/null | grep -oE '"[^"]*"' | tr -d '"')" "$(apt-config dump 2>/dev/null | grep -E 'Unattended-Upgrade::(Allowed-Origins|Origins-Pattern)::' | grep -oE '"[^"]+"' | tr -d '"' | tr '\n' ' ')"; elif has dnf; then row auto "$(systemctl is-enabled dnf-automatic.timer 2>/dev/null)" "" ""; fi

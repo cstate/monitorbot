@@ -1,5 +1,6 @@
 //! Runs monitors on one computer: a Mac, a server or a container. It keeps the history, opens and closes incidents and tells people.
 
+pub mod agents;
 pub mod alerts;
 pub mod api;
 pub mod backup;
@@ -10,7 +11,9 @@ pub mod control;
 pub mod definition;
 pub mod files;
 pub mod mesh;
+pub mod remote;
 pub mod store;
+pub mod terminal;
 pub mod trust;
 
 use crate::net::{self, Node};
@@ -102,6 +105,8 @@ pub struct Engine {
     pub stop: Notify,
     /// What the app on this Mac and the iPhone of its owner say to each other.
     pub control: control::Control,
+    /// The open terminals, screens and local sites of the phone.
+    pub remote: remote::Remote,
     /// An item came that the other computers do not have yet.
     mesh_news: Notify,
 }
@@ -122,7 +127,7 @@ impl Engine {
             let down = last.as_ref().is_some_and(|s| !s.ok) && open.iter().any(|r| r["monitorId"] == id.as_str()) || store.open_alert(&format!("monitor:{id}"))?.is_some();
             states.insert(id, State { site, paused, next: now_ms() + 300 * i as i64, running: false, fails: 0, last, offline: false, down, beat, since: None, held: None, asked: false });
         }
-        Ok(Arc::new(Self { store, options, token, checker, states: Mutex::new(states), node: OnceCell::new(), http, slots: Arc::new(Semaphore::new(48)), awake_since: now_ms().into(), post: true.into(), memory: Default::default(), port: 0.into(), stop: Notify::new(), control: Default::default(), mesh_news: Notify::new() }))
+        Ok(Arc::new(Self { store, options, token, checker, states: Mutex::new(states), node: OnceCell::new(), http, slots: Arc::new(Semaphore::new(48)), awake_since: now_ms().into(), post: true.into(), memory: Default::default(), port: 0.into(), stop: Notify::new(), control: Default::default(), remote: Default::default(), mesh_news: Notify::new() }))
     }
 
     /// Starts the direct connection. The engine also works without it, for this computer only.
@@ -138,12 +143,30 @@ impl Engine {
         });
         let engine = Arc::downgrade(self);
         let knows: net::Knows = Arc::new(move |peer| engine.upgrade().is_some_and(|e| e.store.peers().is_ok_and(|list| list.iter().any(|p| p.id == peer))));
+        remote::tidy(self);
+        let engine = Arc::downgrade(self);
+        let live: net::Live = Arc::new(move |connection| { let engine = engine.clone(); Box::pin(async move { if let Some(engine) = engine.upgrade() { remote::serve(engine, connection).await; } }) });
         let port = self.store.meta("udp")?.and_then(|p| p.parse().ok()).unwrap_or(0);
-        let node = Node::start(key, net::Options { port, ..self.options.net.clone() }, Some(handler), Some(knows)).await?;
+        let node = Node::start(key, net::Options { port, ..self.options.net.clone() }, Some(handler), Some(knows), Some(live)).await?;
         self.store.set_meta("udp", &node.port().to_string())?;
         for id in self.store.locations()?.into_iter().map(|l| l.0).chain(self.follows().unwrap_or_default()) { if let Some(list) = self.store.meta(&format!("at:{id}"))? { node.hint(&id, &serde_json::from_str::<Vec<std::net::SocketAddr>>(&list).unwrap_or_default()).await; } }
         let _ = self.node.set(node);
+        let _ = self.take_relays(None).await;
         Ok(())
+    }
+    /// The relays of the account, `{"urls":[…],"devices":[…]}`. The relay lets in only devices of the account. When another device
+    /// has access here, or can get it with a code now, this computer stays on the public relays, where everyone reaches it.
+    pub async fn take_relays(&self, new: Option<serde_json::Value>) -> anyhow::Result<bool> {
+        // An own choice at the start counts more.
+        if !self.options.net.relays.is_empty() || self.options.net.local_only { return Ok(false); }
+        if let Some(new) = &new { self.store.set_meta("relays", &new.to_string())?; }
+        let kept = match new { Some(new) => new, None => self.store.meta("relays")?.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_default() };
+        let list = |key: &str| -> Vec<String> { kept[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect() };
+        let devices = list("devices");
+        let ours = !self.store.has_invites()? && self.store.peers()?.iter().all(|p| devices.contains(&p.id));
+        let urls = if ours { list("urls") } else { vec![] };
+        if let Some(node) = self.node.get() { node.use_relays(&urls).await?; }
+        Ok(!urls.is_empty())
     }
     /// Writes down where a location is in this network, for a start without the internet.
     pub async fn keep_address(&self, id: &str) {
@@ -153,6 +176,7 @@ impl Engine {
         if now.len() > 2 && self.store.meta(&key).ok().flatten().as_deref() != Some(&now) { let _ = self.store.set_meta(&key, &now); }
     }
     pub fn node(&self) -> Result<&Arc<Node>, Refusal> { self.node.get().ok_or_else(|| Refusal(503, "The direct connection is off on this location.".into())) }
+    pub fn port(&self) -> u16 { self.port.load(std::sync::atomic::Ordering::Relaxed) }
     pub fn set_port(&self, port: u16) { self.port.store(port, std::sync::atomic::Ordering::Relaxed); }
     pub fn url(&self) -> String { self.options.public_url.clone().unwrap_or_else(|| format!("http://127.0.0.1:{}", self.port.load(std::sync::atomic::Ordering::Relaxed))) }
     fn states(&self) -> MutexGuard<'_, HashMap<String, State>> { self.states.lock().unwrap_or_else(|e| e.into_inner()) }
@@ -185,7 +209,7 @@ impl Engine {
             before = now;
             if self.post.swap(false, std::sync::atomic::Ordering::Relaxed) || now - sent > 1_000 { sent = now; if let Err(e) = self.send_due() { eprintln!("Storage: {e}"); } }
             if now - minute > 60_000 || now < minute { self.each_minute(now, minute); minute = now; }
-            if now - climbed > 1_000 || now < climbed { climbed = now; if let Err(Refusal(_, e)) = self.climb(now) { eprintln!("Alerts: {e}"); } }
+            if now - climbed > 1_000 || now < climbed { climbed = now; if let Err(Refusal(_, e)) = self.climb(now).and_then(|_| self.expire_asks()) { eprintln!("Alerts: {e}"); } }
             if now - tidied > 3_600_000 { tidied = now; if let Err(e) = self.store.tidy() { eprintln!("Storage: {e}"); } }
             let due: Vec<String> = self.states().iter_mut().filter(|(_, s)| !s.paused && !s.running && s.next <= now).map(|(id, s)| { s.running = true; id.clone() }).collect();
             for id in due {

@@ -579,8 +579,8 @@ export class SecurityService {
     if (input.state === 'dismissed') {
       need(typeof input.reason === 'string' && input.reason.trim() && input.reason.length <= 300, 'Say why you dismiss this finding (up to 300 characters).');
       finding.state = 'dismissed'; finding.state_reason = input.reason.trim(); finding.state_by = by; finding.snoozed_until = null;
+      // The reason stays on the finding. Repository notes are the owner's own words, and agents read them as such.
       finding.events.push({ at, kind: 'dismissed', by, note: finding.state_reason });
-      if (repo) repo.notes = `${repo.notes ? repo.notes + '\n' : ''}Dismissed "${finding.title.slice(0, 80)}" (${finding.file || 'no file'}): ${finding.state_reason}`.slice(-4000);
     } else if (input.state === 'snoozed') {
       const until = Date.parse(input.snoozed_until);
       need(Number.isFinite(until) && until > this.now(), 'snoozed_until must be a future date.');

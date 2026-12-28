@@ -1,12 +1,12 @@
 //! The C interface for the Swift apps. Text in, text out, all of it JSON or plain UTF-8.
 //! Every text this library returns goes back through `cs_core_free`.
 
-use crate::{merge, net, time};
+use crate::{live, merge, net, time};
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::sync::{Arc, Mutex, OnceLock, atomic::{AtomicU64, Ordering}};
 use std::time::Duration;
-use tokio::{runtime::Runtime, sync::oneshot};
+use tokio::{runtime::Runtime, sync::{mpsc, oneshot}};
 
 type AskApp = extern "C" fn(u64, *const c_char);
 type Done = extern "C" fn(*mut c_void, *const c_char);
@@ -24,6 +24,8 @@ fn give(value: String) -> *mut c_char { CString::new(value.replace('\0', "")).un
 struct Context(*mut c_void);
 // The app promises that its context can move between threads.
 unsafe impl Send for Context {}
+// Calls come one after another, never two at once.
+unsafe impl Sync for Context {}
 impl Context { fn call(self, done: Done, value: String) { let value = CString::new(value.replace('\0', "")).unwrap_or_default(); done(self.0, value.as_ptr()); } }
 
 /// # Safety
@@ -60,7 +62,7 @@ async fn start(key: String, options: String, ask: Option<AskApp>) -> anyhow::Res
     let raw: serde_json::Value = serde_json::from_str(&options).unwrap_or_default();
     let relays = raw["relays"].as_array().map(|l| l.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default();
     let handler: Option<net::Handler> = ask.map(|ask| Arc::new(move |peer: String, request: net::Request| -> net::Answer { Box::pin(ask_app(ask, peer, request)) }) as net::Handler);
-    let node = net::Node::start(key, net::Options { relays, local_only: raw["localOnly"] == true, port: raw["port"].as_u64().unwrap_or(0) as u16 }, handler, None).await?;
+    let node = net::Node::start(key, net::Options { relays, local_only: raw["localOnly"] == true, port: raw["port"].as_u64().unwrap_or(0) as u16 }, handler, None, None).await?;
     let about = (node.id(), node.port());
     *slot = Some(node);
     Ok(about)
@@ -136,4 +138,74 @@ pub unsafe extern "C" fn cs_core_merge(stored: *const c_char, incoming: *const c
     let (stored, incoming) = unsafe { (text(stored), text(incoming)) };
     let merged = (|| -> anyhow::Result<String> { Ok(serde_json::to_string(&merge::merge(serde_json::from_str(&stored)?, serde_json::from_str(&incoming)?, time::now_ms())?)?) })();
     give(merged.unwrap_or_else(|e| serde_json::json!({ "error": e.to_string() }).to_string()))
+}
+
+// MARK: live channels
+
+type LiveFrame = extern "C" fn(*mut c_void, u8, *const u8, usize);
+static CHANNELS: Mutex<Option<HashMap<u64, mpsc::UnboundedSender<live::Frame>>>> = Mutex::new(None);
+impl Context { fn frame(&self, call: LiveFrame, kind: u8, bytes: &[u8]) { call(self.0, kind, bytes.as_ptr(), bytes.len()); } }
+
+async fn target(raw: &serde_json::Value) -> Result<(Arc<net::Node>, String), serde_json::Value> {
+    let node = NODE.read().await.clone().ok_or_else(|| serde_json::json!({ "code": "away", "error": "The direct connection is not on." }))?;
+    let to = raw["to"].as_str().unwrap_or("").to_owned();
+    node.hint(&to, &raw["at"].as_array().into_iter().flatten().filter_map(|a| a.as_str()?.parse().ok()).collect::<Vec<_>>()).await;
+    Ok((node, to))
+}
+/// Opens a live channel. The header has the shape of `request` and the rules of `frame`.
+/// # Safety
+/// `request` is a valid C string, and `context` stays valid until `frame` ran with the kind 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cs_live_open(request: *const c_char, context: *mut c_void, frame: LiveFrame) -> u64 {
+    let (request, context) = unsafe { (text(request), Context(context)) };
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    let (send, out) = mpsc::unbounded_channel();
+    CHANNELS.lock().unwrap().get_or_insert_default().insert(number, send);
+    runtime().spawn(async move {
+        let raw: serde_json::Value = serde_json::from_str(&request).unwrap_or_default();
+        let end = match target(&raw).await {
+            Ok((node, to)) => { let context = &context; live::run(&node, &to, raw["hello"].clone(), out, |(kind, bytes)| if kind != 0 { context.frame(frame, kind, &bytes) }).await }
+            Err(e) => Some(e),
+        };
+        CHANNELS.lock().unwrap().get_or_insert_default().remove(&number);
+        context.frame(frame, 0, end.map(|e| e.to_string()).unwrap_or_default().as_bytes());
+    });
+    number
+}
+/// # Safety
+/// `bytes` has `length` bytes, or is null when `length` is 0.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cs_live_send(channel: u64, kind: u8, bytes: *const u8, length: usize) {
+    let bytes = if bytes.is_null() || length == 0 { vec![] } else { unsafe { std::slice::from_raw_parts(bytes, length) }.to_vec() };
+    if let Some(send) = CHANNELS.lock().unwrap().get_or_insert_default().get(&channel) { let _ = send.send((kind, bytes)); }
+}
+/// Ends a channel. What was sent before still leaves.
+#[unsafe(no_mangle)]
+pub extern "C" fn cs_live_close(channel: u64) { CHANNELS.lock().unwrap().get_or_insert_default().remove(&channel); }
+
+/// Passes a port of this device on to the same port of another one.
+/// # Safety
+/// `request` is a valid C string, and `context` stays valid until `done` runs.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cs_live_forward(request: *const c_char, context: *mut c_void, done: Done) {
+    let (request, context) = unsafe { (text(request), Context(context)) };
+    runtime().spawn(async move {
+        let raw: serde_json::Value = serde_json::from_str(&request).unwrap_or_default();
+        let answer = match target(&raw).await {
+            Ok((node, to)) => match live::forward(node, to, raw["port"].as_u64().unwrap_or(0) as u16).await { Ok(port) => serde_json::json!({ "port": port }), Err(e) => serde_json::json!({ "code": "failed", "error": e.to_string() }) },
+            Err(e) => e,
+        };
+        context.call(done, answer.to_string());
+    });
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn cs_live_forward_stop(port: u16) { live::stop_forward(port); }
+/// `direct`, `relay`, or null without a live connection.
+/// # Safety
+/// `device` is a valid C string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cs_live_path(device: *const c_char) -> *mut c_char {
+    let device = unsafe { text(device) };
+    let way = runtime().block_on(async { let node = NODE.read().await.clone()?; net::way(&node.lives.connection(&device).await?) });
+    way.map_or(std::ptr::null_mut(), |w| give(w.into()))
 }

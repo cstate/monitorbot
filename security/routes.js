@@ -79,6 +79,8 @@ export async function routeSecurity(service, { method, segments, query, body, pr
       only('GET', 'PATCH');
       if (method === 'GET') return ok({ finding: service.getFinding(a) });
       need(!ciOnly(), 'A CI token cannot change findings.', 403);
+      // A dismissal hides a finding for good, and the AI hunt reads its reason. Only an admin dismisses.
+      if (body?.state === 'dismissed') write();
       return ok({ finding: await service.patchFinding(a, body, principal) });
     }
     if (b === 'fix') { only('POST'); write(); return ok(await service.fix(a, principal)); }

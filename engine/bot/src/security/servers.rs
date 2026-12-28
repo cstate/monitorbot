@@ -118,8 +118,22 @@ pub(super) fn origin(name: &str, version: &str, os: &V) -> Result<String> {
     })
 }
 fn is_distro(source: &str) -> bool {
-    ["Ubuntu", "Debian", "system"].contains(&source)
+    ["Ubuntu", "Debian", "Kali", "system"].contains(&source)
 }
+/// Debian testing and unstable have a name and no number.
+fn debian_number(os: &V) -> Option<&'static str> {
+    let pretty = os.get("pretty").text_or_empty();
+    let name = os.get("codename").text_or_empty();
+    let name = if name.is_empty() { re!(r"(\w+)\/sid").exec(&pretty).map(|found| found.s(1).to_string()).unwrap_or_default() } else { name.to_string() };
+    match &*name {
+        "trixie" => Some("13"),
+        "forky" => Some("14"),
+        "duke" => Some("15"),
+        _ => None,
+    }
+}
+/// Kali takes its packages from Debian testing.
+const DEBIAN_TESTING: &str = "14";
 fn upstream_of(version: &str) -> Option<String> {
     re!(r"^(?:\d+:)?(\d+(?:\.\d+)+)").exec(version).map(|found| found.s(1).to_string())
 }
@@ -243,7 +257,7 @@ pub(super) fn parse_report(text: &str) -> Result<V> {
         "users": list("user", &|row| obj! { "name": row.at(1), "uid": row.number(2) }),
         "keys": list("key", &|row| obj! { "user": row.at(1), "fingerprint": row.at(2), "type": row.at(3).text_or_empty().replace(['(', ')'], "") }),
         "jobs": list("job", &|row| obj! { "file": row.at(1), "sum": row.at(2) }),
-        "drops": list("drop", &|row| obj! { "file": row.at(1), "at": row.at(2), "size": row.count(3, 0.0), "owner": row.at(4) }),
+        "drops": list("drop", &|row| obj! { "file": row.at(1), "at": row.at(2), "size": row.count(3, 0.0), "owner": row.at(4), ..(row.at(5) == "x").then(|| obj! { "plain": true }) }),
         "login": one("login").map_or(V::Null, |row| obj! { "accepted": row.count(1, 0.0), "addresses": row.count(2, 0.0), "failed": row.count(3, 0.0) }),
         "auto": obj! { "timer": auto.at(1) == "enabled", "on": auto.at(2) == "1" || auto.at(1) == "enabled" && auto.at(2).falsy(), "origins": auto.or(3, "") },
         "firewall": firewall.map_or(V::Null, |row| obj! { "name": row.at(1), "active": row.at(2) == "active" || row.at(2) == "running" || row.number(2) > 0.0 }),
@@ -560,6 +574,11 @@ impl Servers {
             let title = format!("{} program{} still run an old version", stale.len(), if stale.len() > 1 { "s" } else { "" });
             add("restart", "stale", "low", title, v(stale.map(|item| item.get("name")).join(", ")), "Restart these services.");
         }
+        if !report.get("packages").is_empty() && self.ecosystem(&report.get("os"))?.is_none() {
+            let name = report.dig("os.pretty").or(report.dig("os.name"));
+            let detail = "It has no list of known bugs for this system. Only well-known programs from other sources are checked, by their version.";
+            add("coverage", "packages", "medium", format!("cState cannot check the packages of {name}"), v(detail), "Turn on the automatic security updates of the system and follow its security notices.");
+        }
         if baseline.truthy() {
             for key in report.get("keys").list() {
                 let id = format!("{} {}", key.get("user"), key.get("fingerprint"));
@@ -584,8 +603,22 @@ impl Servers {
                     add("new-job", file.s(), "medium", format!("New scheduled job or service: {last}"), file.clone(), "Open the file and check what it starts. If you know it, dismiss this.").set("topic", "intrusion");
                 }
             }
+            let mut plain = Vec::new();
+            for drop in report.get("drops").list() {
+                if drop.get("plain").truthy() && !baseline.get("drops").includes(&*self.place(&drop.get("file"))?) {
+                    plain.push(format!("{}, {} bytes, owner {}, changed {}", drop.get("file"), drop.get("size"), drop.get("owner"), drop.get("at")));
+                }
+            }
+            if !plain.is_empty() {
+                let title = format!("{} program{} without the right to run in a temporary folder", plain.len(), if plain.len() > 1 { "s" } else { "" });
+                let fix = "Another program can still start such a file. Find out who wrote it. If you do not know it, copy it for evidence, then delete it.";
+                add("new-program", "plain", "medium", title, v(plain[..plain.len().min(10)].join("\n")), fix).set("topic", "intrusion");
+            }
             let mut places = HashSet::new();
             for drop in report.get("drops").list() {
+                if drop.get("plain").truthy() {
+                    continue;
+                }
                 let (file, place) = (drop.get("file"), self.place(&drop.get("file"))?);
                 if baseline.get("drops").includes(&*place) || !places.insert(place.clone()) {
                     continue;
@@ -601,7 +634,7 @@ impl Servers {
     }
     /// Stores the findings of `settings`, and starts what follows from the new ones.
     pub fn settle(&self, server: &V, entries: &V) -> Result<()> {
-        let rules = arr!["listener", "firewall", "ssh", "updates", "restart", "new-key", "new-user", "new-job", "new-program"];
+        let rules = arr!["listener", "firewall", "ssh", "updates", "restart", "coverage", "new-key", "new-user", "new-job", "new-program"];
         if server.dig("report.ssh.kexalgorithms").truthy() || server.dig("outside.exchanges").truthy() {
             rules.push("quantum");
         }
@@ -646,7 +679,11 @@ impl Servers {
         let major = text.split('.').next().unwrap_or("");
         Ok(Some(match os.get("name").s() {
             "ubuntu" => format!("Ubuntu:{text}{}", if text::number(major) % 2.0 == 0.0 && text.ends_with(".04") { ":LTS" } else { "" }),
-            "debian" => format!("Debian:{major}"),
+            "debian" => match if major.is_empty() { debian_number(os) } else { Some(major) } {
+                Some(number) => format!("Debian:{number}"),
+                None => return Ok(None),
+            },
+            "kali" => format!("Debian:{DEBIAN_TESTING}"),
             "alpine" => format!("Alpine:v{}", version.as_str().ok_or_else(|| hole("split"))?.split('.').take(2).collect::<Vec<_>>().join(".")),
             "rocky" => format!("Rocky Linux:{major}"),
             "almalinux" => format!("AlmaLinux:{major}"),
@@ -719,10 +756,11 @@ impl Servers {
         }
         Ok(Inventory { rows, software })
     }
-    /// The bugs of each row that have a fix above its version. rows: `[{ ecosystem, name, version, where, deb }]`. Answers `[{ row, fixes }]`.
+    /// The bugs of each row: fixes have a fix above its version, waiting have no fix yet. rows: `[{ ecosystem, name, version, where, deb }]`. Answers `[{ row, fixes, waiting }]`.
     pub async fn bugs(&self, rows: &V) -> Result<V> {
         let (s, cache, out) = (self.s(), &self.store.os, V::arr());
-        let hits = s.advisories.match_(&rows.map(|row| obj! { ..row, "manifest_path": row.get("where") })).await?;
+        let changed = &V::obj();
+        let hits = s.advisories.match_changed(&rows.map(|row| obj! { ..row, "manifest_path": row.get("where") }), changed).await?;
         let found: Vec<(V, V)> = rows
             .list()
             .into_iter()
@@ -734,7 +772,7 @@ impl Servers {
             .collect();
         let wanted = found.iter().flat_map(|(_, ids)| ids.list()).collect::<V>().unique().filter(|id| {
             let known = cache.get(&id.text());
-            known.falsy() || js::now() - known.get("at").num() > 14.0 * DAY
+            known.falsy() || js::now() - known.get("at").num() > 14.0 * DAY || known.get("modified").or_null() != changed.get(&id.text()).or_null()
         });
         js::rt::map_limit(wanted.list(), 32, |id| async move {
             let id = id.text();
@@ -742,6 +780,7 @@ impl Servers {
             if let Ok(response) = fetch(&format!("https://api.osv.dev/v1/vulns/{}", text::encode_component(&id)), Init::get().timeout(20000.0)).await {
                 if response.ok() {
                     if let Ok(record) = response.json().await.and_then(|vuln| shrink(&vuln, js::now())) {
+                        record.set("modified", changed.get(&id).or_null());
                         cache.set(&id, record);
                     }
                 }
@@ -754,39 +793,92 @@ impl Servers {
             Err(_) => V::from_entries(self.store.main.dig("kev.ids").list().iter().map(|id| (id.text(), v(true)))),
         };
         for (row, ids) in found {
-            let (compare, version, mut fixes) = (compare_for(&row), row.get("version").text(), Vec::new());
+            let (compare, version, fixes, waiting) = (compare_for(&row), row.get("version").text(), V::obj(), V::obj());
             let key = format!("{}|{}", row.get("ecosystem"), row.get("name"));
             for id in ids.list() {
                 let advisory = cache.get(&id.text());
                 if advisory.falsy() {
                     continue;
                 }
-                let above = advisory.get("fixed").get(&key).list().into_iter().filter(|value| compare(&value.text(), &version) > 0).reduce(|best, next| if compare(&next.text(), &best.text()) < 0 { next } else { best });
-                if let Some(fixed) = above {
-                    let cves = advisory.get("cves");
-                    fixes.push(obj! { "id": &id, "version": fixed, "severity": advisory.get("severity"), "kev": cves.some(|cve| kev.has(cve.s())), "cve": cves.idx(0).or(&id), "summary": advisory.get("summary") });
+                let versions = advisory.get("fixed").get(&key);
+                let above = versions.list().into_iter().filter(|value| compare(&value.text(), &version) > 0).reduce(|best, next| if compare(&next.text(), &best.text()) < 0 { next } else { best });
+                if above.is_none() && !versions.is_empty() {
+                    continue;
+                }
+                let (cves, planted) = (advisory.get("cves"), advisory.get("backdoor").truthy());
+                let (cve, list) = (cves.idx(0).or(&id), if above.is_some() { &fixes } else { &waiting });
+                let bug = obj! {
+                    "id": &id, "version": above.clone().unwrap_or(V::Null), "severity": if planted { v("critical") } else { advisory.get("severity") }, "kev": cves.some(|cve| kev.has(cve.s())), "backdoor": planted, "cve": &cve, "summary": advisory.get("summary")
+                };
+                // Two advisories can tell of the same bug, for example the CVE and the notice of the distribution.
+                let known = list.get(&cve.text());
+                if known.falsy() {
+                    list.set(cve.text(), bug);
+                    continue;
+                }
+                if above.is_some_and(|fixed| compare(&fixed.text(), &known.get("version").text()) > 0) {
+                    known.set("version", bug.get("version"));
+                }
+                if severity_rank(&bug.get("severity")) < severity_rank(&known.get("severity")) {
+                    known.set("severity", bug.get("severity"));
+                }
+                for flag in ["kev", "backdoor"] {
+                    known.set(flag, known.get(flag).truthy() || bug.get(flag).truthy());
                 }
             }
-            if !fixes.is_empty() {
-                fixes.sort_by(|a, b| b.get("kev").truthy().cmp(&a.get("kev").truthy()).then(severity_rank(&a.get("severity")).total_cmp(&severity_rank(&b.get("severity")))));
-                out.push(obj! { "row": row, "fixes": fixes });
+            for (cve, _) in fixes.entries() {
+                waiting.delete(&cve);
+            }
+            let sorted = |list: &V| {
+                let mut list = list.values();
+                let flag = |bug: &V, name: &str| bug.get(name).truthy();
+                list.sort_by(|a, b| {
+                    flag(b, "backdoor").cmp(&flag(a, "backdoor")).then(flag(b, "kev").cmp(&flag(a, "kev"))).then(severity_rank(&a.get("severity")).total_cmp(&severity_rank(&b.get("severity"))))
+                });
+                V::from_list(list)
+            };
+            if !fixes.is_empty() || !waiting.is_empty() {
+                out.push(obj! { "row": row, "fixes": sorted(&fixes), "waiting": sorted(&waiting) });
             }
         }
         Ok(out)
     }
     async fn match_(&self, server: &V, inventory: Inventory) -> Result<()> {
-        let (Inventory { rows, software }, findings) = (inventory, V::arr());
+        let (Inventory { rows, software }, findings, mut quiet) = (inventory, V::arr(), Vec::new());
+        let tell = |bugs: &[V]| {
+            let mark = |bug: &V| if bug.get("backdoor").truthy() { " (backdoor)" } else if bug.get("kev").truthy() { " (exploited)" } else { "" };
+            bugs.iter().take(5).map(|bug| format!("{}{}: {}", bug.get("cve"), mark(bug), bug.get("summary"))).collect::<Vec<_>>().join("\n")
+        };
         for bug in self.bugs(&rows).await?.list() {
             let (row, fixes) = (bug.get("row"), bug.get("fixes").list());
             let (name, version, label, place) = (row.get("name"), row.get("version"), row.get("label"), row.get("where"));
             let (exploited, target, system) = (fixes.iter().any(|fix| fix.get("kev").truthy()), newest(&row, &fixes), place == "system");
             let shown = upstream_of(&version.text()).unwrap_or_else(|| version.text());
-            let what = if exploited { "attackers use a bug in this version".into() } else { format!("{} known bug{} with a fix", fixes.len(), if fixes.len() > 1 { "s" } else { "" }) };
-            let detail = fixes.iter().take(5).map(|fix| format!("{}{}: {}", fix.get("cve"), if fix.get("kev").truthy() { " (exploited)" } else { "" }, fix.get("summary"))).collect::<Vec<_>>().join("\n");
+            let title = format!("{label} {shown}{}", if system { String::new() } else { format!(" in {place}") });
+            // A usual system has hundreds of bugs without a fix, most of them old or minor. Only a backdoor and a bug that attackers use are urgent.
+            let (urgent, others): (Vec<V>, Vec<V>) = bug.get("waiting").list().into_iter().partition(|bug| bug.get("backdoor").truthy() || bug.get("kev").truthy());
+            let serious = others.iter().filter(|bug| severity_rank(&bug.get("severity")) <= 1.0).count();
+            if serious > 0 {
+                quiet.push(format!("{title}: {serious}"));
+            }
+            if let Some(first) = urgent.first() {
+                let what = if first.get("backdoor").truthy() { "this version has a backdoor" } else { "attackers use a bug in this version" };
+                let stop = if system { format!("Remove {name} or turn it off") } else { format!("Stop {place} or use another image") };
+                findings.push(obj! {
+                    "rule": "software-unfixed", "key": format!("{name} {place}"), "severity": "critical", "exploited": urgent.iter().any(|bug| bug.get("kev").truthy()), "title": format!("{title}: {what}, and there is no fix yet"),
+                    "detail": tell(&urgent), "fix": format!("{stop} until there is a fixed version. cState tells you when there is one."), "advisories": urgent.iter().map(|bug| obj! { "id": bug.get("cve"), "kev": bug.get("kev") }).collect::<V>()
+                });
+            }
+            if fixes.is_empty() {
+                continue;
+            }
+            let backdoor = fixes[0].get("backdoor").truthy();
+            let after = if backdoor { " Then check the sign-ins, users and scheduled jobs, because someone could have used the backdoor." } else { "" };
+            let what = if backdoor { "this version has a backdoor".into() } else if exploited { "attackers use a bug in this version".into() } else { format!("{} known bug{} with a fix", fixes.len(), if fixes.len() > 1 { "s" } else { "" }) };
             findings.push(obj! {
                 "rule": "software", "key": format!("{name} {place}"), "severity": if exploited { v("critical") } else { fixes.first().map(|fix| fix.get("severity")).unwrap_or_default() }, "exploited": exploited,
-                "title": format!("{label} {shown}{}: {what}", if system { String::new() } else { format!(" in {place}") }), "detail": detail,
-                "fix": if system { format!("Update {name} to {target} or later, then restart it.") } else { format!("Pull a newer image for {place}. It needs {label} {target} or later.") },
+                "title": format!("{title}: {what}"), "detail": tell(&fixes),
+                "fix": if system { format!("Update {name} to {target} or later, then restart it.{after}") } else { format!("Pull a newer image for {place}. It needs {label} {target} or later.{after}") },
                 "package": obj! { "name": &label, "version": &version, "fixed_version": &*target, "source": row.get("source") }, "advisories": fixes.iter().map(|fix| obj! { "id": fix.get("cve"), "kev": fix.get("kev") }).collect::<V>()
             });
             if row.get("shown").truthy() {
@@ -794,6 +886,13 @@ impl Servers {
                 item.or_set("exploited", || v(exploited));
                 item.set("fixed_version", target);
             }
+        }
+        if !quiet.is_empty() {
+            let more = if quiet.len() > 20 { format!("\nand {} more", quiet.len() - 20) } else { String::new() };
+            findings.push(obj! {
+                "rule": "software-waiting", "key": "packages", "severity": "info", "title": format!("{} package{} serious bugs without a fix", quiet.len(), if quiet.len() > 1 { "s have" } else { " has" }),
+                "detail": format!("{}{more}", quiet[..quiet.len().min(20)].join("\n")), "fix": "There is nothing to install yet. cState looks for a fix by itself."
+            });
         }
         // Old release lines get no more fixes, so an advisory may never name them.
         for item in software.values() {
@@ -819,7 +918,7 @@ impl Servers {
         server.set("software", list.sort_by(|a, b| b.get("exploited").truthy().cmp(&a.get("exploited").truthy()).then_with(|| text::locale_compare(a.get("name").s(), b.get("name").s()))));
         server.set("matched_at", js::now());
         self.store.servers.touch(&server.get("id").text());
-        let outcome = self.s().assets.reconcile(&self.asset(server), &arr!["software", "software-end"], &findings)?;
+        let outcome = self.s().assets.reconcile(&self.asset(server), &arr!["software", "software-end", "software-unfixed", "software-waiting"], &findings)?;
         let fixed = outcome.get("fixed").len();
         if fixed > 0 {
             self.note(server, format!("{fixed} finding{} fixed", if fixed > 1 { "s" } else { "" }));
@@ -902,6 +1001,11 @@ impl Servers {
     }
 }
 
+/// An advisory about code that someone put in on purpose. "Attackers can install a backdoor" is not one.
+fn is_backdoor(vuln: &V) -> bool {
+    let words = re!(r"\bmalicious code (was|has been|is) (discovered|found|injected|added|present)|\bbackdoored\b|\b(has|had|contain(s|ed|ing)?|includ(es|ed|ing)|hidden|embedded|introduc(es|ed|ing))\b[^.;]{0,60}\bbackdoor", "i");
+    words.test(format!("{}\n{}", vuln.get("summary").text_or_empty(), vuln.get("details").text_or_empty())) || vuln.get("affected").list().iter().any(|affected| re!("backdoor", "i").test(affected.dig("ecosystem_specific.priority_reason").text_or_empty()))
+}
 /// Keep only what a server check needs from an OSV record.
 pub(super) fn shrink(vuln: &V, at: f64) -> Result<V> {
     let told = arr![vuln.get("id"), vuln.get("aliases"), vuln.get("upstream"), vuln.get("related")].json();
@@ -936,5 +1040,5 @@ pub(super) fn shrink(vuln: &V, at: f64) -> Result<V> {
     };
     let severity = vendor.unwrap_or_else(|| cvss3(&score(re!("CVSS_V3"))).as_num().map_or("medium", severity_from_score));
     let summary = vuln.get("summary").or_else(|| vuln.get("details")).or_else(|| vuln.get("id")).text();
-    Ok(obj! { "at": at, "cves": cves, "fixed": fixed, "severity": severity, "summary": text::cut(summary.split('\n').next().unwrap_or(""), 200) })
+    Ok(obj! { "at": at, "cves": cves, "fixed": fixed, "severity": severity, "summary": text::cut(summary.split('\n').next().unwrap_or(""), 200), ..is_backdoor(vuln).then(|| obj! { "backdoor": true }) })
 }

@@ -178,21 +178,41 @@ impl Advisories {
     /// Ask OSV which stored components have advisories.
     /// An object: the key of a component → the list of its advisory ids. Only components with advisories are in it.
     pub async fn match_(&self, components: &V) -> Result<V> {
-        let (components, hits) = (components.list(), V::obj());
-        for part in components.chunks(1000) {
-            let queries = part.iter().map(|component| {
-                let (ecosystem, version) = (component.get("ecosystem"), component.get("version"));
-                let version = if ecosystem == "Go" { version.text().strip_prefix('v').map_or(version, V::from) } else { version };
-                obj! { "package": obj! { "name": component.get("name"), "ecosystem": ecosystem }, "version": version }
-            });
-            let body = obj! { "queries": queries.collect::<V>() };
+        self.match_changed(components, &V::obj()).await
+    }
+    /// The same. `changed` gets the time of the last change of each advisory.
+    pub async fn match_changed(&self, components: &V, changed: &V) -> Result<V> {
+        let hits = V::obj();
+        let mut queue: Vec<(V, V)> = components.list().into_iter().map(|component| {
+            let (ecosystem, version) = (component.get("ecosystem"), component.get("version"));
+            let version = if ecosystem == "Go" { version.text().strip_prefix('v').map_or(version, V::from) } else { version };
+            let query = obj! { "package": obj! { "name": component.get("name"), "ecosystem": ecosystem }, "version": version };
+            (component, query)
+        }).collect();
+        while !queue.is_empty() {
+            let part: Vec<(V, V)> = queue.drain(..queue.len().min(1000)).collect();
+            let body = obj! { "queries": part.iter().map(|(_, query)| query.clone()).collect::<V>() };
             let data = get_json(&self.fetch, format!("{OSV}/v1/querybatch"), json_init(Init::post(body.json()), 60_000.0)).await?;
             for (at, result) in items(&read(&data, "results")?, "(data.results || []).forEach")?.iter().enumerate() {
-                let ids = items(&read(result, "vulns")?, "(result.vulns || []).map")?.iter().map(|vuln| read(vuln, "id")).collect::<Result<Vec<V>>>()?;
+                let (component, query) = part.get(at).cloned().unwrap_or_default();
+                let mut ids = Vec::new();
+                for vuln in items(&read(result, "vulns")?, "(result.vulns || []).map")? {
+                    let id = read(&vuln, "id")?;
+                    changed.set(id.text(), vuln.get("modified").or(V::Null));
+                    ids.push(id);
+                }
                 if !ids.is_empty() {
-                    let component = part.get(at).cloned().unwrap_or_default();
                     read(&component, "ecosystem")?;
-                    hits.set(key(&component), ids);
+                    let (id, known) = (key(&component), V::arr());
+                    for one in hits.get(&id).list().into_iter().chain(ids) {
+                        known.push(one);
+                    }
+                    hits.set(id, known.unique());
+                }
+                // A long answer comes in parts. A kernel can have ten thousand advisories; its finding needs no more than the first ones.
+                let next = result.get("next_page_token");
+                if next.truthy() && hits.get(&key(&component)).len() < 2000 && next != query.get("page_token") {
+                    queue.push((component, obj! { ..&query, "page_token": next }));
                 }
             }
         }

@@ -18,7 +18,7 @@ import {MailIntake} from '../integrations/mail.js';
 import { AlertReceiver } from '../integrations/alerts.js';
 import { providers, previewImport, suggestServiceURL } from '../imports/providers.js';
 import { routeMachine, routeSecurity } from '../security/routes.js';
-import { signatureMatches } from '../security/github.js';
+import { signatureV2Matches } from '../security/github.js';
 import { PlanLimits } from './limits.js';
 import { clientAddress, clientGroup, trustedProxies } from './clients.js';
 
@@ -35,15 +35,24 @@ function parseJson(raw) {
   requireValue(parsed && typeof parsed === 'object' && !Array.isArray(parsed), 'Expected a JSON object.');
   return parsed;
 }
+// Bodies read before routing, to check the signature of cState Cloud.
+const early = new WeakMap();
+async function rawBody(req, max) {
+  if (early.has(req)) { requireValue(early.get(req).length <= max, 'Request too large.', 413); return early.get(req); }
+  const chunks = []; let size = 0;
+  for await (const chunk of req) { size += chunk.length; requireValue(size <= max, 'Request too large.', 413); chunks.push(chunk); }
+  return Buffer.concat(chunks);
+}
 async function body(req, max, parse = true, contentType = /^application\/json(?:;|$)/i) {
   requireValue(contentType.test(req.headers['content-type'] || ''), 'Unsupported content type.', 415);
   requireValue(!req.headers['content-encoding'], 'Content encoding is not supported.', 415);
   requireValue(!req.headers['content-length'] || Number(req.headers['content-length']) <= max, 'Request too large.', 413);
-  const chunks = []; let size = 0;
-  for await (const chunk of req) { size += chunk.length; requireValue(size <= max, 'Request too large.', 413); chunks.push(chunk); }
-  const raw = Buffer.concat(chunks);
+  const raw = await rawBody(req, max);
   return { raw, parsed: parse ? parseJson(raw) : null };
 }
+// The path and the query as MonitorBot routes them. Version 2 of the Cloud signature covers them.
+const routed = req => req.url.startsWith('/') ? req.url : (url => url.pathname + url.search)(new URL(req.url, 'http://localhost'));
+const cloudSigned = (secret, req, raw) => signatureV2Matches(secret, req.headers, req.method, routed(req), raw);
 export function createApiServer({ config, records, runtime, store, oncall, components, siteDesign, subscribers, publicMetrics, coordination, maintenance, slack, upstreams, vendors, team, workers, asks, skills, security, devices, connectors, limits, alerts }) {
   requireValue(Array.isArray(config.tokens || []),'API tokens must be an array.');
   const tokens = (config.tokens || []).map((t,i)=>({...t,id:t.id || `token-${i+1}`,scopes:t.role?roles[t.role]:t.scopes}));
@@ -81,7 +90,13 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
       // Who calls comes first, so requests without a valid token can never use up the limit of a person, a token or a job.
       const authorization = req.headers.authorization || '';
       const holder = authorization?tokens.find(t => equal(authorization, `Bearer ${t.token}`)):await team.principal(req) || team.proxy(req);
-      const principal = authorization&&holder?asPerson(holder,personFrom(req,cloudSecret()),oncall?.data?.members):holder;
+      // A person pass counts only on a request that cState Cloud signed with version 2, so it cannot go with another request.
+      let person=null;
+      if(authorization&&holder&&typeof req.headers['x-cstate-person']==='string'&&cloudSecret()){
+        early.set(req,await rawBody(req,Math.max(config.maxImportBytes || 10*1024*1024,config.maxSkillBytes || 3*1024*1024,config.maxBodyBytes || 131072)));
+        if(cloudSigned(cloudSecret(),req,early.get(req)))person=personFrom(req,cloudSecret());
+      }
+      const principal = authorization&&holder?asPerson(holder,person,oncall?.data?.members):holder;
       const heartbeat = pathname.match(/^\/v1\/heartbeats\/([a-z0-9-]+)\/([^/]+)(?:\/(start|success|fail))?$/), beat = heartbeat && runtime.monitors.find(m => m.id === heartbeat[1] && m.type === 'heartbeat');
       const signed = pathname.match(/^\/v1\/(?:hooks\/[a-z0-9-]+|slack\/commands|auth\/login)$/);
       const known=machineClient?'machine:'+machineClient.id:workerClient?'worker:'+workerClient.id+':'+ip:principal?'principal:'+principal.id:beat&&equal(beat.site.secret,heartbeat[2])?'heartbeat:'+beat.id:null;
@@ -208,13 +223,13 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
       }
       actor=principal;
       requireValue(principal, 'Bearer authentication required.', 401);
-      // Plan limits. Cloud sends them signed. Every signed-in token can read them.
+      // Plan limits. Cloud sends them signed with version 2 (security/github.js). Every signed-in token can read them.
       if (pathname === '/api/limits') {
         requireValue(req.method === 'PUT', 'Method not allowed.', 405);
         authorize(principal, 'admin');
         requireValue(cloudSecret(), 'Plan limits need MONITORBOT_CLOUD_WEBHOOK_SECRET with 32 or more characters.', 404);
         const { raw } = await body(req, 8192, false);
-        requireValue(signatureMatches(cloudSecret(), raw, req.headers['x-cstate-signature']), 'Invalid limits signature.', 401);
+        requireValue(cloudSigned(cloudSecret(), req, raw), 'Invalid or expired limits signature (X-CState-Signature-V2).', 401);
         return send(res, 200, { limits: limits.put(parseJson(raw)) });
       }
       if (req.method === 'GET' && pathname === '/v1/limits') return send(res, 200, { limits: limits.get(), usage: { monitors: runtime.monitors.length, security_repos: security ? security.repoCount() : 0 } });
@@ -226,12 +241,12 @@ export function createApiServer({ config, records, runtime, store, oncall, compo
         if(!security&&req.method==='GET'&&pathname==='/v1/security'&&allowed(principal,'admin'))return send(res,200,{enabled:false,repos:0,message:'Security scanning is off. Set MONITORBOT_SECURITY_ENABLED=true and restart MonitorBot.'});
         requireValue(security,'Security scanning is off. Set MONITORBOT_SECURITY_ENABLED=true.',404);
         const segments=pathname.split('/').slice(3).filter(Boolean).map(part=>decodeURIComponent(part)),query=new URL(req.url,'http://localhost').searchParams;
-        // Events that cState Cloud relays from the GitHub App. They need an admin token and Cloud's signature over the raw body.
+        // Events that cState Cloud relays from the GitHub App. They need an admin token and Cloud's signature, version 2 (security/github.js).
         if(segments[0]==='github'&&segments[1]==='events'&&segments.length===2){
           requireValue(req.method==='POST','Method not allowed.',405);authorize(principal,'admin');
           requireValue(cloudSecret(),'The GitHub relay needs MONITORBOT_CLOUD_WEBHOOK_SECRET with 32 or more characters.',404);
           const {raw}=await body(req,config.maxBodyBytes || 131072,false);
-          requireValue(signatureMatches(cloudSecret(),raw,req.headers['x-cstate-signature']),'Invalid signature.',401);
+          requireValue(cloudSigned(cloudSecret(),req,raw),'Invalid or expired signature (X-CState-Signature-V2).',401);
           return send(res,202,await security.githubEvent(parseJson(raw),req.headers['x-github-delivery']));
         }
         let parsed={};

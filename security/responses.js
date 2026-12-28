@@ -203,8 +203,8 @@ export class Responses {
 
   // ---------- the engine ----------
   mode() { return this.s.store.main.settings.autonomy.mode; }
-  // A gate always asks: this person has not seen what comes out of the steps before it.
-  needsAsk(response, step) { if (step.gate) return !step.approved; return !response.approved && !step.approved && step.action !== 'page' && (this.mode() !== 'auto' || step.approval === 'ask'); }
+  // A gate always asks: this person has not seen what comes out of the steps before it. So does an agent that opens on the owner's computer.
+  needsAsk(response, step) { if (step.gate) return !step.approved; return !response.approved && !step.approved && step.action !== 'page' && (this.mode() !== 'auto' || step.approval === 'ask' || step.action === 'open'); }
   advance(response) {
     if (ended.has(response.state) || response.state === 'watching') return;
     const steps = response.steps.filter(step => step.phase !== 'undo'), early = step => ['tell', 'contain'].includes(step.phase);
@@ -263,15 +263,15 @@ export class Responses {
   }
   // Who may approve an ask of cState Security (settings.approvals):
   // "smart": an admin for a step that nobody can take back or review first, a responder for the rest. "admin" or "responder": always that.
+  // An agent that opens on the owner's computer always needs an admin: it works in their own folder, and its task holds text from scanners.
   approver(ask) {
-    const mode = this.s.store.main.settings.approvals || 'smart';
-    if (mode !== 'smart') return mode === 'admin' ? 'admin' : 'respond';
+    const mode = this.s.store.main.settings.approvals || 'smart', fixed = mode === 'smart' ? null : mode === 'admin' ? 'admin' : 'respond';
     for (const response of this.open()) {
-      if (response.undo_ask === ask.id) return 'respond';
+      if (response.undo_ask === ask.id) return fixed || 'respond';
       const steps = response.steps.filter(step => step.ask_id === ask.id && step.state === 'asking');
-      if (steps.length) return steps.some(step => this.final(step, response.signal)) ? 'admin' : 'respond';
+      if (steps.length) return steps.some(step => step.action === 'open') ? 'admin' : fixed || (steps.some(step => this.final(step, response.signal)) ? 'admin' : 'respond');
     }
-    return this.s.guide.data.breaks.some(entry => entry.ask_id === ask.id) ? 'respond' : 'admin';
+    return fixed || (this.s.guide.data.breaks.some(entry => entry.ask_id === ask.id) ? 'respond' : 'admin');
   }
   // A push lands without a review, a shield without an end stays up, and a command without an undo cannot be taken back.
   final(step, signal) {
