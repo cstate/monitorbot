@@ -7,6 +7,7 @@ fn group_of(kind: &str) -> Option<(&'static str, &'static str, &'static str)> {
         "dns-resolution" => ("dnsMonitor", "sites", "dns"),
         "port-connectivity" => ("portMonitor", "sites", "port"),
         "ping" => ("pingMonitor", "sites", "ping"),
+        "mcp-server" => ("mcpMonitor", "sites", "mcp"),
         _ => return None,
     })
 }

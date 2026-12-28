@@ -1,0 +1,240 @@
+{
+	"version": 1,
+	"groups": ["status","people","library","monitors","posts","devices","project","security"],
+	"tools": [
+		{
+			"name": "cstate_ask_approval", "title": "Ask a person for approval", "group": "people", "right": "people", "doors": ["local","cloud"],
+			"description": "Sends an approval request to a person and waits for the answer. The person answers in the cState app on a phone, a watch or a Mac. Returns decision (approved, denied, expired, timeout or pending), the note of the person and the id of the request. Only approved is a yes.",
+			"annotations": {"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false},
+			"input": {"type":"object","properties":{"title":{"type":"string","description":"One line that says what will be done, for example \"Push to main\".","minLength":1,"maxLength":200},"detail":{"type":"string","description":"The exact command, a summary of the change, or the reason. The person reads it.","maxLength":4000},"kind":{"type":"string","enum":["approval","question"],"description":"approval (default) for a yes or no. question for a choice that the detail explains."},"wait_seconds":{"type":"integer","minimum":1,"maximum":3600,"description":"Seconds to wait for the person. After that the answer is pending, and the request stays open. Default 600 on a computer, and 25 through cState Cloud."}},"additionalProperties":false,"required":["title"]}
+		},
+		{
+			"name": "cstate_ask_status", "title": "Read one request", "group": "people", "right": "people", "doors": ["local","cloud"],
+			"description": "Reads one approval request by its id: its state, the note of the person, and the result when cState made the change after the approval.",
+			"annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+			"input": {"type":"object","properties":{"id":{"type":"string","description":"Request id.","minLength":1,"maxLength":80},"wait_seconds":{"type":"integer","minimum":0,"maximum":55,"description":"Seconds to wait while the request is pending. Default 0."}},"additionalProperties":false,"required":["id"]}
+		},
+		{
+			"name": "cstate_list_asks", "title": "List requests", "group": "people", "right": "people", "doors": ["local","cloud"],
+			"description": "Lists the approval requests of this agent with their state (pending, approved, denied or expired) and the note of the person.",
+			"annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+			"input": {"type":"object","properties":{"state":{"type":"string","enum":["pending","all"],"description":"pending (default) or all."}},"additionalProperties":false}
+		},
+		{
+			"name": "cstate_page_oncall", "title": "Page the person on call", "group": "people", "right": "people", "doors": ["local","cloud"],
+			"description": "Pages the person who is on call now through cState, with escalation when nobody reacts. A page can wake a person up.",
+			"annotations": {"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false},
+			"input": {"type":"object","properties":{"title":{"type":"string","description":"One line that tells the person what is wrong.","minLength":1,"maxLength":200},"detail":{"type":"string","description":"What was seen, what was tried, and what is needed.","maxLength":4000},"workspace":{"type":"string","description":"Workspace id or name. Needed only when the connection reaches more than one.","maxLength":100}},"additionalProperties":false,"required":["title"]}
+		},
+		{
+			"name": "cstate_alert_me", "title": "Send an alert to the user", "group": "people", "right": "people", "doors": ["local","cloud"],
+			"description": "Sends an alert to the devices of the user, for example when a long job ends. The same key while the alert is open changes that alert and does not make a new one.",
+			"annotations": {"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false},
+			"input": {"type":"object","properties":{"title":{"type":"string","description":"One line.","minLength":1,"maxLength":200},"message":{"type":"string","description":"More about it.","maxLength":2000},"level":{"type":"string","enum":["quiet","normal","time-sensitive"],"description":"quiet makes no sound. normal is the default. time-sensitive also shows in a Focus."},"key":{"type":"string","description":"A name for this problem.","maxLength":150}},"additionalProperties":false,"required":["title"]}
+		},
+		{
+			"name": "cstate_status", "title": "Read cState status", "group": "status", "right": "status:read", "doors": ["local","cloud"],
+			"description": "Reads a summary: which cState answers, how many monitors run, what is down now, open incidents and the last run of the checks.",
+			"annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+			"input": {"type":"object","properties":{"workspace":{"type":"string","description":"Workspace id or name. Needed only when the connection reaches more than one.","maxLength":100}},"additionalProperties":false}
+		},
+		{
+			"name": "cstate_monitors_list", "title": "List monitors", "group": "status", "right": "status:read", "doors": ["local","cloud"],
+			"description": "Lists monitors with their state (up, down, paused or unknown), address, last check and the reason of a failure.",
+			"annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+			"input": {"type":"object","properties":{"state":{"type":"string","enum":["all","up","down","paused","unknown"],"description":"Default all."},"query":{"type":"string","description":"Part of a name, an id or an address.","maxLength":100},"workspace":{"type":"string","description":"Workspace id or name. Needed only when the connection reaches more than one.","maxLength":100},"limit":{"type":"integer","minimum":1,"maximum":50,"description":"Rows in one answer. Default 20."},"cursor":{"type":"string","description":"next_cursor of the previous answer.","maxLength":40}},"additionalProperties":false}
+		},
+		{
+			"name": "cstate_monitor_get", "title": "Read one monitor", "group": "status", "right": "status:read", "doors": ["local","cloud"],
+			"description": "Reads one monitor: its state, uptime, each day of the time asked for, and the latest failures.",
+			"annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+			"input": {"type":"object","properties":{"id":{"type":"string","description":"Monitor id from cstate_monitors_list.","minLength":1,"maxLength":80},"days":{"type":"integer","minimum":1,"maximum":90,"description":"How many days back. Default 7."},"workspace":{"type":"string","description":"Workspace id or name. Needed only when the connection reaches more than one.","maxLength":100}},"additionalProperties":false,"required":["id"]}
+		},
+		{
+			"name": "cstate_incidents_list", "title": "List incidents", "group": "status", "right": "status:read", "doors": ["local","cloud"],
+			"description": "Lists incidents, maintenance and announcements, newest first.",
+			"annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+			"input": {"type":"object","properties":{"state":{"type":"string","enum":["active","all"],"description":"active (default) or all."},"workspace":{"type":"string","description":"Workspace id or name. Needed only when the connection reaches more than one.","maxLength":100},"limit":{"type":"integer","minimum":1,"maximum":50,"description":"Rows in one answer. Default 20."},"cursor":{"type":"string","description":"next_cursor of the previous answer.","maxLength":40}},"additionalProperties":false}
+		},
+		{
+			"name": "cstate_incident_get", "title": "Read one incident", "group": "status", "right": "status:read", "doors": ["local","cloud"],
+			"description": "Reads one incident in full: text, severity, affected components, facts and times.",
+			"annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+			"input": {"type":"object","properties":{"id":{"type":"string","description":"Incident id from cstate_incidents_list.","minLength":1,"maxLength":120},"workspace":{"type":"string","description":"Workspace id or name. Needed only when the connection reaches more than one.","maxLength":100}},"additionalProperties":false,"required":["id"]}
+		},
+		{
+			"name": "cstate_oncall_now", "title": "Who is on call", "group": "status", "right": "status:read", "doors": ["local","cloud"],
+			"description": "Reads who is on call now in each schedule, the next shift, and the open pages.",
+			"annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+			"input": {"type":"object","properties":{"workspace":{"type":"string","description":"Workspace id or name. Needed only when the connection reaches more than one.","maxLength":100}},"additionalProperties":false}
+		},
+		{
+			"name": "cstate_vendors_list", "title": "List watched vendors", "group": "status", "right": "status:read", "doors": ["local","cloud"],
+			"description": "Lists the vendors that are watched, with what their status page says and what our own check saw.",
+			"annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+			"input": {"type":"object","properties":{"workspace":{"type":"string","description":"Workspace id or name. Needed only when the connection reaches more than one.","maxLength":100}},"additionalProperties":false}
+		},
+		{
+			"name": "cstate_care", "title": "What the software needs", "group": "status", "right": "status:read", "doors": ["local"],
+			"description": "Reads the care list, sorted by date: certificates and domains that end, bills that grew, disks that fill, backups that nobody tested, and dates that a person wrote down.",
+			"annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+			"input": {"type":"object","properties":{"days":{"type":"integer","minimum":1,"maximum":400,"description":"How far to look. Default 30."},"workspace":{"type":"string","description":"Workspace id or name. Needed only when the connection reaches more than one.","maxLength":100}},"additionalProperties":false}
+		},
+		{
+			"name": "cstate_monitor_add", "title": "Add a monitor", "group": "monitors", "right": "monitors:write", "doors": ["local","cloud"],
+			"description": "Adds a monitor for a website, a port, a domain, a certificate or a job. It starts to check at once. When this connection may not change monitors, the change waits until a person approves it in cState.",
+			"annotations": {"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":true},
+			"input": {"type":"object","properties":{"name":{"type":"string","description":"The name that people see.","minLength":1,"maxLength":200},"address":{"type":"string","description":"https://example.com, db.example.com:5432 or a host name. Leave it out for a job that sends a signal.","maxLength":2000},"type":{"type":"string","enum":["http","api","tcp","udp","ping","dns","ssl","heartbeat","mcp"],"description":"The address tells the type when it is left out. mcp watches an MCP server: it must answer, and people hear when its tools change."},"every_seconds":{"type":"integer","minimum":10,"maximum":604800,"description":"Seconds between two checks, or between two signals of a job."},"contains":{"type":"string","description":"Text that the page must contain. For http and api.","maxLength":500},"dns_record":{"type":"string","enum":["A","AAAA","MX","TXT","CNAME","NS","SRV","PTR","SOA","CAA"],"description":"For dns. Default A."},"reason":{"type":"string","description":"Why the change is needed. The person reads it next to the change.","maxLength":1000},"wait_seconds":{"type":"integer","minimum":1,"maximum":3600,"description":"Seconds to wait for the person. After that the answer is pending, and the request stays open. Default 600 on a computer, and 25 through cState Cloud."},"workspace":{"type":"string","description":"Workspace id or name. Needed only when the connection reaches more than one.","maxLength":100}},"additionalProperties":false,"required":["name"]}
+		},
+		{
+			"name": "cstate_monitor_update", "title": "Change a monitor", "group": "monitors", "right": "monitors:write", "doors": ["local","cloud"],
+			"description": "Changes the name, the address, the time between checks or the expected text of a monitor. Fields that are left out stay as they are. When this connection may not change monitors, the change waits until a person approves it in cState.",
+			"annotations": {"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":true},
+			"input": {"type":"object","properties":{"id":{"type":"string","description":"Monitor id from cstate_monitors_list.","minLength":1,"maxLength":80},"name":{"type":"string","description":"New name.","minLength":1,"maxLength":200},"address":{"type":"string","description":"https://example.com, db.example.com:5432 or a host name. Leave it out for a job that sends a signal.","maxLength":2000},"every_seconds":{"type":"integer","minimum":10,"maximum":604800,"description":"Seconds between two checks, or between two signals of a job."},"contains":{"type":"string","description":"Text that the page must contain. Empty removes the rule.","maxLength":500},"reason":{"type":"string","description":"Why the change is needed. The person reads it next to the change.","maxLength":1000},"wait_seconds":{"type":"integer","minimum":1,"maximum":3600,"description":"Seconds to wait for the person. After that the answer is pending, and the request stays open. Default 600 on a computer, and 25 through cState Cloud."},"workspace":{"type":"string","description":"Workspace id or name. Needed only when the connection reaches more than one.","maxLength":100}},"additionalProperties":false,"required":["id"]}
+		},
+		{
+			"name": "cstate_monitor_pause", "title": "Pause a monitor", "group": "monitors", "right": "monitors:write", "doors": ["local","cloud"],
+			"description": "Pauses a monitor. While it is paused, nothing is checked and nobody hears about a failure. When this connection may not change monitors, the change waits until a person approves it in cState.",
+			"annotations": {"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false},
+			"input": {"type":"object","properties":{"id":{"type":"string","description":"Monitor id from cstate_monitors_list.","minLength":1,"maxLength":80},"reason":{"type":"string","description":"Why the change is needed. The person reads it next to the change.","maxLength":1000},"wait_seconds":{"type":"integer","minimum":1,"maximum":3600,"description":"Seconds to wait for the person. After that the answer is pending, and the request stays open. Default 600 on a computer, and 25 through cState Cloud."},"workspace":{"type":"string","description":"Workspace id or name. Needed only when the connection reaches more than one.","maxLength":100}},"additionalProperties":false,"required":["id"]}
+		},
+		{
+			"name": "cstate_monitor_resume", "title": "Resume a monitor", "group": "monitors", "right": "monitors:write", "doors": ["local","cloud"],
+			"description": "Starts a paused monitor again. When this connection may not change monitors, the change waits until a person approves it in cState.",
+			"annotations": {"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+			"input": {"type":"object","properties":{"id":{"type":"string","description":"Monitor id from cstate_monitors_list.","minLength":1,"maxLength":80},"reason":{"type":"string","description":"Why the change is needed. The person reads it next to the change.","maxLength":1000},"wait_seconds":{"type":"integer","minimum":1,"maximum":3600,"description":"Seconds to wait for the person. After that the answer is pending, and the request stays open. Default 600 on a computer, and 25 through cState Cloud."},"workspace":{"type":"string","description":"Workspace id or name. Needed only when the connection reaches more than one.","maxLength":100}},"additionalProperties":false,"required":["id"]}
+		},
+		{
+			"name": "cstate_monitor_run", "title": "Check a monitor now", "group": "monitors", "right": "monitors:write", "doors": ["local","cloud"],
+			"description": "Checks one monitor now and returns what it found.",
+			"annotations": {"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true},
+			"input": {"type":"object","properties":{"id":{"type":"string","description":"Monitor id from cstate_monitors_list.","minLength":1,"maxLength":80},"workspace":{"type":"string","description":"Workspace id or name. Needed only when the connection reaches more than one.","maxLength":100}},"additionalProperties":false,"required":["id"]}
+		},
+		{
+			"name": "cstate_quiet_start", "title": "Start a quiet time", "group": "monitors", "right": "monitors:write", "doors": ["local","cloud"],
+			"description": "Holds back alerts and automatic posts for some monitors, or for all of them, while somebody works on them. It ends by itself. When this connection may not change monitors, the change waits until a person approves it in cState.",
+			"annotations": {"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":false},
+			"input": {"type":"object","properties":{"monitors":{"type":"array","items":{"type":"string","maxLength":200},"maxItems":100,"description":"Ids or names of monitors, or the name of a project. Leave it out for all."},"minutes":{"type":"integer","minimum":1,"maximum":1440,"description":"How long. Default 30."},"reason":{"type":"string","description":"Why the change is needed. The person reads it next to the change.","maxLength":1000},"wait_seconds":{"type":"integer","minimum":1,"maximum":3600,"description":"Seconds to wait for the person. After that the answer is pending, and the request stays open. Default 600 on a computer, and 25 through cState Cloud."},"workspace":{"type":"string","description":"Workspace id or name. Needed only when the connection reaches more than one.","maxLength":100}},"additionalProperties":false}
+		},
+		{
+			"name": "cstate_quiet_end", "title": "End a quiet time", "group": "monitors", "right": "monitors:write", "doors": ["local","cloud"],
+			"description": "Ends a quiet time early and lists what is still down. When this connection may not change monitors, the change waits until a person approves it in cState.",
+			"annotations": {"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+			"input": {"type":"object","properties":{"id":{"type":"string","description":"Quiet time id from cstate_quiet_start.","minLength":1,"maxLength":80},"wait_seconds":{"type":"integer","minimum":1,"maximum":3600,"description":"Seconds to wait for the person. After that the answer is pending, and the request stays open. Default 600 on a computer, and 25 through cState Cloud."},"workspace":{"type":"string","description":"Workspace id or name. Needed only when the connection reaches more than one.","maxLength":100}},"additionalProperties":false,"required":["id"]}
+		},
+		{
+			"name": "cstate_incident_preview", "title": "Preview a post", "group": "posts", "right": "posts:propose", "doors": ["local","cloud"],
+			"description": "Checks a post for the status page and shows how it will read, with the components that do not exist. Saves nothing and publishes nothing.",
+			"annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+			"input": {"type":"object","properties":{"title":{"type":"string","description":"The title that visitors read.","minLength":1,"maxLength":200},"kind":{"type":"string","enum":["incident","maintenance","announcement"],"description":"Default incident."},"severity":{"type":"string","enum":["notice","disrupted","down"],"description":"notice: people should know. disrupted: works in part. down: does not work."},"affected":{"type":"array","items":{"type":"string","maxLength":200},"maxItems":100,"description":"Names of components."},"body":{"type":"string","description":"The text in Markdown.","maxLength":3000},"works":{"type":"string","description":"What still works.","maxLength":1000},"broken":{"type":"string","description":"What does not work.","maxLength":1000},"workaround":{"type":"string","description":"What people can do now.","maxLength":1000},"next_update":{"type":"string","description":"When the next update comes, as an ISO 8601 time.","maxLength":40},"starts_at":{"type":"string","description":"Start of a maintenance, as an ISO 8601 time.","maxLength":40},"ends_at":{"type":"string","description":"End of a maintenance, as an ISO 8601 time.","maxLength":40},"workspace":{"type":"string","description":"Workspace id or name. Needed only when the connection reaches more than one.","maxLength":100}},"additionalProperties":false,"required":["title"]}
+		},
+		{
+			"name": "cstate_incident_propose", "title": "Prepare a post for approval", "group": "posts", "right": "posts:propose", "doors": ["local","cloud"],
+			"description": "Prepares an incident, a maintenance or an announcement. A person reads the whole text in cState, and cState publishes it only after the person approves it.",
+			"annotations": {"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":true},
+			"input": {"type":"object","properties":{"title":{"type":"string","description":"The title that visitors read.","minLength":1,"maxLength":200},"kind":{"type":"string","enum":["incident","maintenance","announcement"],"description":"Default incident."},"severity":{"type":"string","enum":["notice","disrupted","down"],"description":"notice: people should know. disrupted: works in part. down: does not work."},"affected":{"type":"array","items":{"type":"string","maxLength":200},"maxItems":100,"description":"Names of components."},"body":{"type":"string","description":"The text in Markdown.","maxLength":3000},"works":{"type":"string","description":"What still works.","maxLength":1000},"broken":{"type":"string","description":"What does not work.","maxLength":1000},"workaround":{"type":"string","description":"What people can do now.","maxLength":1000},"next_update":{"type":"string","description":"When the next update comes, as an ISO 8601 time.","maxLength":40},"starts_at":{"type":"string","description":"Start of a maintenance, as an ISO 8601 time.","maxLength":40},"ends_at":{"type":"string","description":"End of a maintenance, as an ISO 8601 time.","maxLength":40},"reason":{"type":"string","description":"Why the change is needed. The person reads it next to the change.","maxLength":1000},"wait_seconds":{"type":"integer","minimum":1,"maximum":3600,"description":"Seconds to wait for the person. After that the answer is pending, and the request stays open. Default 600 on a computer, and 25 through cState Cloud."},"workspace":{"type":"string","description":"Workspace id or name. Needed only when the connection reaches more than one.","maxLength":100}},"additionalProperties":false,"required":["title"]}
+		},
+		{
+			"name": "cstate_incident_update_propose", "title": "Prepare an update for approval", "group": "posts", "right": "posts:propose", "doors": ["local","cloud"],
+			"description": "Prepares a new paragraph for an incident, or its end. cState publishes it only after a person approves it. When the incident changed in the meantime, nothing is published.",
+			"annotations": {"readOnlyHint":false,"destructiveHint":true,"idempotentHint":false,"openWorldHint":true},
+			"input": {"type":"object","properties":{"id":{"type":"string","description":"Incident id.","minLength":1,"maxLength":120},"message":{"type":"string","description":"The new paragraph in Markdown.","minLength":1,"maxLength":2000},"resolves":{"type":"boolean","description":"True when the incident is over."},"severity":{"type":"string","enum":["notice","disrupted","down"],"description":"notice: people should know. disrupted: works in part. down: does not work."},"next_update":{"type":"string","description":"When the next update comes, as an ISO 8601 time.","maxLength":40},"reason":{"type":"string","description":"Why the change is needed. The person reads it next to the change.","maxLength":1000},"wait_seconds":{"type":"integer","minimum":1,"maximum":3600,"description":"Seconds to wait for the person. After that the answer is pending, and the request stays open. Default 600 on a computer, and 25 through cState Cloud."},"workspace":{"type":"string","description":"Workspace id or name. Needed only when the connection reaches more than one.","maxLength":100}},"additionalProperties":false,"required":["id","message"]}
+		},
+		{
+			"name": "cstate_prompts_search", "title": "Search prompts", "group": "library", "right": "library:read", "doors": ["local","cloud"],
+			"description": "Searches the saved prompts of the user, and those of the workspace through cState Cloud, by words in the title, the labels or the text. Without words it lists them.",
+			"annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+			"input": {"type":"object","properties":{"query":{"type":"string","description":"Words to look for.","maxLength":200},"limit":{"type":"integer","minimum":1,"maximum":50,"description":"Rows in one answer. Default 20."},"cursor":{"type":"string","description":"next_cursor of the previous answer.","maxLength":40}},"additionalProperties":false}
+		},
+		{
+			"name": "cstate_prompt_get", "title": "Read a prompt", "group": "library", "right": "library:read", "doors": ["local","cloud"],
+			"description": "Reads the full text of one saved prompt.",
+			"annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+			"input": {"type":"object","properties":{"id":{"type":"string","description":"Prompt id from cstate_prompts_search.","minLength":1,"maxLength":80}},"additionalProperties":false,"required":["id"]}
+		},
+		{
+			"name": "cstate_prompt_save", "title": "Save a prompt", "group": "library", "right": "library:write", "doors": ["local","cloud"],
+			"description": "Saves a new prompt to the own library of the user. On a computer, the user approves it first. It changes no other prompt.",
+			"annotations": {"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false},
+			"input": {"type":"object","properties":{"title":{"type":"string","description":"Title.","minLength":1,"maxLength":200},"text":{"type":"string","description":"The prompt.","minLength":1,"maxLength":20000},"labels":{"type":"array","items":{"type":"string","maxLength":200},"maxItems":20,"description":"Labels."},"wait_seconds":{"type":"integer","minimum":1,"maximum":3600,"description":"Seconds to wait for the person. After that the answer is pending, and the request stays open. Default 600 on a computer, and 25 through cState Cloud."}},"additionalProperties":false,"required":["title","text"]}
+		},
+		{
+			"name": "cstate_list_skills", "title": "List cState skills", "group": "library", "right": "library:read", "doors": ["local","cloud"],
+			"description": "Lists the skills (runbooks) that this cState holds: slug, name, description, category, and the systems that each skill is for. An empty list of systems means every system.",
+			"annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+			"input": {"type":"object","properties":{"workspace":{"type":"string","description":"Workspace id or name. Needed only when the connection reaches more than one.","maxLength":100}},"additionalProperties":false}
+		},
+		{
+			"name": "cstate_get_skill", "title": "Read a cState skill", "group": "library", "right": "library:read", "doors": ["local","cloud"],
+			"description": "Reads one skill: the text of SKILL.md first, then each other file of the skill.",
+			"annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+			"input": {"type":"object","properties":{"slug":{"type":"string","description":"The skill slug from cstate_list_skills.","pattern":"^[a-z0-9][a-z0-9-]{0,63}$"},"workspace":{"type":"string","description":"Workspace id or name. Needed only when the connection reaches more than one.","maxLength":100}},"additionalProperties":false,"required":["slug"]}
+		},
+		{
+			"name": "cstate_search_skills", "title": "Search agent skills", "group": "library", "right": "library:read", "doors": ["local"],
+			"description": "Searches the public catalogue of skills.sh and the skills of this cState by words. Each result has its origin and an install command, or null when the maker is not official and the skill has scripts or goes online. The words are sent to skills.sh.",
+			"annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":true},
+			"input": {"type":"object","properties":{"query":{"type":"string","description":"Words to search for, for example \"postgres backup\".","minLength":1,"maxLength":200},"limit":{"type":"integer","minimum":1,"maximum":50,"description":"Results from each place. Default 10."}},"additionalProperties":false,"required":["query"]}
+		},
+		{
+			"name": "cstate_devices_list", "title": "List devices", "group": "devices", "right": "devices:read", "doors": ["cloud"],
+			"description": "Lists the Macs, phones and servers of the user with their state: battery, load, temperature, storage, and when they were last seen.",
+			"annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+			"input": {"type":"object","properties":{"workspace":{"type":"string","description":"Workspace id or name. Needed only when the connection reaches more than one.","maxLength":100}},"additionalProperties":false}
+		},
+		{
+			"name": "cstate_mac_keep_awake", "title": "Keep a Mac awake", "group": "devices", "right": "devices:control", "doors": ["cloud"],
+			"description": "Keeps a Mac of the user awake for some time, or lets it sleep again.",
+			"annotations": {"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+			"input": {"type":"object","properties":{"device":{"type":"string","description":"Device id from cstate_devices_list.","minLength":1,"maxLength":100},"minutes":{"type":"integer","minimum":0,"maximum":1440,"description":"How long. 0 lets it sleep again. Default 60."}},"additionalProperties":false,"required":["device"]}
+		},
+		{
+			"name": "cstate_send_to_phone", "title": "Send a link or a text to the phone", "group": "devices", "right": "devices:control", "doors": ["cloud"],
+			"description": "Sends a link or a short text to a phone of the user. The user opens it from a notification.",
+			"annotations": {"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false},
+			"input": {"type":"object","properties":{"text":{"type":"string","description":"A web address or a text.","minLength":1,"maxLength":2000},"device":{"type":"string","description":"Device id. Leave it out when there is one phone.","maxLength":100}},"additionalProperties":false,"required":["text"]}
+		},
+		{
+			"name": "cstate_how_it_runs", "title": "How a project runs", "group": "project", "right": null, "doors": ["local"],
+			"description": "Reads how a project on this computer runs: commands, deploy, planned jobs, checks, the notes of its owner, and the names of its logins without their values.",
+			"annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+			"input": {"type":"object","properties":{"folder":{"type":"string","description":"The absolute path of the top folder of the project.","minLength":1,"maxLength":1000}},"additionalProperties":false,"required":["folder"]}
+		},
+		{
+			"name": "cstate_security_status", "title": "Read cState Security status", "group": "security", "right": "security:read", "doors": ["local"],
+			"description": "Reads the security overview: open findings by severity, findings that are not confirmed yet, scans that run now, and what the AI scans cost this month.",
+			"annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+			"input": {"type":"object","properties":{},"additionalProperties":false}
+		},
+		{
+			"name": "cstate_security_findings", "title": "List security findings", "group": "security", "right": "security:read", "doors": ["local"],
+			"description": "Lists security findings, worst first: known problems in packages, secrets, risky code, and vulnerabilities that AI confirmed. plausible means not confirmed yet. not_used means that the code does not seem to use the package.",
+			"annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+			"input": {"type":"object","properties":{"repo":{"type":"string","minLength":1,"maxLength":100,"description":"Repository id or name."},"severity":{"type":"string","enum":["critical","high","medium","low","info"]},"kind":{"type":"string","enum":["advisory","secret","pattern","ai","import","server","surface","supplier","pentest"]},"state":{"type":"string","enum":["open","fixed","dismissed","snoozed","all"],"description":"Default open."},"verdict":{"type":"string","enum":["confirmed","plausible"]},"reachability":{"type":"string","enum":["used","not_used","unknown"]},"limit":{"type":"integer","minimum":1,"maximum":50,"description":"Findings in one answer. Default 20."},"cursor":{"type":"string","maxLength":40,"description":"next_cursor of the previous answer."}},"additionalProperties":false}
+		},
+		{
+			"name": "cstate_security_finding", "title": "Read one security finding", "group": "security", "right": "security:read", "doors": ["local"],
+			"description": "Reads one finding in full: where it is, the code around it with secrets hidden, how it was confirmed, the suggested fix and the history.",
+			"annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+			"input": {"type":"object","properties":{"id":{"type":"string","description":"Finding id, for example fnd-1a2b3c4d5e6f.","minLength":1,"maxLength":80}},"additionalProperties":false,"required":["id"]}
+		},
+		{
+			"name": "cstate_security_scan_start", "title": "Start a security scan", "group": "security", "right": null, "doors": ["local"],
+			"description": "Starts a scan of one repository. advisory checks the stored packages against known problems and uses no AI. full and incremental read the code and can cost AI budget, up to the caps of the owner. Needs an admin token.",
+			"annotations": {"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":true},
+			"input": {"type":"object","properties":{"repo":{"type":"string","minLength":1,"maxLength":100,"description":"Repository id or name."},"kind":{"type":"string","enum":["full","incremental","advisory"],"description":"Default advisory."},"batch":{"type":"boolean","description":"Half-price batch mode for the AI steps. Results take up to 24 hours."},"wait_seconds":{"type":"integer","minimum":1,"maximum":600,"description":"Seconds to wait for the end of the scan. Default: do not wait."}},"additionalProperties":false,"required":["repo"]}
+		},
+		{
+			"name": "cstate_security_finding_dismiss", "title": "Dismiss a security finding", "group": "security", "right": null, "doors": ["local"],
+			"description": "Dismisses one finding with a reason. A person can open it again.",
+			"annotations": {"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false},
+			"input": {"type":"object","properties":{"id":{"type":"string","description":"Finding id, for example fnd-1a2b3c4d5e6f.","minLength":1,"maxLength":80},"reason":{"type":"string","description":"Why the finding is dismissed.","minLength":3,"maxLength":300}},"additionalProperties":false,"required":["id","reason"]}
+		},
+		{
+			"name": "cstate_security_finding_fix_diff", "title": "Get a suggested fix", "group": "security", "right": null, "doors": ["local"],
+			"description": "Returns a suggested patch for one finding as a unified diff. It changes nothing. It costs a small amount on the AI key of the owner and needs an admin token.",
+			"annotations": {"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":true},
+			"input": {"type":"object","properties":{"id":{"type":"string","description":"Finding id, for example fnd-1a2b3c4d5e6f.","minLength":1,"maxLength":80}},"additionalProperties":false,"required":["id"]}
+		}
+	]
+}

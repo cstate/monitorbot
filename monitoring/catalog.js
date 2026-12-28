@@ -17,18 +17,18 @@ export function metadataHost(value) {
 const hostOf = value => typeof value === 'string' && /^https?:/i.test(value) && URL.canParse(value) ? new URL(value).hostname : value;
 // True when a check would connect to a link-local or metadata address that its definition names.
 export function metadataTarget(site) {
-  const hosts = ['http', 'api'].includes(site.type) ? [hostOf(site.url)] : site.type === 'dns' ? (site.dnsConfig?.servers || []).map(server => String(server).replace(/^\[([^\]]+)\](?::\d+)?$/, '$1').replace(/^([\d.]+):\d+$/, '$1'))
+  const hosts = ['http', 'api', 'mcp'].includes(site.type) ? [hostOf(site.url)] : site.type === 'dns' ? (site.dnsConfig?.servers || []).map(server => String(server).replace(/^\[([^\]]+)\](?::\d+)?$/, '$1').replace(/^([\d.]+):\d+$/, '$1'))
     : site.type === 'heartbeat' ? [] : [hostOf(site.host), hostOf(site.url)];
   return hosts.some(host => host && metadataHost(host));
 }
 // The target of a check: the origin of an HTTP check, the host and the port of the others.
-export const targetOf = site => ['http', 'api'].includes(site.type) ? (URL.canParse(site.url) ? new URL(site.url).origin : String(site.url))
+export const targetOf = site => ['http', 'api', 'mcp'].includes(site.type) ? (URL.canParse(site.url) ? new URL(site.url).origin : String(site.url))
   : JSON.stringify([site.host, site.url, site.portConfig?.port, site.udpConfig?.port, site.dnsConfig?.host, site.dnsConfig?.servers]);
 
-export const monitorTypes = ['http', 'api', 'heartbeat', 'ping', 'tcp', 'udp', 'dns', 'ssl'];
+export const monitorTypes = ['http', 'api', 'heartbeat', 'ping', 'tcp', 'udp', 'dns', 'ssl', 'mcp'];
 export const groups = [['http', 'httpMonitor', 'urls'], ['ssl', 'sslMonitor', 'sites'],
   ['dns', 'dnsMonitor', 'sites'], ['port', 'portMonitor', 'sites'], ['ping', 'pingMonitor', 'sites'],
-  ['api', 'apiMonitor', 'sites'], ['udp', 'udpMonitor', 'sites'], ['heartbeat', 'heartbeatMonitor', 'sites']];
+  ['api', 'apiMonitor', 'sites'], ['udp', 'udpMonitor', 'sites'], ['heartbeat', 'heartbeatMonitor', 'sites'], ['mcp', 'mcpMonitor', 'sites']];
 export function validateMonitor(input) {
   const site = structuredClone(input);
   requireValue(site && typeof site === 'object' && !Array.isArray(site), 'Expected a monitor.');
@@ -51,7 +51,7 @@ export function validateMonitor(input) {
   }
   if (site.interval !== undefined) requireValue(Number.isFinite(site.interval) && site.interval >= 1000, 'Monitor interval is in milliseconds, at least 1000.');
   if (site.timeout !== undefined) requireValue(Number.isFinite(site.timeout) && site.timeout > 0 && site.timeout <= 300000, 'Invalid timeout.');
-  if (['http', 'api'].includes(site.type)) {
+  if (['http', 'api', 'mcp'].includes(site.type)) {
     let url; try { url = new URL(site.url); } catch { /* report below */ }
     requireValue(url && ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password, 'Use an HTTP(S) URL without embedded credentials.');
     requireValue(['GET','HEAD','POST','PUT','PATCH','DELETE','OPTIONS'].includes((site.method || 'GET').toUpperCase()), 'Unsupported HTTP method.');

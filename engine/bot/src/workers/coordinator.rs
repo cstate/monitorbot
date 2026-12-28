@@ -164,7 +164,7 @@ impl WorkerCoordinator {
         Ok(V::Undefined)
     }
     pub async fn receive(&self, worker: &V, input: &V) -> Result<V> {
-        const FIELDS: [&str; 9] = ["assignmentId", "monitorId", "workerId", "sampledAt", "ok", "latencyMs", "reason", "severity", "diagnostics"];
+        const FIELDS: [&str; 10] = ["assignmentId", "monitorId", "workerId", "sampledAt", "ok", "latencyMs", "reason", "severity", "diagnostics", "tools"];
         const CHANGED: &str = "Monitor definition changed; discard this result and request a new assignment.";
         let _turn = self.tail.lock().await;
         need!(input.is_object() && input.keys().iter().all(|key| FIELDS.contains(&&**key)), "Unexpected worker result fields.");
@@ -190,6 +190,12 @@ impl WorkerCoordinator {
             let result = obj! { "ok": ok, "latencyMs": latency, "reason": reason, "at": at, "workerId": &id, "location": worker.get("location"), "assignmentId": job.get("id") };
             if severity.truthy() {
                 result.set("severity", severity);
+            }
+            let tools = input.get("tools");
+            if !tools.is_undefined() {
+                let fits = tools.is_obj() && tools.len() <= 500 && tools.entries().iter().all(|(name, print)| re!(r"^[\w./:?-]{1,64}$").test(&**name) && re!("^[0-9a-f]{16}$").test(print.text()));
+                need!(monitor.get("type") == "mcp" && fits, "Invalid list of tools.");
+                result.set("tools", tools);
             }
             let diagnostics = input.get("diagnostics");
             if diagnostics.truthy() {

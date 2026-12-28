@@ -227,6 +227,7 @@ impl Engine {
             match self.missed(&site, beat.as_ref(), at) { None => { self.finish(id, at, interval(&site)); return None; } Some(result) => (result, None, false) }
         } else {
             let o = self.checker.run(&site).await;
+            if let Some(tools) = &o.tools && let Err(Refusal(_, text)) = self.watch_tools(&site, tools) { eprintln!("{id}: {text}"); }
             (o.result, o.latency, o.offline)
         };
         if offline {
@@ -264,6 +265,21 @@ impl Engine {
         let told = match change { Some(true) => self.went_down(&site, &sample, true), Some(false) => self.came_back(&site, &sample), None => Ok(()) };
         if let Err(Refusal(_, text)) = told { eprintln!("{id}: {text}"); }
         Some(sample)
+    }
+    /// An MCP server that suddenly gives other tools can be an attack. It still works, so people get an alert and it does not count as down.
+    fn watch_tools(&self, site: &Value, tools: &monitorbot::mcp_tools::Tools) -> Result<(), Refusal> {
+        let id = site["id"].as_str().unwrap_or("");
+        let key = format!("mcp-tools:{id}");
+        let known: Option<Value> = self.store.meta(&key)?.and_then(|text| serde_json::from_str(&text).ok()).filter(|k: &Value| k["url"] == site["url"]);
+        // Without a stored list there is nothing to compare: the first list counts as good.
+        if let Some(old) = known {
+            let old = serde_json::from_value(old["tools"].clone()).unwrap_or_default();
+            let Some(changes) = monitorbot::mcp_tools::changes(&old, tools) else { return Ok(()) };
+            let name: String = site["name"].as_str().unwrap_or("").chars().take(150).collect();
+            self.raise(json!({ "title": format!("{name}: the tools changed"), "message": changes, "level": "normal", "source": "cState Monitor", "monitorId": id, "space": site["space"] }))?;
+        }
+        self.store.set_meta(&key, &json!({ "url": site["url"], "tools": tools }).to_string())?;
+        Ok(())
     }
     /// A monitor that this one depends on fails. Then this one says nothing: one cause gives one alert.
     fn hold(&self, id: &str, at: i64) -> bool {

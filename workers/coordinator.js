@@ -1,6 +1,6 @@
 import {randomUUID,createHash,timingSafeEqual} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
-import {requireValue} from '../api/errors.js';import {recordSections} from '../api/records.js';import {captureResponse,redactText,requestSecrets} from '../monitoring/diagnostics.js';
+import {requireValue} from '../api/errors.js';import {isToolList} from '../monitors/mcpTools.js';import {recordSections} from '../api/records.js';import {captureResponse,redactText,requestSecrets} from '../monitoring/diagnostics.js';
 const hash=x=>createHash('sha256').update(String(x)).digest();
 const assignmentSite=site=>{const result=structuredClone(site);for(const key of ['record','outputMode','description','workers','publish'])delete result[key];return result;};
 export class WorkerCoordinator{
@@ -27,7 +27,7 @@ export class WorkerCoordinator{
   }
  });return job?{assignment:{id:job.id,monitorId:job.monitorId,type:job.type,site:job.site,resume:job.status==='prepared',expiresAt:new Date(job.expires).toISOString()},pollAfterMs:1000}:{assignment:null,pollAfterMs:1000};});}
  receive(worker,input){return this.serial(async()=>{
-  requireValue(input&&typeof input==='object'&&Object.keys(input).every(k=>['assignmentId','monitorId','workerId','sampledAt','ok','latencyMs','reason','severity','diagnostics'].includes(k)),'Unexpected worker result fields.');
+  requireValue(input&&typeof input==='object'&&Object.keys(input).every(k=>['assignmentId','monitorId','workerId','sampledAt','ok','latencyMs','reason','severity','diagnostics','tools'].includes(k)),'Unexpected worker result fields.');
   const job=this.data.jobs[input.assignmentId];requireValue(job&&job.workerId===worker.id&&input.workerId===worker.id&&job.monitorId===input.monitorId,'Assignment not found for this worker.',404);
   if(job.status==='done')return {accepted:true,replayed:true};
   const monitor=this.runtime.find(job.monitorId);requireValue(monitor.site.workers?.includes(worker.id)&&monitor.site.enabled!==false&&!this.store.data.paused.includes(monitor.id),'Monitor is no longer assigned/enabled.',409);
@@ -36,6 +36,7 @@ export class WorkerCoordinator{
    requireValue(job.expires>=this.now(),'Assignment expired; no observation was accepted.',409);
    const at=Date.parse(input.sampledAt);requireValue(Number.isFinite(at)&&at>=job.issuedAt-60000&&at<=this.now()+60000,'Invalid sample timestamp.');requireValue(typeof input.ok==='boolean'&&(input.latencyMs===null||Number.isFinite(input.latencyMs)&&input.latencyMs>=0&&input.latencyMs<=300000)&&[undefined,'notice'].includes(input.severity)&&!(input.ok&&input.severity),'Invalid probe result.');
    const result={ok:input.ok,latencyMs:input.latencyMs,reason:redactText(String(input.reason || '').slice(0,1000),requestSecrets(monitor.site)),at,workerId:worker.id,location:worker.location,assignmentId:job.id,...(input.severity?{severity:input.severity}:{})};
+   if(input.tools!==undefined){requireValue(monitor.type==='mcp'&&isToolList(input.tools),'Invalid list of tools.');result.tools=input.tools;}
    if(input.diagnostics){requireValue(Number.isInteger(input.diagnostics.statusCode)&&input.diagnostics.statusCode>=100&&input.diagnostics.statusCode<=599,'Invalid HTTP diagnostics.');result.diagnostics=captureResponse(monitor.site,{status:input.diagnostics.statusCode,headers:input.diagnostics.headers || {},data:input.diagnostics.body || ''});}
    const plan=this.plan(monitor,job,result);
    await this.save(()=>{requireValue(this.currentAssignment(job),'Monitor definition changed; discard this result and request a new assignment.',409);Object.assign(job,{result,...plan,preparedAt:this.now(),status:'prepared'});});

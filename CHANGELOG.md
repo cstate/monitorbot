@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- New kind of monitor: `mcp`, for an MCP server that AI apps use. It must answer and give its list of tools. When a tool is new, gone or has another text, you get an alert, because a changed text can give an AI app new instructions. The old and the new protocol work. Without a sign-in, a server that asks for one counts as up.
+- New in the engine: `cstate-monitor mcp` gives AI apps on this computer 26 tools, and `cstate-monitor connect claude-code` adds it to an AI app. Neither needs Node. See [engine/README.md](engine/README.md#access-for-agents).
+- New in the engine: access for agents. An AI app gets its own token (`cse_…`) with rights. A change without the right waits, and you approve it in the app or with a tap. The history says who did something and through which app. See [engine/README.md](engine/README.md#access-for-agents).
 - New in the engine: your own iPhone can control the computer that it runs on. A terminal that goes on when the phone is away, the sites on localhost, and on a Mac the screen, control and actions. Everything is off until you allow it for a device: `cstate-monitor remote allow <device>`. See [docs/live.md](docs/live.md).
 - New: a device remembers the Tailscale address of another device, and an invitation carries it. So the two connect directly from everywhere, also without a relay.
 - New: a relay of cState for devices that cannot connect directly. See [docs/relay.md](docs/relay.md).

@@ -9586,7 +9586,8 @@
               "tcp",
               "udp",
               "dns",
-              "ssl"
+              "ssl",
+              "mcp"
             ]
           },
           "enabled": {
@@ -9755,7 +9756,8 @@
               "udp",
               "dns",
               "ping",
-              "ssl"
+              "ssl",
+              "mcp"
             ]
           },
           "site": {
@@ -9791,6 +9793,15 @@
           "workerId": {
             "type": "string",
             "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+          },
+          "tools": {
+            "type": "object",
+            "description": "Only for a monitor of the type mcp: the name of each tool with a print of its texts, so the server sees a change.",
+            "maxProperties": 500,
+            "additionalProperties": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{16}$"
+            }
           },
           "sampledAt": {
             "type": "string",

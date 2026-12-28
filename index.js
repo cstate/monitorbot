@@ -3,6 +3,7 @@ import config from './config/config.js';
 import apiConfig from './config/api.js';
 import httpMonitor from './monitors/httpMonitor.js';
 import sslMonitor from './monitors/sslMonitor.js';
+import mcpMonitor from './monitors/mcpMonitor.js';
 import dnsMonitor from './monitors/dnsMonitor.js';
 import portMonitor from './monitors/portMonitor.js';
 import pingMonitor from './monitors/pingMonitor.js';
@@ -76,11 +77,11 @@ const coordination=new Coordination({store,records,oncall});
 const maintenance=new Maintenance({store,records,events});
 const slack=new SlackApp({store,records,oncall,coordination,maintenance,config:apiConfig.slack});
 const cycleTypes = { http: 'http-status', api: 'api-response', ssl: 'ssl-certificate', dns: 'dns-resolution',
-  tcp: 'port-connectivity', port: 'port-connectivity', ping: 'ping', udp: 'udp-response' };
-const runtime = new MonitorRuntime({ config, store, events, oncall, checkEnv: apiConfig.checkEnv,
+  tcp: 'port-connectivity', port: 'port-connectivity', ping: 'ping', udp: 'udp-response', mcp: 'mcp-server' };
+const runtime = new MonitorRuntime({ config, store, events, oncall, alerts, checkEnv: apiConfig.checkEnv,
   hasOpenLocalCycle: monitor => new IncidentManager({ config, stateDirectory: store.directory }).hasOpenCycle(cycleTypes[monitor.type], monitor.site), checks: {
   http: httpMonitor, api: apiMonitor, udp: udpMonitor, tcp: portMonitor,
-  ssl: sslMonitor, dns: dnsMonitor, port: portMonitor, ping: pingMonitor,
+  ssl: sslMonitor, dns: dnsMonitor, port: portMonitor, ping: pingMonitor, mcp: mcpMonitor,
 } });
 const workers=new WorkerCoordinator({store,runtime,records,workers:apiConfig.workers});
 const confirm=new Confirm({store,asks,records,runtime});

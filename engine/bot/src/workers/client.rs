@@ -1,6 +1,6 @@
 use crate::{monitors, prelude::*};
 
-const TYPES: [&str; 8] = ["http", "api", "dns", "tcp", "port", "ping", "udp", "ssl"];
+const TYPES: [&str; 9] = ["http", "api", "dns", "tcp", "port", "ping", "udp", "ssl", "mcp"];
 
 /// Asks the coordinator for one check, runs it and sends the result.
 pub async fn work_once(base_url: &str, token: &str, id: &str) -> Result<V> {
@@ -42,6 +42,9 @@ pub async fn work_once(base_url: &str, token: &str, id: &str) -> Result<V> {
     }
     if result.get("diagnostics").truthy() {
         answer.set("diagnostics", result.get("diagnostics"));
+    }
+    if result.get("tools").truthy() {
+        answer.set("tools", result.get("tools"));
     }
     request("results", Some(answer)).await
 }

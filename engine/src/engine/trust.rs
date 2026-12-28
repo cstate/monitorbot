@@ -303,7 +303,7 @@ impl Engine {
     pub async fn survive(&self, page: &str) -> Result<Value, Refusal> {
         let host = |u: &str| url::Url::parse(u).ok().and_then(|u| u.host_str().map(str::to_lowercase));
         let page_host = host(page).ok_or_else(|| Refusal(400, "Add the address of the status page, with https://.".into()))?;
-        let hosts: BTreeSet<String> = { let states = self.states(); states.values().filter(|s| ["http", "api"].contains(&s.site["type"].as_str().unwrap_or(""))).filter_map(|s| host(s.site["url"].as_str()?)).filter(|h| *h != page_host && h.contains('.') && h.parse::<std::net::IpAddr>().is_err()).take(20).collect() };
+        let hosts: BTreeSet<String> = { let states = self.states(); states.values().filter(|s| ["http", "api", "mcp"].contains(&s.site["type"].as_str().unwrap_or(""))).filter_map(|s| host(s.site["url"].as_str()?)).filter(|h| *h != page_host && h.contains('.') && h.parse::<std::net::IpAddr>().is_err()).take(20).collect() };
         let look = async |h: String| {
             let domain = domain_of(&h);
             let (names, places) = tokio::join!(self.checker.records(&domain, "NS"), self.checker.records(&h, "A"));

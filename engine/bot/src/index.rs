@@ -96,7 +96,7 @@ async fn start() -> Result<i32> {
     let coordination = Coordination::new(store.clone(), records.clone(), oncall.clone());
     let maintenance = Maintenance::new(store.clone(), records.clone(), events.clone());
     let slack = SlackApp::new(store.clone(), records.clone(), oncall.clone(), coordination.clone(), maintenance.clone(), api.slack.clone())?;
-    let runtime = MonitorRuntime::new(settings.clone(), store.clone(), events.clone(), oncall.clone(), api.check_env.clone())?;
+    let runtime = MonitorRuntime::new(settings.clone(), store.clone(), events.clone(), oncall.clone(), alerts.clone(), api.check_env.clone())?;
     let workers = WorkerCoordinator::new(store.clone(), runtime.clone(), records.clone(), api.workers.clone())?;
     let confirm = Confirm::new(store.clone(), asks.clone(), records.clone(), runtime.clone());
     let components = ComponentService::new(store.clone(), runtime.clone(), Deployer::new()?, dry_run);

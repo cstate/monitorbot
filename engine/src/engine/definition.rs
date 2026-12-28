@@ -4,7 +4,7 @@ use super::Refusal;
 use serde_json::{Value, json};
 use std::str::FromStr;
 
-pub const TYPES: [&str; 8] = ["http", "api", "heartbeat", "ping", "tcp", "udp", "dns", "ssl"];
+pub const TYPES: [&str; 9] = ["http", "api", "heartbeat", "ping", "tcp", "udp", "dns", "ssl", "mcp"];
 
 macro_rules! need { ($ok:expr, $($text:tt)*) => { if !$ok { return Err(Refusal(400, format!($($text)*))); } } }
 pub(super) use need;
@@ -44,7 +44,7 @@ pub fn validate(mut site: Value) -> Result<Value, Refusal> {
     if let Some(v) = site.get("failAfter") { need!(v.as_i64().is_some_and(|n| (1..=20).contains(&n)), "failAfter is 1 to 20 checks."); }
     let host = |site: &Value| site["host"].as_str().or(site["url"].as_str()).is_some_and(|h| !h.is_empty() && h.len() <= 255 && !h.starts_with('-') && h.bytes().all(|b| b.is_ascii_graphic()) && !h.contains('/'));
     match kind.as_str() {
-        "http" | "api" => {
+        "http" | "api" | "mcp" => {
             let url = site["url"].as_str().and_then(|u| url::Url::parse(u).ok());
             need!(url.as_ref().is_some_and(|u| ["http", "https"].contains(&u.scheme()) && u.has_host() && u.username().is_empty() && u.password().is_none()), "Use an address that starts with https:// or http://, without a password in it.");
             let method = site["method"].as_str().unwrap_or("GET").to_uppercase();

@@ -7,6 +7,9 @@ use cstate_core::net;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
+mod connect;
+mod mcp;
+
 #[derive(Parser)]
 #[command(name = "cstate-monitor", version, about = "Watches your sites, servers and jobs from this computer", disable_help_subcommand = true)]
 struct Cli {
@@ -78,6 +81,22 @@ enum Command {
     #[command(disable_help_flag = true)] Bot { #[arg(trailing_var_arg = true, allow_hyphen_values = true)] arguments: Vec<String> },
     /// Show or change what a phone can control on this computer
     Remote { #[command(subcommand)] action: Option<Remote> },
+    /// Give AI apps on this computer the tools of cState, as an MCP server. The AI app starts it. It works without Node
+    Mcp {
+        /// The name of the AI app that people see in requests and in the history
+        #[arg(long)] agent: Option<String>,
+    },
+    /// Connect an AI app on this computer to cState. Without a name it lists the apps
+    Connect {
+        /// claude-code, codex, opencode, claude or cursor
+        app: Option<String>,
+        /// Show the change and do nothing
+        #[arg(long)] dry_run: bool,
+        /// Replace another server with the name cstate
+        #[arg(long)] replace: bool,
+    },
+    /// Take the access of an AI app away
+    Disconnect { app: String, #[arg(long)] dry_run: bool },
     /// Hold one terminal
     #[command(hide = true)] Hold { id: String, #[arg(long, default_value_t = 80)] cols: u16, #[arg(long, default_value_t = 24)] rows: u16, #[arg(long)] folder: Option<String> },
     /// MonitorBot for one person on this Mac. The app starts it with a file of settings
@@ -127,7 +146,7 @@ struct Add {
     /// https://example.com, db.example.com:5432 or a host name. Leave it out for --type heartbeat
     target: Option<String>,
     #[arg(long)] name: Option<String>,
-    /// http, tcp, ping, dns, ssl, udp or heartbeat. The address tells it when you leave it out
+    /// http, tcp, ping, dns, ssl, udp, mcp or heartbeat. The address tells it when you leave it out
     #[arg(long = "type")] kind: Option<String>,
     /// Seconds between two checks, or between two signals
     #[arg(long)] every: Option<u64>,
@@ -212,6 +231,11 @@ impl Client {
         Ok(v)
     }
 }
+/// The engine of this computer when it runs. This does not start one.
+async fn local(folder: &std::path::Path) -> Result<Option<Client>> {
+    let Some(running) = files::alive(folder).await else { return Ok(None) };
+    Ok(Some(Client { base: format!("http://127.0.0.1:{}/v1", running.port), token: running.token, http: reqwest::Client::builder().no_proxy().timeout(std::time::Duration::from_secs(60)).build()? }))
+}
 async fn client(folder: &std::path::Path, at: Option<&str>) -> Result<Client> {
     // A service of the system owns its folder. The command must not start a second engine as another user.
     let running = match files::alive(folder).await { Some(r) => r, None if files::service::of_the_system(folder) => bail!("The monitor of this server is a service of the system. Run this command as root, for example with sudo."), None => files::ensure(folder).await? };
@@ -274,7 +298,7 @@ fn definition(a: &Add) -> Result<Value> {
     let every = a.every.unwrap_or(60);
     let ms = every * 1000;
     let mut v = match kind.as_str() {
-        "http" | "api" | "website" => json!({ "url": if web { target.clone() } else { format!("https://{target}") }, "interval": ms }),
+        "http" | "api" | "website" | "mcp" => json!({ "url": if web { target.clone() } else { format!("https://{target}") }, "interval": ms }),
         "tcp" | "port" => { let (h, p) = port.ok_or_else(|| anyhow!("Use host:port, such as db.example.com:5432."))?; json!({ "host": h, "portConfig": { "port": p }, "interval": ms }) }
         "udp" => { let (h, p) = port.ok_or_else(|| anyhow!("Use host:port."))?; json!({ "host": h, "udpConfig": { "port": p }, "interval": ms }) }
         "dns" => json!({ "dnsConfig": { "host": target, "recordType": "A" }, "interval": ms }),
@@ -308,6 +332,44 @@ async fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Serve(options) => return serve(folder, options).await,
         Command::Bot { .. } | Command::Desk { .. } => return Ok(()), // `main` ran it.
+        Command::Mcp { agent } => return mcp::Server::new(folder, agent, computer())?.run().await,
+        Command::Connect { app: Some(id), dry_run: true, .. } => { let change = connect::find(&id)?.plan(false)?; show(&json!({ "change": change }), &|v| println!("{}", text(&v["change"]))); return Ok(()); }
+        Command::Disconnect { app: id, dry_run: true } => { let change = connect::find(&id)?.plan(true)?; show(&json!({ "change": change }), &|v| println!("{}", text(&v["change"]))); return Ok(()); }
+        Command::Connect { app, replace, .. } => {
+            let engine = local(&folder).await?;
+            let Some(id) = app else {
+                let agents = match &engine { Some(c) => c.call("GET", "/agents", None).await.unwrap_or_default(), None => Value::Null };
+                let agents = agents["agents"].as_array().cloned().unwrap_or_default();
+                let rows = connect::apps().iter().filter(|a| a.present() || a.state() != "none").map(|a| a.row(&agents)).collect::<Result<Vec<_>>>()?;
+                show(&json!(rows), &|v| {
+                    let rows = v.as_array().cloned().unwrap_or_default();
+                    if rows.is_empty() { println!("No AI app found. cState can connect Claude Code, Codex, OpenCode, Claude and Cursor."); }
+                    table(rows.iter().map(|r| vec![text(&r["id"]), match text(&r["state"]).as_str() { "connected" if r["agent"]["ended"] == true => "access ended", "connected" => "connected", "none" => "not connected", _ => "another server has the name cstate" }.into()]).collect());
+                });
+                return Ok(());
+            };
+            let (app, now) = (connect::find(&id)?, connect::find(&id)?.state());
+            if !app.present() { bail!("{} is not on this computer.", app.name); }
+            if now == "other" && !replace { bail!("{} has another server with the name cstate. To replace it, add --replace.", app.name); }
+            // An access that a person ended comes back only here, because this is the choice of a person.
+            if let Some(c) = &engine { c.call("POST", "/agents", Some(json!({ "name": app.name, "again": true }))).await?; }
+            if now != "connected" || replace { app.add()?; }
+            if app.state() != "connected" { bail!("{} did not keep the change.", app.name); }
+            show(&json!({ "id": app.id, "state": "connected" }), &|_| println!("{} is connected. {}", app.name, if app.restart { format!("Quit {} and open it again.", app.name) } else { "New sessions can use it.".into() }));
+            return Ok(());
+        }
+        Command::Disconnect { app: id, .. } => {
+            let (app, engine) = (connect::find(&id)?, local(&folder).await?);
+            match app.state() { "other" => bail!("The server cstate in {} is not from cState, so it stays.", app.name), "connected" => app.drop()?, _ => {} }
+            // The token ends too, so a session that still runs loses its access now.
+            if let Some(c) = &engine {
+                let agents = c.call("GET", "/agents", None).await?;
+                let one = agents["agents"].as_array().into_iter().flatten().find(|a| a["endedAt"].is_null() && a["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(app.name))).map(|a| text(&a["id"]));
+                if let Some(id) = one { c.call("DELETE", &format!("/agents/{id}"), None).await?; }
+            }
+            show(&json!({ "id": app.id, "state": "none" }), &|_| println!("{} has no access to cState any more.", app.name));
+            return Ok(());
+        }
         Command::Ensure => { println!("{}", serde_json::to_string(&files::ensure(&folder).await?)?); return Ok(()); }
         Command::Hold { id, cols, rows, folder: place } => return cstate_core::engine::terminal::hold(&folder, &id, cols, rows, place).await,
         Command::Stop => { println!("{}", if files::stop(&folder).await { "The monitor stopped. Nothing is watched from this computer now." } else { "No monitor runs here." }); return Ok(()); }

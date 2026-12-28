@@ -25,7 +25,8 @@ export async function publishProbe(site, type, inspect, dependencies = {}) {
   const start = performance.now();
   let failure, diagnostics;
   try { diagnostics = await inspect(); } catch (error) { failure = redactText(failureText(error), requestSecrets(site)); diagnostics = error?.diagnostics; }
-  const result = { ok: !failure, latencyMs: Math.round(performance.now() - start), ...(failure ? { reason: failure } : {}), ...(diagnostics ? { diagnostics } : {}) };
+  const { mcpTools } = diagnostics || {};
+  const result = { ok: !failure, latencyMs: Math.round(performance.now() - start), ...(failure ? { reason: failure } : {}), ...(mcpTools ? { tools: mcpTools } : diagnostics ? { diagnostics } : {}) };
   console.log(`[${site.name}] [${type}] ${failure ? 'Failed: ' + failure : 'Healthy'}`);
   if (dependencies.dryRun ?? config.testMode) return result;
   return publishResult(result, manager => failure ? manager.createOrUpdateIncident(type, `${site.name} check failed`, `${type}: ${failure}`, 'disrupted', site)

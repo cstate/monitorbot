@@ -50,7 +50,9 @@ pub(crate) async fn publish_probe(site: &V, kind: &str, dry_run: bool, work: imp
     if let Some(failure) = &failure {
         result.set("reason", failure);
     }
-    if diagnostics.truthy() {
+    if diagnostics.get("mcpTools").truthy() {
+        result.set("tools", diagnostics.get("mcpTools"));
+    } else if diagnostics.truthy() {
         result.set("diagnostics", diagnostics);
     }
     let name = site.get("name").text();

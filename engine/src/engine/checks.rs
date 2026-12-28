@@ -13,10 +13,12 @@ use std::time::{Duration, Instant};
 
 const MAX_BODY: usize = 2 * 1024 * 1024;
 type Check = Result<(), String>;
+use monitorbot::mcp_tools::{Next, Talk, Tools};
 
 pub struct Checker { resolver: TokioResolver, public_only: bool }
 /// What a check found. `offline` means that this computer has no internet, so the check says nothing about the target.
-pub struct Outcome { pub result: Check, pub latency: Option<i64>, pub offline: bool }
+/// `tools`: what an MCP server gives, when it shows it.
+pub struct Outcome { pub result: Check, pub latency: Option<i64>, pub offline: bool, pub tools: Option<Tools> }
 
 impl Checker {
     pub fn new(public_only: bool) -> anyhow::Result<Self> {
@@ -25,13 +27,15 @@ impl Checker {
     pub async fn run(&self, site: &Value) -> Outcome {
         let limit = Duration::from_millis(timeout(site) as u64);
         let start = Instant::now();
-        let result = match tokio::time::timeout(limit, self.check(site, start)).await {
+        let mut tools = None;
+        let work = async { if site["type"] == "mcp" { tools = self.mcp(site).await?; Ok(()) } else { self.check(site, start).await } };
+        let result = match tokio::time::timeout(limit, work).await {
             Ok(result) => result,
             Err(_) => Err(format!("No complete answer within {}", seconds(limit))),
         };
         let latency = start.elapsed().as_millis() as i64;
         let offline = result.is_err() && !self.is_private(site).await && !online().await;
-        Outcome { latency: result.is_ok().then_some(latency), result, offline }
+        Outcome { latency: result.is_ok().then_some(latency), result, offline, tools }
     }
     async fn check(&self, site: &Value, start: Instant) -> Check {
         let host = site["host"].as_str().or(site["url"].as_str()).unwrap_or("");
@@ -65,7 +69,7 @@ impl Checker {
     async fn any(&self, site: &Value, test: impl Fn(&IpAddr) -> bool) -> bool {
         let host = match site["type"].as_str() {
             Some("dns") => return false,
-            Some("http" | "api") => site["url"].as_str().and_then(|u| url::Url::parse(u).ok()).and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default(),
+            Some("http" | "api" | "mcp") => site["url"].as_str().and_then(|u| url::Url::parse(u).ok()).and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default(),
             _ => site["host"].as_str().or(site["url"].as_str()).unwrap_or("").to_owned(),
         };
         self.addresses(&host).await.is_ok_and(|a| a.iter().any(test))
@@ -161,7 +165,22 @@ impl Checker {
         Ok(())
     }
 
-    async fn http(&self, site: &Value, start: Instant) -> Check {
+    /// Does the server answer as an MCP server, and which tools does it give? `None`: it asks for a sign-in first.
+    async fn mcp(&self, site: &Value) -> Result<Option<Tools>, String> {
+        let own = site["headers"].as_object().cloned().unwrap_or_default();
+        let mut talk = Talk::new(!site["auth"].is_null() || !own.is_empty());
+        loop {
+            let (headers, body) = talk.ask();
+            let (mut site, mut all) = (site.clone(), own.clone());
+            all.extend(headers.into_iter().map(|(name, value)| (name.to_owned(), value.into())));
+            (site["method"], site["headers"], site["body"]) = ("POST".into(), all.into(), body.into());
+            let (status, headers, body) = self.ask(&site).await?;
+            let session = headers.get("mcp-session-id").and_then(|v| v.to_str().ok());
+            if let Next::Done(tools) = talk.take(status, session, &String::from_utf8_lossy(&body))? { return Ok(tools); }
+        }
+    }
+    /// One request with the sign-in, the headers and the limits of a monitor.
+    async fn ask(&self, site: &Value) -> Result<(u16, reqwest::header::HeaderMap, Vec<u8>), String> {
         let mut url = url::Url::parse(site["url"].as_str().unwrap_or("")).map_err(|_| "The address is not valid".to_owned())?;
         if let Some(query) = site["query"].as_object() { for (k, v) in query { url.query_pairs_mut().append_pair(k, &plain(v)); } }
         if let Some(host) = url.host_str() { self.addresses(host).await?; }
@@ -197,6 +216,10 @@ impl Checker {
             body.extend_from_slice(&part.map_err(|e| failure(&e))?);
             if body.len() > MAX_BODY { return Err("The answer is larger than 2 MB".into()); }
         }
+        Ok((status, headers, body))
+    }
+    async fn http(&self, site: &Value, start: Instant) -> Check {
+        let (status, headers, body) = self.ask(site).await?;
         let elapsed = start.elapsed().as_millis() as f64;
         let want = site.get("expectStatus").filter(|v| !v.is_null()).cloned().unwrap_or(200.into());
         if !status_is(status, &want) { return Err(format!("Status {status}")); }

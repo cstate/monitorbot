@@ -1,8 +1,9 @@
 //! The monitors of this server: their definitions, their checks and their results.
 use std::collections::HashMap;
 
-use super::{events::EventDispatcher, store::StateStore};
+use super::{alerts::Alerts, events::EventDispatcher, store::StateStore};
 use crate::{
+    mcp_tools::{self, Tools},
     monitoring::{
         catalog::{GROUPS, validate_monitor},
         diagnostics::{preserve_redactions, redact_definition},
@@ -37,6 +38,7 @@ pub struct MonitorRuntime {
     store: Rc<StateStore>,
     events: Rc<EventDispatcher>,
     oncall: Rc<OnCall>,
+    alerts: Rc<Alerts>,
     check_env: V,
     monitors: RefCell<V>,
     last_checked: RefCell<HashMap<String, f64>>,
@@ -57,7 +59,7 @@ fn id_in_group(kind: &str, index: usize, site: &V) -> V {
     site.get("id").or_else(|| v(format!("{kind}-{}", index + 1)))
 }
 impl MonitorRuntime {
-    pub fn new(config: V, store: Rc<StateStore>, events: Rc<EventDispatcher>, oncall: Rc<OnCall>, check_env: V) -> Result<Rc<MonitorRuntime>> {
+    pub fn new(config: V, store: Rc<StateStore>, events: Rc<EventDispatcher>, oncall: Rc<OnCall>, alerts: Rc<Alerts>, check_env: V) -> Result<Rc<MonitorRuntime>> {
         const UNIQUE: &str = "Monitor ids must be unique slugs.";
         let (monitors, data) = (V::arr(), store.data());
         let excluded = |id: &V| data.get("excludedMonitorIds").includes(id);
@@ -91,6 +93,7 @@ impl MonitorRuntime {
                 store,
                 events,
                 oncall,
+                alerts,
                 check_env,
                 monitors: RefCell::new(monitors),
                 last_checked: RefCell::default(),
@@ -158,6 +161,7 @@ impl MonitorRuntime {
             "tcp" | "port" => "port-connectivity",
             "ping" => "ping",
             "udp" => "udp-response",
+            "mcp" => "mcp-server",
             _ => "undefined",
         };
         IncidentManager::new(&self.config, &self.store.directory)?.has_open_cycle(kind, &monitor.get("site"))
@@ -381,10 +385,36 @@ impl MonitorRuntime {
                 }
             })
         }).await?;
+        let tools = value.get("tools");
+        if ok && tools.truthy() && let Err(error) = self.watch_tools(&id, &site, &tools).await {
+            log_error!("[{id}] The change of the tools was not sent: {}", error.message);
+        }
         if !ok && self.quiet(monitor).truthy() {
             return Ok(());
         }
         self.oncall.result(monitor, value).await
+    }
+    /// An MCP server that suddenly gives other tools can be an attack. It still works, so people get an alert and no incident.
+    async fn watch_tools(&self, id: &str, site: &V, tools: &V) -> Result<()> {
+        let map = |tools: &V| -> Tools { tools.entries().iter().map(|(name, print)| (name.to_string(), print.text())).collect() };
+        let known = self.store.get("mcpTools").get(id);
+        let same = known.truthy() && known.get("url") == site.get("url");
+        let changes = if same { mcp_tools::changes(&map(&known.get("tools")), &map(tools)) } else { None };
+        if same && changes.is_none() {
+            return Ok(());
+        }
+        // Without a stored list there is nothing to compare: the first list counts as good.
+        if let Some(changes) = changes {
+            let title = format!("{}: the tools changed", text::cut(&site.get("name").text(), 150));
+            self.alerts.send(&obj! { "title": title, "message": text::cut(&changes, 2000), "level": "normal", "source": "cState Monitor", "key": format!("mcp-tools:{id}:{}", js::now()) }, &V::Undefined).await?;
+        }
+        self.store.exclusive(async {
+            let before = self.store.get("mcpTools");
+            let next = obj! { ..&before };
+            next.set(id, obj! { "url": site.get("url"), "tools": tools });
+            self.store.set("mcpTools", next);
+            self.store.save().inspect_err(|_| self.store.set("mcpTools", &before))
+        }).await
     }
     /// Planned work, or a script that said "I work on this now". While it lasts, a failed check wakes nobody and writes no post.
     pub fn quiet(&self, monitor: &V) -> V {

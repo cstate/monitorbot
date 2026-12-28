@@ -21,6 +21,7 @@ pub mod desk;
 pub mod imports;
 pub mod index;
 pub mod integrations;
+pub mod mcp_tools;
 pub mod migrations;
 pub mod monitoring;
 pub mod monitors;

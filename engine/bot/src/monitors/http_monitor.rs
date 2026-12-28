@@ -4,7 +4,7 @@ use url::Url;
 
 use super::{
     probe::{publish_probe, received},
-    request::{Ask, request},
+    request::{Answer, Ask, request},
 };
 use crate::{
     monitoring::diagnostics::{capture_response, sensitive},
@@ -94,7 +94,8 @@ fn secret(auth: &V, name: &str, own: &str) -> V {
     let name = auth.get(name);
     env::get(&name.text()).filter(|value| !value.is_empty()).map_or_else(|| auth.get(own).or(""), V::from)
 }
-async fn inspect(site: &V) -> Result<V> {
+/// One request with the sign-in, the headers and the limits of a monitor.
+pub(crate) async fn request_once(site: &V) -> Result<Answer> {
     let mut url = Url::parse(&site.get("url").text()).map_err(|_| Error::named("TypeError", "Invalid URL").code("ERR_INVALID_URL"))?;
     let query = site.get("query").entries();
     if !query.is_empty() {
@@ -140,7 +141,6 @@ async fn inspect(site: &V) -> Result<V> {
         let rule = if limit.is_finite() && limit.fract() == 0.0 { ">= 0 && <= 4294967295" } else { "an integer" };
         return Err(Error::named("RangeError", format!("The value of \"delay\" is out of range. It must be {rule}. Received {timeout}")).code("ERR_OUT_OF_RANGE"));
     }
-    let start = Instant::now();
     let ask = Ask {
         method: site.get("method").or("GET"),
         url,
@@ -151,7 +151,11 @@ async fn inspect(site: &V) -> Result<V> {
         secrets,
     };
     // The limit holds for the whole answer, so an endless one cannot hold the other checks.
-    let answer = js::with_timeout(limit, &format!("No complete response within {timeout} ms"), request(&ask)).await?;
+    js::with_timeout(limit, &format!("No complete response within {timeout} ms"), request(&ask)).await
+}
+async fn inspect(site: &V) -> Result<V> {
+    let start = Instant::now();
+    let answer = request_once(site).await?;
     let diagnostics = capture_response(site, &obj! { "status": answer.status, "headers": &answer.headers, "data": &answer.data });
     let expected = site.get("expectStatus").nullish(200);
     let check = || {

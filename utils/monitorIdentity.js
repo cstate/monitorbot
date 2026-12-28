@@ -6,6 +6,7 @@ const checkGroups = {
   'dns-resolution': ['dnsMonitor', 'sites', 'dns'],
   'port-connectivity': ['portMonitor', 'sites', 'port'],
   ping: ['pingMonitor', 'sites', 'ping'],
+  'mcp-server': ['mcpMonitor', 'sites', 'mcp'],
 };
 
 export function monitorIdentity(type, site, config) {

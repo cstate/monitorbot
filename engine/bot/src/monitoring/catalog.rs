@@ -2,9 +2,9 @@ use std::collections::BTreeSet;
 
 use crate::prelude::*;
 
-pub const MONITOR_TYPES: [&str; 8] = ["http", "api", "heartbeat", "ping", "tcp", "udp", "dns", "ssl"];
+pub const MONITOR_TYPES: [&str; 9] = ["http", "api", "heartbeat", "ping", "tcp", "udp", "dns", "ssl", "mcp"];
 /// `[type, group in the settings, key of the list]`
-pub const GROUPS: [(&str, &str, &str); 8] = [
+pub const GROUPS: [(&str, &str, &str); 9] = [
     ("http", "httpMonitor", "urls"),
     ("ssl", "sslMonitor", "sites"),
     ("dns", "dnsMonitor", "sites"),
@@ -13,6 +13,7 @@ pub const GROUPS: [(&str, &str, &str); 8] = [
     ("api", "apiMonitor", "sites"),
     ("udp", "udpMonitor", "sites"),
     ("heartbeat", "heartbeatMonitor", "sites"),
+    ("mcp", "mcpMonitor", "sites"),
 ];
 
 fn one_of(value: &V, list: &[&str]) -> bool {
@@ -60,7 +61,7 @@ pub fn validate_monitor(input: &V) -> Result<V> {
     }
     let has_host = || get("host").or_else(|| get("url")).as_str().is_some_and(|host| !host.is_empty());
     match kind.s() {
-        "http" | "api" => {
+        "http" | "api" | "mcp" => {
             let url = url::Url::parse(&get("url").text()).ok();
             need!(url.is_some_and(|url| matches!(url.scheme(), "http" | "https") && url.username().is_empty() && url.password().unwrap_or("").is_empty()), "Use an HTTP(S) URL without embedded credentials.");
             let method = get("method").or("GET");

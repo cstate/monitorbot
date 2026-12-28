@@ -88,6 +88,14 @@
       "url": "https://localhost:9443",
       "enabled": false,
       "interval": 30000
+    },
+    {
+      "id": "mcp",
+      "name": "MCP server",
+      "type": "mcp",
+      "url": "https://mcp.example.com/mcp",
+      "enabled": false,
+      "interval": 30000
     }
   ]
 }

@@ -110,7 +110,17 @@ These settings are for the server of a status page (MonitorBot), on Node and in 
 
 ## Access for agents
 
-Each AI app on this computer gets its own token. `cstate connect claude-code` and `cstate mcp` ask for it, so nobody copies one.
+```sh
+cstate-monitor connect               # the AI apps on this computer
+cstate-monitor connect claude-code   # also codex, opencode, claude, cursor. --dry-run shows the change
+cstate-monitor disconnect claude-code
+```
+
+`connect` adds `cstate-monitor mcp` to the settings of the app. This MCP server has 26 tools and needs no Node. It can list and change monitors, read incidents, ask you, prepare posts and read your prompts. The `cstate` command has the same tools and four more: skills, and how a project runs.
+
+`src/mcp_catalog.json` holds the names, texts and inputs of the tools. It is the same file as `lib/mcp/catalog.json` in cstate-cli and `resources/mcp/catalog.json` in cState Cloud. Change all three together.
+
+Each AI app on this computer gets its own token. `connect` and `mcp` ask for it, so nobody copies one.
 
 - `POST /v1/agents` with `{"name": "Claude Code"}` makes a token that starts with `cse_`. Only a program of the person on this computer can call it. The engine keeps the hash only.
 - `GET /v1/agents` lists them with the last use. `PATCH /v1/agents/<id>` with `{"monitors": false}` takes the right to change monitors away. `DELETE` ends the access.

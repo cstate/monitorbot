@@ -6,9 +6,12 @@ export function monitorValues(fields, previous = {}) {
   if (type !== 'heartbeat') { monitor.url = fields.url.value; if (previous.host !== undefined) monitor.host = fields.url.value; }
   if (['http', 'api'].includes(type)) {
     monitor.method = fields.httpMethod.value; monitor.expectStatus = fields.expectStatus.value.includes(',') ? fields.expectStatus.value.split(',').map(s => s.trim()) : fields.expectStatus.value;
-    monitor.headers = json(fields.headers.value, {});
     if (fields.body.value) { try { monitor.body = JSON.parse(fields.body.value); } catch { monitor.body = fields.body.value; } } else monitor.body = null;
     monitor.assertions = json(fields.assertions.value, []);
+    monitor.diagnostics = { ...previous.diagnostics, ...options.diagnostics, body: fields.captureBody.checked, headers: fields.captureHeaders.value.split(',').map(s => s.trim()).filter(Boolean), retentionDays: Number(fields.diagnosticDays.value) };
+  }
+  if (['http', 'api', 'mcp'].includes(type)) {
+    monitor.headers = json(fields.headers.value, {});
     const authType = fields.authType.value;
     monitor.auth = authType === 'none' ? null : { ...(previous.auth?.type === authType ? previous.auth : {}), type: authType };
     if (monitor.auth) {
@@ -16,7 +19,6 @@ export function monitorValues(fields, previous = {}) {
       if (authType === 'basic') { monitor.auth.username = fields.authUsername.value; if (reference) { monitor.auth.passwordEnv = reference; delete monitor.auth.password; } else { delete monitor.auth.passwordEnv; monitor.auth.password = literal; } }
       else { if (reference) { monitor.auth.tokenEnv = reference; delete monitor.auth.token; } else { delete monitor.auth.tokenEnv; monitor.auth.token = literal; } if (authType === 'apiKey') monitor.auth.name = fields.authHeader.value || 'X-API-Key'; }
     }
-    monitor.diagnostics = { ...previous.diagnostics, ...options.diagnostics, body: fields.captureBody.checked, headers: fields.captureHeaders.value.split(',').map(s => s.trim()).filter(Boolean), retentionDays: Number(fields.diagnosticDays.value) };
   }
   if (type === 'tcp') monitor.portConfig = { ...previous.portConfig, ...options.portConfig, port: Number(fields.port.value) };
   if (type === 'udp') monitor.udpConfig = { ...previous.udpConfig, ...options.udpConfig, port: Number(fields.port.value), payload: fields.udpPayload.value, ...(fields.udpExpected.value ? { expect: fields.udpExpected.value } : {}) };
@@ -36,7 +38,7 @@ export function monitorFields(form) {
   form.querySelectorAll('[data-types]').forEach(label => { label.hidden = !label.dataset.types.split(' ').includes(type); });
   form.querySelectorAll('.row').forEach(row => { row.hidden = [...row.children].every(child => child.hidden); });
   const auth = form.elements.authType.value;
-  form.querySelectorAll('[data-auth]').forEach(label => { label.hidden = !['http','api'].includes(type) || !label.dataset.auth.split(' ').includes(auth); });
+  form.querySelectorAll('[data-auth]').forEach(label => { label.hidden = !['http','api','mcp'].includes(type) || !label.dataset.auth.split(' ').includes(auth); });
 }
 export function populateMonitor(form, site) {
   form.reset(); const fields = form.elements;

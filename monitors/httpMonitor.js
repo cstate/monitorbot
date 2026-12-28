@@ -45,32 +45,36 @@ export function assertResponse(response, assertions = [], latencyMs = 0) {
     if (!pass) throw new Error(`${rule.type} assertion failed (${operator})`);
   }
 }
+// One request with the sign-in, the headers and the limits of a monitor.
+export async function requestOnce(site, dependencies = {}) {
+  const url = new URL(site.url);
+  for (const [key, value] of Object.entries(site.query || {})) url.searchParams.set(key, String(value));
+  const headers = { 'User-Agent': 'cState-MonitorBot/7', ...site.headers };
+  if (site.auth?.type === 'bearer') headers.Authorization = `Bearer ${process.env[site.auth.tokenEnv] || site.auth.token || ''}`;
+  if (site.auth?.type === 'apiKey') headers[site.auth.name || 'X-API-Key'] = process.env[site.auth.tokenEnv] || site.auth.token || '';
+  // Credentials belong to the address in the definition. A redirect to another host, or from HTTPS to HTTP, must not receive them.
+  const secretHeaders = [...Object.keys(site.headers || {}).filter(name => sensitive.test(name)), ...(site.auth ? ['Authorization', site.auth.name || 'X-API-Key'] : [])].map(name => name.toLowerCase());
+  const beforeRedirect = options => {
+    const next = new URL(options.href);
+    // A definition names its address, and only an owner can name a metadata address. A redirect never leads there.
+    if (metadataHost(next.hostname)) throw new Error('A redirect to a link-local or cloud metadata address was not followed');
+    if (next.host === url.host && ['https:', url.protocol].includes(next.protocol)) return;
+    for (const name of Object.keys(options.headers || {})) if (secretHeaders.includes(name.toLowerCase())) delete options.headers[name];
+    delete options.auth;
+  };
+  // The library's timeout counts silence. The signal limits the whole answer, so an endless response cannot hold the other checks.
+  const timeout = Math.ceil(site.timeout || 15000), signal = AbortSignal.timeout(timeout);
+  return (dependencies.request || axios.request)({
+    method: site.method || 'GET', timeout, signal, url: url.href, headers, beforeRedirect, responseType: 'text', transformResponse: [data => data],
+    data: site.body, maxRedirects: site.followRedirect ? (site.maxRedirects ?? 5) : 0,
+    maxContentLength: 2 * 1024 * 1024, validateStatus: () => true,
+    ...(site.auth?.type === 'basic' ? { auth: { username: site.auth.username,
+      password: process.env[site.auth.passwordEnv] || site.auth.password || '' } } : {}),
+  }).catch(error => { throw signal.aborted ? new Error(`No complete response within ${timeout} ms`) : error; });
+}
 export async function httpProbe(site, dependencies = {}, type = 'http-status') {
   return publishProbe(site, type, async () => {
-    const url = new URL(site.url);
-    for (const [key, value] of Object.entries(site.query || {})) url.searchParams.set(key, String(value));
-    const headers = { 'User-Agent': 'cState-MonitorBot/7', ...site.headers };
-    if (site.auth?.type === 'bearer') headers.Authorization = `Bearer ${process.env[site.auth.tokenEnv] || site.auth.token || ''}`;
-    if (site.auth?.type === 'apiKey') headers[site.auth.name || 'X-API-Key'] = process.env[site.auth.tokenEnv] || site.auth.token || '';
-    // Credentials belong to the address in the definition. A redirect to another host, or from HTTPS to HTTP, must not receive them.
-    const secretHeaders = [...Object.keys(site.headers || {}).filter(name => sensitive.test(name)), ...(site.auth ? ['Authorization', site.auth.name || 'X-API-Key'] : [])].map(name => name.toLowerCase());
-    const beforeRedirect = options => {
-      const next = new URL(options.href);
-      // A definition names its address, and only an owner can name a metadata address. A redirect never leads there.
-      if (metadataHost(next.hostname)) throw new Error('A redirect to a link-local or cloud metadata address was not followed');
-      if (next.host === url.host && ['https:', url.protocol].includes(next.protocol)) return;
-      for (const name of Object.keys(options.headers || {})) if (secretHeaders.includes(name.toLowerCase())) delete options.headers[name];
-      delete options.auth;
-    };
-    // The library's timeout counts silence. The signal limits the whole answer, so an endless response cannot hold the other checks.
-    const timeout = Math.ceil(site.timeout || 15000), signal = AbortSignal.timeout(timeout), start = performance.now();
-    const response = await (dependencies.request || axios.request)({
-      method: site.method || 'GET', timeout, signal, url: url.href, headers, beforeRedirect, responseType: 'text', transformResponse: [data => data],
-      data: site.body, maxRedirects: site.followRedirect ? (site.maxRedirects ?? 5) : 0,
-      maxContentLength: 2 * 1024 * 1024, validateStatus: () => true,
-      ...(site.auth?.type === 'basic' ? { auth: { username: site.auth.username,
-        password: process.env[site.auth.passwordEnv] || site.auth.password || '' } } : {}),
-    }).catch(error => { throw signal.aborted ? new Error(`No complete response within ${timeout} ms`) : error; });
+    const start = performance.now(), response = await requestOnce(site, dependencies);
     const diagnostics = captureResponse(site, response);
     try {
       if (!matchesStatus(response.status, site.expectStatus ?? 200)) throw new Error(`Status ${response.status}`);

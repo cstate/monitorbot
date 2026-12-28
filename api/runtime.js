@@ -7,13 +7,14 @@ import { redactDefinition, preserveRedactions, dropSecrets } from '../monitoring
 import { assertMonitorEnv, envNames } from '../monitoring/env-names.js';
 import { allowed } from './access.js';
 import { mapLimit } from '../security/util.js';
+import { toolChanges } from '../monitors/mcpTools.js';
 
 // A check whose result could not be published runs again after this time, also when its interval is longer.
 const publishRetry = 5 * 60000;
 
 export class MonitorRuntime {
-  constructor({ config, checks, store, events, oncall, hasOpenLocalCycle = () => false, checkEnv = [] }) {
-    Object.assign(this, { config, checks, store, events, oncall, hasOpenLocalCycle, checkEnv });
+  constructor({ config, checks, store, events, oncall, alerts, hasOpenLocalCycle = () => false, checkEnv = [] }) {
+    Object.assign(this, { config, checks, store, events, oncall, alerts, hasOpenLocalCycle, checkEnv });
     this.running = false;
     this.lastRun = null;
     this.monitors = [];
@@ -193,8 +194,17 @@ export class MonitorRuntime {
                 this.store.data.events=previousEvents;this.store.data.subscriberMessages=previousMessages;this.store.data.subscriberTokens=previousTokens;throw error;
               }
             });
+    if(value.ok&&value.tools)await this.watchTools(monitor,value.tools).catch(error=>console.error(`[${id}] The change of the tools was not sent: ${error.message}`));
     if(!value.ok&&this.quiet(monitor))return;
     await this.oncall?.result(monitor,value);
+  }
+  // An MCP server that suddenly gives other tools can be an attack. It still works, so people get an alert and no incident.
+  async watchTools(monitor,tools){
+    const {id,site}=monitor,known=this.store.data.mcpTools?.[id],same=known?.url===site.url,changes=same?toolChanges(known.tools,tools):'';
+    if(same&&!changes)return;
+    // Without a stored list there is nothing to compare: the first list counts as good.
+    if(changes)await this.alerts?.send({title:`${site.name.slice(0,150)}: the tools changed`,message:changes.slice(0,2000),level:'normal',source:'cState Monitor',key:`mcp-tools:${id}:${Date.now()}`});
+    await this.store.exclusive(()=>{const before=this.store.data.mcpTools;this.store.data.mcpTools={...before,[id]:{url:site.url,tools}};try{this.store.save();}catch(error){this.store.data.mcpTools=before;throw error;}});
   }
   // Planned work, or a script that said "I work on this now". While it lasts, a failed check wakes nobody and writes no post.
   quiet(monitor) {
