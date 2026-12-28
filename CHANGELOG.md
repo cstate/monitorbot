@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.0 — 2026-12-28
 
 - New kind of monitor: `mcp`, for an MCP server that AI apps use. It must answer and give its list of tools. When a tool is new, gone or has another text, you get an alert, because a changed text can give an AI app new instructions. The old and the new protocol work. Without a sign-in, a server that asks for one counts as up.
 - New in the engine: `cstate-monitor mcp` gives AI apps on this computer 26 tools, and `cstate-monitor connect claude-code` adds it to an AI app. Neither needs Node. See [engine/README.md](engine/README.md#access-for-agents).

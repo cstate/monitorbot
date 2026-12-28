@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "cState MonitorBot optional API",
-    "version": "1.1.0",
+    "version": "1.2.0",
     "description": "Optional private backend, separate from public static cState API 2.1. Disabled by default; TESTMODE=true previews publication. Operator bearer scopes or named owner/editor/responder/viewer/agent roles are enforced on the server. The agent role creates asks, alerts and pages, reads only its own asks and alerts, /v1/status and the agent skills, and never answers, publishes or edits. Every signed-in principal reads /v1/skills; only control scope writes skills (body up to 3 MiB). Local sign-in uses revocable eight-hour HttpOnly SameSite=Strict cookies (Secure by default). Explicit trusted identity-proxy assertions are also optional. Worker bearer credentials only pull/report assigned probes. Record mutations require Idempotency-Key and current If-Match revisions; deduplication is retained for 24 hours. Ordinary JSON bodies are bounded to 128 KiB; imports/metrics 10 MiB, local mail 2 MiB, login/team 8 KiB, worker results 32 KiB. See docs/team-access-v7.md and docs/remote-workers-v7.md. The monitors scope adds, changes, runs and archives checks; the editor role has it, and control includes it. Exports, on-call and channels need control."
   },
   "servers": [
