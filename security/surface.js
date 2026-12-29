@@ -274,6 +274,8 @@ export class Surface {
     await this.visit(name); const host = this.hosts.get(name);
     return host ? this.hostSummary(host) : null;
   }
+  // The snooze of these findings ended and the problem is still there.
+  again(name, findings) { const host = this.hosts.get(name); if (host && !host.ignored) this.react(name, findings); }
   react(name, opened) {
     for (const finding of opened) {
       if (finding.state !== 'open' || finding.verdict !== 'confirmed' || severityRank[finding.severity] > 1) continue;

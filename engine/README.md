@@ -44,6 +44,7 @@ cstate-monitor remote                          # who may do what
 cstate-monitor remote allow "My iPhone"        # terminal and local sites
 cstate-monitor remote deny "My iPhone"
 cstate-monitor remote stop                     # end all open sessions
+cstate-monitor attach                          # go on here with the newest terminal of the phone
 ```
 
 The phone must open this computer one time first, so that it sends its key. Each terminal, site and control session then needs a signature from the secure chip of the phone. [docs/live.md](../docs/live.md) has the protocol.

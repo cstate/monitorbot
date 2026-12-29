@@ -11,7 +11,7 @@ use std::{
 use super::{
     advisories::Advisories,
     ai,
-    assets::Assets,
+    assets::{Assets, found_again, wake},
     autopilot::{Autopilot, autopilot_defaults},
     connections::Connections,
     crypto::{Key, hint, load_key, open, seal},
@@ -20,6 +20,7 @@ use super::{
     github::{GitHub, is_full_name},
     github_events::GitHubEvents,
     guide::Guide,
+    health::topic_of,
     inventory::default_limits,
     patterns::Patterns,
     pentest::Tests,
@@ -390,7 +391,7 @@ impl SecurityService {
         obj! {
             "id": finding.get("id"), "repo_id": finding.get("repo_id"), "repo_name": repo.get("name").nullish(asset.get("name")).nullish(finding.get("repo_id")), "asset": f("asset"), "package": f("package"),
             "exploited": self.exploited(finding), "kind": finding.get("kind"), "severity": finding.get("severity"), "title": finding.get("title"), "cwe": f("cwe"),
-            "file": f("file"), "start_line": f("start_line"), "end_line": f("end_line"), "state": finding.get("state"), "verdict": finding.get("verdict"), "snoozed_until": f("snoozed_until"),
+            "file": f("file"), "start_line": f("start_line"), "end_line": f("end_line"), "state": finding.get("state"), "verdict": finding.get("verdict"), "snoozed_until": if finding.get("state") == "snoozed" { f("snoozed_until") } else { V::Null },
             "component": f("component"), "reachability": f("reachability"), "fix_pr": f("fix_pr"),
             "advisory": if advisory.truthy() {
                 obj! { "id": advisory.get("id"), "aliases": advisory.get("aliases"), "kev": advisory.get("kev").truthy(), "epss": advisory.get("epss").or_null(), "cvss": advisory.get("cvss").or_null() }
@@ -825,7 +826,7 @@ impl SecurityService {
             let (place, name, rule) = (asset.get("id"), asset.get("name"), finding.get("rule"));
             return Ok(match asset.get("type").s() {
                 "server" => {
-                    let topic = if rule.text().starts_with("new-") { "intrusion" } else if rule == "software" { "software" } else { "exposure" };
+                    let topic = topic_of(rule.s());
                     let package = finding.get("package");
                     let action = if package.truthy() && topic == "software" { format!("Update {} on {name}", package.get("name")) } else { format!("{title} on {name}") };
                     obj! { ..base, "kind": "server", "topic": topic, "server_id": &place, "key": format!("server:{place}:{id}"), "action": action }
@@ -1210,9 +1211,7 @@ impl SecurityService {
                 "verdict": entry.get("verdict").or(finding.get("verdict")), "verifier_note": newer("verifier_note"), "component": newer("component"), "start_line": newer("start_line"), "end_line": newer("end_line"),
                 "last_seen": &at, "last_scan_id": &scan_id, "reachability": reachability
             });
-            if finding.get("state") == "fixed" {
-                finding.set("state", "open");
-                finding.get("events").push(obj! { "at": &at, "kind": "reopened", "by": "scan", "note": V::Null });
+            if finding.get("state") == "fixed" && found_again(&finding) {
                 reopened.push(finding);
             }
         }
@@ -1310,11 +1309,14 @@ impl SecurityService {
                 repo.set("notes", text::slice(&notes, -4000, None));
             }
         } else if state == "snoozed" {
+            let endless = matches!(input.get("snoozed_until"), V::Null);
             let until = date::parse(&input.get("snoozed_until").text());
-            need!(until.is_finite() && until > js::now(), "snoozed_until must be a future date.");
+            need!(finding.get("state") != "fixed", "A fixed finding needs no snooze.", 409);
+            need!(endless || until.is_finite() && until > js::now(), "snoozed_until must be a future date, or null to wait until the problem is fixed.");
+            let end = if endless { V::Null } else { v(iso(until)) };
             let why = if reason.truthy() { v(text::cut(&reason.text(), 300)) } else { V::Null };
-            finding.assign(&obj! { "state": "snoozed", "snoozed_until": iso(until), "state_by": &by, "state_reason": why });
-            event("snoozed", v(iso(until)));
+            finding.assign(&obj! { "state": "snoozed", "snoozed_until": &end, "state_by": &by, "state_reason": why });
+            event("snoozed", end.or("Until it is fixed"));
         } else {
             need!(finding.get("state") != "fixed", "A fixed finding reopens on its own when a scan finds it again.", 409);
             finding.assign(&obj! { "state": "open", "snoozed_until": V::Null, "state_reason": V::Null, "state_by": V::Null });
@@ -1743,16 +1745,50 @@ impl SecurityService {
     }
 
     // ---------- background work ----------
-    /// Opens a finding again when its snooze is over. Answers whether it did.
-    fn wake(&self, finding: &V, now: f64) -> bool {
-        let until = finding.get("snoozed_until");
-        let over = finding.get("state") == "snoozed" && until.truthy() && date::time_of(&until) <= now;
-        if over {
-            finding.set("state", "open");
-            finding.set("snoozed_until", V::Null);
-            finding.get("events").push(obj! { "at": now_iso(), "kind": "reopened", "by": "scan", "note": "Snooze ended" });
+    /// A snooze that ends while the problem is still there is news again, with the alert of a new finding.
+    async fn wake(&self, now: f64) {
+        let (active, assets) = (self.plan_state() == "active", V::obj());
+        for finding in self.assets.all(&V::Undefined).list() {
+            if wake(&finding, now) {
+                assets.or_set(finding.get("repo_id").s(), V::arr).push(finding);
+            }
         }
-        over
+        for findings in assets.values() {
+            if active {
+                if let Err(error) = self.tell_again(&findings).await {
+                    log_error!("Alert failed: {error}");
+                }
+            }
+        }
+        for repo in self.repos().values() {
+            let opened = self.data(&repo).get("findings").values().into_iter().filter(|finding| wake(finding, now)).collect::<V>();
+            if opened.is_empty() {
+                continue;
+            }
+            self.store.touch(&repo.get("id").text());
+            if active {
+                let scan = obj! { "id": format!("snooze-{now}"), "kind": "snooze", "state": "done" };
+                if let Err(error) = self.alert(&repo, &obj! { "opened": opened, "fixed": arr![], "reopened": arr![] }, &scan).await {
+                    log_error!("Alert failed: {error}");
+                }
+            }
+        }
+    }
+    async fn tell_again(&self, findings: &V) -> Result<()> {
+        let asset = findings.idx(0).get("asset");
+        let (kind, id) = (asset.get("type"), asset.get("id"));
+        if kind == "server" {
+            return self.servers.again(&id, findings);
+        }
+        if kind == "host" {
+            return self.surface.again(&id, findings);
+        }
+        for finding in findings.list() {
+            if severity_rank(&finding.get("severity")) <= 1.0 {
+                self.alert_asset(&asset.get("name").text(), &arr![&finding], &finding, finding.get("exploited").truthy(), true).await?;
+            }
+        }
+        Ok(())
     }
     /// The program calls this every second. It does its own pacing.
     pub async fn tick(&self) -> Result<()> {
@@ -1765,17 +1801,8 @@ impl SecurityService {
             return Ok(());
         }
         self.last_tick.set(now);
-        for finding in self.assets.all(&V::Undefined).list() {
-            self.wake(&finding, now);
-        }
+        self.wake(now).await;
         let (watch, settings) = (self.store.main.get("watch"), self.store.main.get("settings"));
-        for repo in self.repos().values() {
-            for finding in self.data(&repo).get("findings").values() {
-                if self.wake(&finding, now) {
-                    self.store.touch(&repo.get("id").text());
-                }
-            }
-        }
         self.poll_batches(now).await?;
         // A read-only or stopped workspace starts no scan and runs no watch.
         if self.plan_state() != "active" {

@@ -6,7 +6,7 @@ import {stepEditor,confirmBox,ACTION_NAME,SIGNAL_NAME,SHIELD_NAME} from './secur
 const MODES=[['learning','Learn first','cState asks before it changes anything. After seven days it acts by itself.'],['auto','Act by itself','cState runs the steps of a rule at once. A step marked “ask first” still waits for you.'],['ask','Always ask','cState prepares the work and waits for your approval.'],['off','Rules off','Rules start nothing. Findings and alerts still arrive.']];
 const APPROVERS=[['smart','It depends on the step','An admin approves what nobody can take back: a commit to the branch, a command without an undo, a shield without an end, an agent on your computer. A responder approves the rest.'],['responder','Any responder','Everyone who can answer an ask approves every step. An admin still approves an agent on your computer.'],['admin','Only an admin','A responder can still deny a step.']];
 const WAY={patch:'show a diff',pr:'open a pull request',push:'commit to the branch'};
-const TOPIC={software:'has software with a known bug',intrusion:'shows signs of a break-in',exposure:'has an open port or a weak setting'};
+const TOPIC={software:'has software with a known bug',intrusion:'shows signs of a break-in',exposure:'has an open port or a weak setting',health:'has a service that does not run'};
 const SCOPE={package:'repo',finding:'repo',secret:'repo',update:'repo',server:'server',supplier:'supplier'};
 
 export function createView(ctx){

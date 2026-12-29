@@ -24,8 +24,10 @@ const HINT_KEY='monitorbot-security-ai-hint';
 export const query=params=>{const s=new URLSearchParams();for(const [k,v] of Object.entries(params))if(v!==''&&v!=null)s.set(k,v);const t=s.toString();return t?'?'+t:'';};
 const where=f=>f.file?(f.start_line?`${f.file}:${f.start_line}`:f.file):'';
 export const total=counts=>SEVERITIES.reduce((n,s)=>n+(counts?.[s]||0),0);
-const isoDate=days=>{const d=new Date(Date.now()+days*864e5);return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10);};
 export const longDate=iso=>new Date(iso.length===10?iso+'T12:00':iso).toLocaleDateString([],{month:'short',day:'numeric'});
+const dayTime=iso=>new Date(iso).toLocaleString([],{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
+// A snooze without an end lasts until the problem is fixed.
+const snoozeText=until=>until?'until '+dayTime(until):'until it is fixed';
 export const ageEl=iso=>iso?h('time',{datetime:iso,'data-age':true,title:new Date(iso).toLocaleString()},formatAge(iso)):'';
 export const mono=text=>h('span',{class:'sec-mono',translate:'no'},text);
 export const plural=(n,one,many=one+'s')=>`${fmt.number(n)}\u00a0${n===1?one:many}`;
@@ -419,7 +421,7 @@ export function createSecurityView({request,node,table,action,show,can}){
   if(f.exploited||f.advisory?.kev)marks.append(Badge({value:'danger',text:'Known exploited'}));
   if(f.verdict==='plausible'&&state.filters.view!=='unconfirmed')marks.append(Badge({value:'plausible'}));
   if(f.state!=='open')marks.append(Badge({value:f.state}));
-  if(f.state==='snoozed'&&f.snoozed_until)marks.append(h('span',{class:'sec-f-until'},'until '+longDate(f.snoozed_until)));
+  if(f.state==='snoozed')marks.append(h('span',{class:'sec-f-until'},snoozeText(f.snoozed_until)));
   const reach=reachBadge(f.reachability);if(reach)marks.append(reach);
   const button=h('button',{type:'button',class:'sec-finding ui-reset','data-id':f.id,tabindex:'-1','aria-haspopup':'dialog',on:{click:()=>openFinding(f.id,{order})}},
    Badge({value:f.severity}),h('span',{class:'sec-f-main'},h('span',{class:'sec-f-title'},f.title),meta,marks),h('span',{class:'sec-f-age'},ageEl(f.first_seen)));
@@ -596,8 +598,8 @@ export function createSecurityView({request,node,table,action,show,can}){
   if(fixHost.childNodes.length>1||f.fix)body.push(section('Fix',fixHost));
   if(f.events?.length||f.state_reason){
    const items=h('ul',{class:'sec-events'});
-   for(const e of [...(f.events||[])].reverse())items.append(h('li',{},h('span',{class:'sec-event-kind'},EVENT_NAME[e.kind]||e.kind),' by ',e.by==='scan'?'a scan':e.by,' · ',ageEl(e.at),e.note&&h('span',{class:'sec-event-note'},e.note)));
-   const reason=f.state_reason?h('p',{class:'sec-prose'},`${f.state==='snoozed'?'Snoozed':'Dismissed'}${f.state_by?' by '+f.state_by:''}: ${f.state_reason}`):null;
+   for(const e of [...(f.events||[])].reverse())items.append(h('li',{},h('span',{class:'sec-event-kind'},EVENT_NAME[e.kind]||e.kind),' by ',e.by==='scan'?'a scan':e.by,' · ',ageEl(e.at),e.note&&h('span',{class:'sec-event-note'},e.kind==='snoozed'&&Date.parse(e.note)?'Until '+dayTime(e.note):e.note)));
+   const reason=f.state_reason&&['snoozed','dismissed'].includes(f.state)?h('p',{class:'sec-prose'},`${f.state==='snoozed'?'Snoozed':'Dismissed'}${f.state_by?' by '+f.state_by:''}: ${f.state_reason}`):null;
    body.push(h('section',{class:'sec-sheet-section'},reason,Disclosure({title:'History',meta:String(f.events?.length||0),children:[items]})));
   }
   findingSheet.swap(...body);
@@ -643,19 +645,28 @@ export function createSecurityView({request,node,table,action,show,can}){
     await afterChange(`Dismissed “${short}”.`,undo);
    },'Dismissing…')});
    function sync(){go.disabled=!(chips.value()||note.value.trim());}
-   return h('div',{class:'sec-triage-panel'},h('p',{class:'sec-triage-title'},'Why dismiss this?'),chips,note,h('div',{class:'actions'},go,Button({label:'Cancel',variant:'text',onClick:closeTriage})));
+   return h('div',{class:'sec-triage-panel'},h('p',{class:'sec-triage-title'},'Why dismiss this?'),chips,note,h('p',{class:'sec-sub'},'It stays quiet for good, also when the problem comes back. To be quiet for a time, use Snooze.'),h('div',{class:'actions'},go,Button({label:'Cancel',variant:'text',onClick:closeTriage})));
   };
   const snoozePanel=()=>{
-   const presets=[['tomorrow','Tomorrow',1],['week','1 week',7],['two','2 weeks',14],['month','30 days',30]];
-   const date=h('input',{type:'date',min:isoDate(1),'aria-label':'Snooze until'});
-   const chips=Chips({label:'Snooze for',options:presets.map(([value,label])=>({value,label})),onChange:value=>{date.value=isoDate(presets.find(p=>p[0]===value)[2]);sync();}});
-   date.addEventListener('input',()=>{chips.choose(null);sync();});
+   const hours=[['hour','1 hour',1],['hours','8 hours',8],['day','1 day',24],['week','1 week',168],['month','30 days',720]];
+   const local=ms=>{const d=new Date(ms);return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,16);};
+   const own=h('input',{type:'datetime-local',min:local(Date.now()),'aria-label':'Snooze until'}),hint=h('p',{class:'sec-sub'});
+   const chips=Chips({label:'Snooze',options:[...hours.map(([value,label])=>({value,label})),{value:'fixed',label:'Until it is fixed'}],onChange:()=>{own.value='';sync();}});
+   own.addEventListener('input',()=>{chips.choose(null);sync();});
+   // null: until it is fixed. undefined: nothing chosen yet.
+   const until=()=>{const pick=hours.find(p=>p[0]===chips.value());return pick?new Date(Date.now()+pick[2]*36e5).toISOString():chips.value()==='fixed'?null:Date.parse(own.value)>Date.now()?new Date(own.value).toISOString():undefined;};
    const go=Button({label:'Snooze finding',icon:'clock',variant:'primary',disabled:true,onClick:(e,b)=>busy(b,async()=>{
-    try{await api('/findings/'+f.id,{method:'PATCH',body:{state:'snoozed',snoozed_until:date.value}});}catch(error){status.say(error.message,'error');return;}
-    await afterChange(`Snoozed until ${longDate(date.value)}.`,undo);
+    const end=until();if(end===undefined)return;
+    try{await api('/findings/'+f.id,{method:'PATCH',body:{state:'snoozed',snoozed_until:end}});}catch(error){status.say(error.message,'error');return;}
+    await afterChange(`Snoozed ${snoozeText(end)}.`,undo);
    },'Snoozing…')});
-   function sync(){go.disabled=!date.value;}
-   return h('div',{class:'sec-triage-panel'},h('p',{class:'sec-triage-title'},'Snooze until'),chips,field('Or pick a date',date),h('div',{class:'actions'},go,Button({label:'Cancel',variant:'text',onClick:closeTriage})));
+   function sync(){
+    const end=until();go.disabled=end===undefined;
+    hint.textContent=end===undefined?'Choose how long this finding stays quiet.':end===null?'Quiet until the problem is gone. If it comes back later, it opens again.':`Quiet until ${dayTime(end)}, also when the problem goes away and comes back. If it is still there then, it opens again.`;
+    if(end!==undefined&&['critical','high'].includes(f.severity))hint.textContent+=' You get a new alert.';
+   }
+   sync();
+   return h('div',{class:'sec-triage-panel'},h('p',{class:'sec-triage-title'},'Snooze this finding'),chips,field('Or pick a date and time',own),hint,h('div',{class:'actions'},go,Button({label:'Cancel',variant:'text',onClick:closeTriage})));
   };
   if(f.state==='open')put(actions,[begin,copy,asset,link,Button({label:'Snooze',icon:'clock',onClick:()=>openTriage(snoozePanel())}),admin()?Button({label:'Dismiss',icon:'eye-slash',onClick:()=>openTriage(dismissPanel())}):null]);
   else put(actions,[Button({label:'Reopen',icon:'arrow-counter-clockwise',variant:'primary',onClick:(e,b)=>busy(b,async()=>{try{await reopen();}catch(error){status.say(error.message,'error');return;}await afterChange('Finding reopened.',null);},'Reopening…')}),copy,link]);

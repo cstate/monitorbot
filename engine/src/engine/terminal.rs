@@ -24,9 +24,13 @@ const HISTORY_SENT: usize = 500;
 const WINDOW: u64 = 256 * 1024;
 const SLOW: u64 = 16 * 1024;
 const MOST: usize = 20;
+/// The owner of a terminal window on this computer. A phone has the id of its key.
+const LOCAL: &str = "local";
 
 fn folder(data: &Path) -> PathBuf { data.join("terminals") }
 fn socket(data: &Path, id: &str) -> PathBuf { folder(data).join(format!("{id}.sock")) }
+/// The file that opens a terminal in a window of this Mac.
+fn window(data: &Path, id: &str) -> PathBuf { folder(data).join(format!("{id}.command")) }
 fn is_id(id: &str) -> bool { (8..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric()) }
 
 // MARK: the side of the engine
@@ -44,15 +48,19 @@ async fn ask(data: &Path, id: &str, hello: Value) -> Result<Value> {
 }
 /// The open terminals, the newest first.
 pub async fn list(data: &Path) -> Vec<Value> {
-    let mut list = vec![];
+    // All at once. A holder that hangs costs its three seconds one time only.
+    let mut asked = tokio::task::JoinSet::new();
     for id in ids(data) {
-        match ask(data, &id, json!({ "kind": "about" })).await {
-            Ok(about) => list.push(about),
-            // A holder that a restart of the computer ended leaves its socket.
-            Err(_) if UnixStream::connect(socket(data, &id)).await.is_err() => { let _ = std::fs::remove_file(socket(data, &id)); }
-            Err(_) => {}
-        }
+        let data = data.to_owned();
+        asked.spawn(async move {
+            match ask(&data, &id, json!({ "kind": "about" })).await {
+                Ok(about) => Some(about),
+                // A holder that a restart of the computer ended leaves its socket.
+                Err(_) => { if UnixStream::connect(socket(&data, &id)).await.is_err() { let _ = std::fs::remove_file(socket(&data, &id)); let _ = std::fs::remove_file(window(&data, &id)); } None }
+            }
+        });
     }
+    let mut list: Vec<Value> = asked.join_all().await.into_iter().flatten().collect();
     list.sort_by_key(|t| -t["started"].as_i64().unwrap_or(0));
     list
 }
@@ -60,8 +68,27 @@ pub async fn end(data: &Path, id: &str) -> Result<(), Refusal> {
     if !is_id(id) || ask(data, id, json!({ "kind": "end" })).await.is_err() { return Err(Refusal(404, "This terminal is closed.".into())); }
     Ok(())
 }
+/// Opens a terminal in a window of this Mac. The window takes it over, and the phone can take it back.
+pub async fn open(data: &Path, id: &str) -> Result<(), Refusal> {
+    if !cfg!(target_os = "macos") { return Err(Refusal(404, "Only a Mac can open a window for a terminal.".into())); }
+    if !is_id(id) || ask(data, id, json!({ "kind": "about" })).await.is_err() { return Err(Refusal(404, "This terminal is closed.".into())); }
+    let quoted = |p: &Path| format!("'{}'", p.display().to_string().replace('\'', "'\\''"));
+    let text = format!("#!/bin/sh\nexec {} attach {id} --data {}\n", quoted(&std::env::current_exe().map_err(anyhow::Error::from)?), quoted(data));
+    let file = window(data, id);
+    let _ = std::fs::remove_file(&file);
+    {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o700).open(&file).and_then(|mut f| f.write_all(text.as_bytes())).map_err(anyhow::Error::from)?;
+    }
+    // macOS opens it with the terminal app that the person chose for such files.
+    let done = tokio::process::Command::new("/usr/bin/open").arg(&file).output().await.map_err(anyhow::Error::from)?;
+    if done.status.success() { return Ok(()); }
+    let _ = std::fs::remove_file(&file);
+    Err(Refusal(500, "The Mac could not open a window for this terminal.".into()))
+}
 /// A connection to the holder of a terminal, with a new shell when there is no id. Then the frames of the phone go through as they are.
-pub async fn attach(data: &Path, hello: &Value) -> Result<(UnixStream, Value), Refusal> {
+/// `owner` and `by` are the id and the name of the device. A gentle hello does not take the terminal from another device.
+pub async fn attach(data: &Path, hello: &Value, owner: &str, by: &str) -> Result<(UnixStream, Value), Refusal> {
     let size = |key: &str, other: u16| hello[key].as_u64().map_or(other, |n| n.clamp(2, 500) as u16);
     let (cols, rows) = (size("cols", 80), size("rows", 24));
     let (id, new) = match hello["id"].as_str() {
@@ -71,10 +98,16 @@ pub async fn attach(data: &Path, hello: &Value) -> Result<(UnixStream, Value), R
     };
     let gone = |_| Refusal(404, "This terminal is closed.".into());
     let mut holder = UnixStream::connect(socket(data, &id)).await.map_err(gone)?;
-    live::write_json(&mut holder, b'H', &json!({ "kind": "attach", "cols": cols, "rows": rows })).await?;
-    let Ok(Ok(Some((b'R', about)))) = tokio::time::timeout(Duration::from_secs(5), live::read(&mut holder, 64 * 1024)).await else { return Err(Refusal(404, "This terminal is closed.".into())) };
+    live::write_json(&mut holder, b'H', &json!({ "kind": "attach", "cols": cols, "rows": rows, "owner": owner, "by": by, "gentle": hello["gentle"] == true })).await?;
+    let about = match tokio::time::timeout(Duration::from_secs(5), live::read(&mut holder, 64 * 1024)).await {
+        Ok(Ok(Some((b'R', about)))) => about,
+        Ok(Ok(Some((b'E', why)))) => return Err(Refusal(409, serde_json::from_slice::<Value>(&why).ok().and_then(|w| w["error"].as_str().map(str::to_owned)).unwrap_or_else(|| "This terminal is open on another device now.".into()))),
+        _ => return Err(Refusal(404, "This terminal is closed.".into())),
+    };
     let mut about: Value = serde_json::from_slice(&about).unwrap_or_default();
     about["new"] = json!(new);
+    // The phone then offers to go on in a window of the Mac.
+    about["opens"] = json!(cfg!(target_os = "macos"));
     Ok((holder, about))
 }
 async fn start(data: &Path, cols: u16, rows: u16, place: Option<&str>) -> Result<String, Refusal> {
@@ -198,7 +231,10 @@ fn line(screen: &vt100::Screen, row: u16, cols: u16, out: &mut Vec<u8>) {
 
 // MARK: the holder
 
-struct Client { number: u64, out: mpsc::UnboundedSender<Frame>, sent: u64, confirmed: u64, waits: VecDeque<(u64, Instant)>, behind: bool }
+struct Client { number: u64, owner: String, by: String, out: mpsc::UnboundedSender<Frame>, sent: u64, confirmed: u64, waits: VecDeque<(u64, Instant)>, behind: bool }
+fn taken(by: &str) -> Frame { (b'E', json!({ "code": "busy", "error": format!("This terminal is open on {} now.", if by.is_empty() { "another device" } else { by }) }).to_string().into_bytes()) }
+/// A name from another device, without anything that a terminal would run.
+fn clean(name: &str) -> String { name.chars().filter(|c| !c.is_control()).take(80).collect() }
 impl Client {
     fn send(&mut self, kind: u8, bytes: Vec<u8>) { self.sent += bytes.len() as u64; self.waits.push_back((self.sent, Instant::now())); let _ = self.out.send((kind, bytes)); }
     fn confirm(&mut self, count: u64) { self.confirmed = self.confirmed.max(count.min(self.sent)); while self.waits.front().is_some_and(|w| w.0 <= self.confirmed) { self.waits.pop_front(); } }
@@ -313,13 +349,17 @@ pub async fn hold(data: &Path, id: &str, cols: u16, rows: u16, place: Option<Str
             }
             Some(event) = events.recv() => match event {
                 Event::Hello(hello, mut stream) => {
-                    let about = json!({ "id": id, "title": title(&picture), "folder": folder(), "started": started, "busy": busy(), "attached": client.is_some() });
+                    let about = json!({ "id": id, "title": title(&picture), "folder": folder(), "started": started, "busy": busy(), "attached": client.is_some(), "on": client.as_ref().map(|c| &c.by) });
                     if hello["kind"] == "end" {
                         let _ = live::write_json(&mut stream, b'R', &about).await;
                         for target in [-front(), -pid] { if target < -1 { unsafe { libc::kill(target, libc::SIGHUP); } } }
                         tokio::spawn(async move { tokio::time::sleep(Duration::from_secs(2)).await; unsafe { libc::kill(-pid, libc::SIGKILL); } });
+                    } else if let Some(other) = client.as_ref().filter(|c| hello["kind"] == "attach" && hello["gentle"] == true && hello["owner"].as_str() != Some(&c.owner)) {
+                        let (kind, why) = taken(&other.by);
+                        let _ = live::write(&mut stream, kind, &why).await;
                     } else if hello["kind"] == "attach" {
-                        if let Some(old) = client.take() { let _ = old.out.send((b'E', json!({ "code": "busy", "error": "This terminal is open on another device now." }).to_string().into_bytes())); }
+                        let (owner, by) = (hello["owner"].as_str().unwrap_or("").to_owned(), clean(hello["by"].as_str().unwrap_or("")));
+                        if let Some(old) = client.take() { let _ = old.out.send(taken(&by)); }
                         count += 1;
                         let number = count;
                         let (mut from, mut to) = stream.into_split();
@@ -330,7 +370,7 @@ pub async fn hold(data: &Path, id: &str, cols: u16, rows: u16, place: Option<Str
                             while let Ok(Some(frame)) = live::read(&mut from, 1024 * 1024).await { if tell.send(Event::Frame(number, frame)).is_err() { return; } }
                             let _ = tell.send(Event::Gone(number));
                         });
-                        let mut new = Client { number, out, sent: 0, confirmed: 0, waits: VecDeque::new(), behind: false };
+                        let mut new = Client { number, owner, by, out, sent: 0, confirmed: 0, waits: VecDeque::new(), behind: false };
                         let _ = new.out.send((b'R', about.to_string().into_bytes()));
                         resize(fd, &mut picture, &hello);
                         new.send(b'N', picture.snapshot());
@@ -356,6 +396,7 @@ pub async fn hold(data: &Path, id: &str, cols: u16, rows: u16, place: Option<Str
         }
     };
     let _ = std::fs::remove_file(&file);
+    let _ = std::fs::remove_file(window(data, id));
     // The last words of the shell.
     let mut last = vec![];
     loop { let n = unsafe { libc::read(fd, buffer.as_mut_ptr().cast(), buffer.len()) }; if n <= 0 || last.len() > 1024 * 1024 { break; } last.extend(&buffer[..n as usize]); }
@@ -383,4 +424,89 @@ fn resize(fd: i32, picture: &mut Picture, size: &Value) {
     let (Some(cols), Some(rows)) = (read("cols"), read("rows")) else { return };
     picture.resize(cols, rows);
     unsafe { libc::ioctl(fd, libc::TIOCSWINSZ, &libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 }); }
+}
+
+// MARK: a window on this computer
+
+/// The terminal window sends each key as it is. It gets its old settings back at the end.
+struct Raw(libc::termios);
+impl Raw {
+    fn start() -> Result<Self> {
+        let mut old: libc::termios = unsafe { std::mem::zeroed() };
+        if unsafe { libc::isatty(0) == 0 || libc::isatty(1) == 0 || libc::tcgetattr(0, &mut old) != 0 } { bail!("Open this in a terminal window."); }
+        let mut raw = old;
+        unsafe { libc::cfmakeraw(&mut raw); libc::tcsetattr(0, libc::TCSANOW, &raw); }
+        Ok(Self(old))
+    }
+}
+impl Drop for Raw { fn drop(&mut self) { unsafe { libc::tcsetattr(0, libc::TCSANOW, &self.0); } } }
+/// Leaves the second screen and turns off what a program such as vim turned on: the mouse, the paste marks and the key modes.
+const CALM: &[u8] = b"\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1l\x1b>\x1b[?25h\x1b[0m";
+fn window_size() -> Value {
+    let mut size: libc::winsize = unsafe { std::mem::zeroed() };
+    unsafe { libc::ioctl(1, libc::TIOCGWINSZ, &mut size); }
+    json!({ "cols": if size.ws_col < 2 { 80 } else { size.ws_col }, "rows": if size.ws_row < 2 { 24 } else { size.ws_row } })
+}
+fn print(bytes: &[u8]) -> Result<()> { use std::io::Write; let mut out = std::io::stdout().lock(); out.write_all(bytes)?; Ok(out.flush()?) }
+enum Left { Over, Taken(String), Lost }
+
+/// Shows a terminal in the window that runs this, the newest one without an id. `cstate-monitor attach` is this.
+/// When the window closes, the shell goes on.
+pub async fn show(data: &Path, id: Option<String>) -> Result<()> {
+    let id = match id { Some(id) => id, None => list(data).await.first().and_then(|t| t["id"].as_str().map(str::to_owned)).context("No terminal is open.")? };
+    if !is_id(&id) { bail!("This is not the id of a terminal."); }
+    let _ = std::fs::remove_file(window(data, &id));
+    let raw = Raw::start()?;
+    let (keys, mut typed) = mpsc::unbounded_channel::<Vec<u8>>();
+    // A thread of its own, because a read of a terminal waits until somebody types.
+    std::thread::spawn(move || { let mut part = [0u8; 16 * 1024]; loop {
+        let n = unsafe { libc::read(0, part.as_mut_ptr().cast(), part.len()) };
+        if n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted { continue; }
+        if n <= 0 || keys.send(part[..n as usize].to_vec()).is_err() { return; }
+    } });
+    let last = loop {
+        let left = visit(data, &id, &mut typed).await;
+        print(CALM)?;
+        match left? {
+            Left::Over => break "The shell ended.",
+            Left::Lost => break "This terminal is closed.",
+            Left::Taken(why) => {
+                print(format!("\r\n\x1b[7m {why} Press Return to take it back. \x1b[0m\r\n").as_bytes())?;
+                // Return takes it back. Control-C, Control-D or q leaves.
+                let back = loop { match typed.recv().await { Some(k) if k.contains(&b'\r') => break true, Some(k) if k.iter().any(|b| [3, 4, b'q'].contains(b)) => break false, Some(_) => {} None => break false } };
+                if !back { break "The terminal goes on without this window."; }
+            }
+        }
+    };
+    drop(raw);
+    println!("\n{last}");
+    Ok(())
+}
+async fn visit(data: &Path, id: &str, typed: &mut mpsc::UnboundedReceiver<Vec<u8>>) -> Result<Left> {
+    let Ok(mut holder) = UnixStream::connect(socket(data, id)).await else { return Ok(Left::Lost) };
+    let mut sized = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::window_change())?;
+    let mut hello = window_size();
+    hello["kind"] = json!("attach");
+    hello["owner"] = json!(LOCAL);
+    hello["by"] = json!(if cfg!(target_os = "macos") { "the Mac" } else { "the computer" });
+    live::write_json(&mut holder, b'H', &hello).await?;
+    let (mut from, mut to) = holder.into_split();
+    // A frame can come in parts, so its reader must not stop in the middle.
+    let (give, mut frames) = mpsc::channel::<Frame>(16);
+    tokio::spawn(async move { while let Ok(Some(frame)) = live::read(&mut from, live::MAX_FRAME).await { if give.send(frame).await.is_err() { return; } } });
+    let mut used = 0u64;
+    loop {
+        tokio::select! {
+            frame = frames.recv() => match frame {
+                Some((b'N' | b'D', bytes)) => { print(&bytes)?; used += bytes.len() as u64; if live::write(&mut to, b'K', &used.to_be_bytes()).await.is_err() { return Ok(Left::Lost); } }
+                Some((b'T', bytes)) => if let Some(title) = serde_json::from_slice::<Value>(&bytes).ok().as_ref().and_then(|v| v["title"].as_str()) { print(format!("\x1b]0;{}\x07", clean(title)).as_bytes())?; },
+                Some((b'E', bytes)) => return Ok(Left::Taken(clean(serde_json::from_slice::<Value>(&bytes).unwrap_or_default()["error"].as_str().unwrap_or("This terminal is open on another device now.")))),
+                Some((b'X', _)) => return Ok(Left::Over),
+                Some(_) => {}
+                None => return Ok(Left::Lost),
+            },
+            keys = typed.recv() => match keys { Some(keys) => if live::write(&mut to, b'D', &keys).await.is_err() { return Ok(Left::Lost); }, None => return Ok(Left::Lost) },
+            _ = sized.recv() => { let _ = live::write_json(&mut to, b'Z', &window_size()).await; }
+        }
+    }
 }

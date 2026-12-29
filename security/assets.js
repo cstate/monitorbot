@@ -1,5 +1,17 @@
 import { newId, nowISO, sha } from './util.js';
 
+// A finding is quiet in three ways. Dismissed: for good. Snoozed with an end: until that moment, also when the problem goes away and comes back.
+// Snoozed without an end: until the problem is fixed, so the next time is news again.
+const reopen = (finding, now, quiet, note) => {
+  Object.assign(finding, quiet ? { state: 'snoozed' } : { state: 'open', snoozed_until: null, state_reason: null, state_by: null });
+  finding.events.push({ at: nowISO(now), kind: 'reopened', by: 'scan', note });
+  return !quiet;
+};
+// A fixed finding is found again. Returns whether that is news.
+export function foundAgain(finding, now) { const quiet = Date.parse(finding.snoozed_until) > now(); return reopen(finding, now, quiet, quiet ? 'Still snoozed' : null); }
+// Opens a finding when its snooze is over. Returns whether it did.
+export function wake(finding, now) { return finding.state === 'snoozed' && !!finding.snoozed_until && Date.parse(finding.snoozed_until) <= now() && reopen(finding, now, false, 'Snooze ended'); }
+
 // Findings that are not in a repository: a server, a host on the internet or a supplier. They have the shape of every other finding.
 export class Assets {
   constructor(service) { this.s = service; }
@@ -42,7 +54,7 @@ export class Assets {
       // An open finding that becomes urgent is news again, such as a backdoor in a package that already had a small bug.
       const worse = (shown.exploited && !known.exploited) || (shown.severity === 'critical' && known.severity !== 'critical');
       Object.assign(known, shown);
-      if (known.state === 'fixed') { known.state = 'open'; known.events.push({ at, kind: 'reopened', by: 'scan', note: null }); opened.push(known); }
+      if (known.state === 'fixed') { if (foundAgain(known, this.s.now)) opened.push(known); }
       else if (worse && known.state === 'open') opened.push(known);
     }
     for (const finding of this.all(ref)) if (!seen.has(finding.fingerprint) && rules.includes(finding.rule) && ['open', 'snoozed'].includes(finding.state)) { finding.state = 'fixed'; finding.events.push({ at, kind: 'fixed', by: 'scan', note: null }); fixed.push(finding); }

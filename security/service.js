@@ -1,10 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Advisories } from './advisories.js';
-import { Assets } from './assets.js';
+import { Assets, foundAgain, wake } from './assets.js';
 import { Autopilot, autopilotDefaults } from './autopilot.js';
 import { Connections } from './connections.js';
 import { Guide } from './guide.js';
+import { topicOf } from './health.js';
 import { Tests } from './pentest.js';
 import { Responses } from './responses.js';
 import { Runners } from './runners.js';
@@ -112,7 +113,7 @@ export class SecurityService {
   findingBase(finding, repo) {
     const advisory = finding.advisory_id ? this.store.main.advisories[finding.advisory_id] : null;
     return { id: finding.id, repo_id: finding.repo_id, repo_name: repo?.name ?? finding.asset?.name ?? finding.repo_id, asset: finding.asset ?? null, package: finding.package ?? null, exploited: this.exploited(finding), kind: finding.kind, severity: finding.severity, title: finding.title, cwe: finding.cwe ?? null,
-      file: finding.file ?? null, start_line: finding.start_line ?? null, end_line: finding.end_line ?? null, state: finding.state, verdict: finding.verdict, snoozed_until: finding.snoozed_until ?? null,
+      file: finding.file ?? null, start_line: finding.start_line ?? null, end_line: finding.end_line ?? null, state: finding.state, verdict: finding.verdict, snoozed_until: finding.state === 'snoozed' ? finding.snoozed_until ?? null : null,
       component: finding.component ?? null, reachability: finding.reachability ?? null, fix_pr: finding.fix_pr ?? null,
       advisory: advisory ? { id: advisory.id, aliases: advisory.aliases, kev: !!advisory.kev, epss: advisory.epss ?? null, cvss: advisory.cvss ?? null } : null,
       first_seen: finding.first_seen, last_seen: finding.last_seen, first_scan_id: finding.first_scan_id ?? null };
@@ -343,7 +344,7 @@ export class SecurityService {
   signalOf(finding, repo) {
     const base = { severity: finding.severity, exploited: this.exploited(finding), title: finding.title, detail: finding.detail || finding.exploit || null, repo_id: repo?.id || null, server_id: null, host: null, supplier: null, finding_ids: [finding.id] };
     if (finding.asset) {
-      const { type, id, name } = finding.asset, topic = /^new-/.test(finding.rule) ? 'intrusion' : finding.rule === 'software' ? 'software' : 'exposure';
+      const { type, id, name } = finding.asset, topic = topicOf(finding.rule);
       if (type === 'server') return { ...base, kind: 'server', topic, server_id: id, key: `server:${id}:${finding.id}`, action: finding.package && topic === 'software' ? `Update ${finding.package.name} on ${name}` : `${finding.title} on ${name}` };
       if (type === 'supplier') return { ...base, kind: 'supplier', supplier: id, key: `supplier:${id}:${finding.id}` };
       if (type === 'decoy') return { ...base, kind: 'finding', key: `decoy:${finding.id}` };
@@ -532,7 +533,7 @@ export class SecurityService {
         verdict: entry.verdict || finding.verdict, verifier_note: entry.verifier_note ?? finding.verifier_note, component: entry.component ?? finding.component, start_line: entry.start_line ?? finding.start_line, end_line: entry.end_line ?? finding.end_line, last_seen: at, last_scan_id: scan.id,
         // A text-search "unknown" never replaces an answer the AI gave earlier.
         reachability: entry.reachability && !(finding.reachability?.basis === 'ai' && entry.reachability.basis === 'static' && entry.reachability.state === 'unknown') ? entry.reachability : finding.reachability ?? null });
-      if (finding.state === 'fixed') { finding.state = 'open'; finding.events.push({ at, kind: 'reopened', by: 'scan', note: null }); reopened.push(finding); }
+      if (finding.state === 'fixed' && foundAgain(finding, this.now)) reopened.push(finding);
     }
     for (const finding of Object.values(data.findings)) {
       if (seen.has(finding.fingerprint) || finding.kind === 'import' || !['open', 'snoozed'].includes(finding.state)) continue;
@@ -582,10 +583,11 @@ export class SecurityService {
       // The reason stays on the finding. Repository notes are the owner's own words, and agents read them as such.
       finding.events.push({ at, kind: 'dismissed', by, note: finding.state_reason });
     } else if (input.state === 'snoozed') {
-      const until = Date.parse(input.snoozed_until);
-      need(Number.isFinite(until) && until > this.now(), 'snoozed_until must be a future date.');
-      finding.state = 'snoozed'; finding.snoozed_until = new Date(until).toISOString(); finding.state_by = by; finding.state_reason = input.reason ? String(input.reason).slice(0, 300) : null;
-      finding.events.push({ at, kind: 'snoozed', by, note: finding.snoozed_until });
+      const until = input.snoozed_until === null ? null : Date.parse(input.snoozed_until);
+      need(finding.state !== 'fixed', 'A fixed finding needs no snooze.', 409);
+      need(until === null || Number.isFinite(until) && until > this.now(), 'snoozed_until must be a future date, or null to wait until the problem is fixed.');
+      finding.state = 'snoozed'; finding.snoozed_until = until === null ? null : new Date(until).toISOString(); finding.state_by = by; finding.state_reason = input.reason ? String(input.reason).slice(0, 300) : null;
+      finding.events.push({ at, kind: 'snoozed', by, note: finding.snoozed_until || 'Until it is fixed' });
     } else {
       need(finding.state !== 'fixed', 'A fixed finding reopens on its own when a scan finds it again.', 409);
       finding.state = 'open'; finding.snoozed_until = null; finding.state_reason = null; finding.state_by = null; finding.events.push({ at, kind: 'reopened', by, note: null });
@@ -793,16 +795,31 @@ export class SecurityService {
   }
 
   // ---------- background work ----------
+  // A snooze that ends while the problem is still there is news again, with the alert of a new finding.
+  async wake(now) {
+    const active = this.planState() === 'active', assets = new Map();
+    for (const finding of this.assets.all()) if (wake(finding, this.now)) assets.set(finding.repo_id, [...(assets.get(finding.repo_id) || []), finding]);
+    for (const findings of active ? assets.values() : []) this.tellAgain(findings);
+    for (const repo of Object.values(this.store.main.repos)) {
+      const opened = Object.values(this.store.repo(repo.id).findings).filter(finding => wake(finding, this.now)); if (!opened.length) continue;
+      this.store.touch(repo.id);
+      if (active) await this.alert(repo, { opened, fixed: [], reopened: [] }, { id: `snooze-${now}`, kind: 'snooze', state: 'done' }).catch(error => this.logger.error('Alert failed: ' + error.message));
+    }
+  }
+  tellAgain(findings) {
+    const { type, id, name } = findings[0].asset;
+    if (type === 'server') return this.servers.again(id, findings);
+    if (type === 'host') return this.surface.again(id, findings);
+    for (const finding of findings) if (severityRank[finding.severity] <= 1) this.alertAsset(name, [finding], finding, finding.exploited);
+  }
+
   // The service calls this every second. It does its own pacing.
   async tick() {
     if (this.stopping) return;
     const now = this.now(); await this.responses.tick(now); if (now - this.lastTick < 30000) return;
     this.lastTick = now;
-    for (const finding of this.assets.all()) if (finding.state === 'snoozed' && finding.snoozed_until && Date.parse(finding.snoozed_until) <= now) { finding.state = 'open'; finding.snoozed_until = null; finding.events.push({ at: nowISO(this.now), kind: 'reopened', by: 'scan', note: 'Snooze ended' }); }
+    await this.wake(now);
     const { watch, settings } = this.store.main;
-    // Snooze expiry
-    for (const repo of Object.values(this.store.main.repos)) for (const finding of Object.values(this.store.repo(repo.id).findings))
-      if (finding.state === 'snoozed' && finding.snoozed_until && Date.parse(finding.snoozed_until) <= now) { finding.state = 'open'; finding.snoozed_until = null; finding.events.push({ at: nowISO(this.now), kind: 'reopened', by: 'scan', note: 'Snooze ended' }); this.store.touch(repo.id); }
     await this.pollBatches(now);
     // A read-only or stopped workspace starts no scan and runs no watch.
     if (this.planState() !== 'active') { this.store.save(); return; }

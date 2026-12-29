@@ -1567,6 +1567,11 @@ impl Surface {
         let host = self.store.hosts.get(name);
         Ok(if host.truthy() { self.host_summary(&host) } else { V::Null })
     }
+    /// The snooze of these findings ended and the problem is still there.
+    pub fn again(&self, name: &V, findings: &V) -> Result<()> {
+        let host = self.store.hosts.get(name);
+        if host.falsy() || host.get("ignored").truthy() { Ok(()) } else { self.react(&name.text(), findings) }
+    }
     fn react(&self, name: &str, opened: &V) -> Result<()> {
         let s = self.s();
         for finding in opened.list() {

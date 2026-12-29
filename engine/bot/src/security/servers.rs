@@ -3,6 +3,7 @@ use std::{cmp::Ordering, collections::HashSet, rc::Weak, sync::LazyLock};
 use super::{
     advisories::{cvss3, severity_from_score},
     assets::Assets,
+    health::{health, health_covers, parse_health, topic_of},
     quantum::quantum_ssh,
     service::SecurityService,
     store::SecurityStore,
@@ -261,7 +262,8 @@ pub(super) fn parse_report(text: &str) -> Result<V> {
         "login": one("login").map_or(V::Null, |row| obj! { "accepted": row.count(1, 0.0), "addresses": row.count(2, 0.0), "failed": row.count(3, 0.0) }),
         "auto": obj! { "timer": auto.at(1) == "enabled", "on": auto.at(2) == "1" || auto.at(1) == "enabled" && auto.at(2).falsy(), "origins": auto.or(3, "") },
         "firewall": firewall.map_or(V::Null, |row| obj! { "name": row.at(1), "active": row.at(2) == "active" || row.at(2) == "running" || row.number(2) > 0.0 }),
-        "allow": list("allow", &|row| obj! { "to": row.at(1), "from": row.at(2) })
+        "allow": list("allow", &|row| obj! { "to": row.at(1), "from": row.at(2) }),
+        ..parse_health(&|kind| of(kind).into_iter().map(|row| row.0.clone()).collect())
     })
 }
 
@@ -306,6 +308,17 @@ impl Servers {
         Ok(v(include_str!("collector.sh")))
     }
 
+    /// What should run and does not, by name. A finding that you dismissed does not count.
+    fn stopped(&self, server: &V) -> V {
+        let mut names: Vec<String> = Vec::new();
+        for finding in self.s().assets.all(&self.reference(server)).list() {
+            if ["service", "program"].contains(&finding.get("rule").s()) && finding.get("state") == "open" && finding.get("severity") == "high" {
+                names.push(finding.get("key").text());
+            }
+        }
+        names.sort();
+        names.into_iter().map(v).collect()
+    }
     /// Keys: `{ detail = false }`
     pub fn summary(&self, server: &V, options: &V) -> V {
         let (report, last, paused, software) = (server.get("report"), server.get("last_report_at"), server.get("paused").truthy(), server.get("software").or_else(V::arr));
@@ -313,7 +326,7 @@ impl Servers {
         let firewall = report.get("firewall");
         let base = obj! {
             "id": server.get("id"), "name": server.get("name"), "source": server.get("source"), "paused": paused, "checking": self.is_looking(server), "state": if last.falsy() { "new" } else if late && !paused { "silent" } else { "ok" }, "last_report_at": &last,
-            "address": server.get("address").or(V::Null), "os": report.dig("os.pretty").or(V::Null), "kernel": report.get("kernel").or(V::Null), "uptime_s": report.get("uptime_s").or(0), "reboot_required": report.get("reboot_required").truthy(), "software": &software,
+            "address": server.get("address").or(V::Null), "os": report.dig("os.pretty").or(V::Null), "kernel": report.get("kernel").or(V::Null), "uptime_s": report.get("uptime_s").or(0), "reboot_required": report.get("reboot_required").truthy(), "stopped": self.stopped(server), "software": &software,
             "counts": self.s().assets.counts(&self.reference(server)), "packages": report.get("packages").len() as f64, "firewall": if firewall.truthy() { v(format!("{} {}", firewall.get("name"), if firewall.get("active").truthy() { "active" } else { "off" })) } else { V::Null },
             "auto_updates": if report.falsy() { V::Null } else if report.dig("auto.on").falsy() { v("off") } else if software.some(|item| item.get("auto_update").falsy()) { v("system packages only") } else { v("on") },
             "pending": report.get("pending").or_null(), "error": server.get("error").or(V::Null)
@@ -503,7 +516,7 @@ impl Servers {
         let file = file.as_str().ok_or_else(|| hole("replace"))?;
         Ok(re!(r"\/(?:\d{6,}[\d_-]*|[0-9a-f]{7,40})(?=\/)", "g").swap(file, "/*"))
     }
-    /// Findings that need no lookup: open ports, SSH, updates and signs of a break-in.
+    /// Findings that need no lookup: open ports, SSH, updates, services and signs of a break-in.
     pub fn settings(&self, server: &V) -> Result<V> {
         let (report, baseline, out, outside) = (server.get("report"), server.get("baseline"), V::arr(), server.get("outside"));
         let add = |rule: &str, key: &str, severity: &str, title: String, detail: V, fix: &str| {
@@ -579,6 +592,9 @@ impl Servers {
             let detail = "It has no list of known bugs for this system. Only well-known programs from other sources are checked, by their version.";
             add("coverage", "packages", "medium", format!("cState cannot check the packages of {name}"), v(detail), "Turn on the automatic security updates of the system and follow its security notices.");
         }
+        for finding in health(&report, &server.get("source")).list() {
+            out.push(finding);
+        }
         if baseline.truthy() {
             for key in report.get("keys").list() {
                 let id = format!("{} {}", key.get("user"), key.get("fingerprint"));
@@ -635,11 +651,25 @@ impl Servers {
     /// Stores the findings of `settings`, and starts what follows from the new ones.
     pub fn settle(&self, server: &V, entries: &V) -> Result<()> {
         let rules = arr!["listener", "firewall", "ssh", "updates", "restart", "coverage", "new-key", "new-user", "new-job", "new-program"];
+        for rule in health_covers(&server.get("report")) {
+            rules.push(rule);
+        }
         if server.dig("report.ssh.kexalgorithms").truthy() || server.dig("outside.exchanges").truthy() {
             rules.push("quantum");
         }
         let outcome = self.s().assets.reconcile(&self.asset(server), &rules, entries)?;
         self.react(server, &outcome.get("opened"))
+    }
+    /// The snooze of these findings ended and the problem is still there.
+    pub fn again(&self, id: &V, findings: &V) -> Result<()> {
+        let server = self.store.servers.get(id);
+        if server.falsy() || server.get("paused").truthy() {
+            return Ok(());
+        }
+        if findings.some(|finding| finding.get("rule") == "silent") {
+            self.tell_silent(&server);
+        }
+        self.react(&server, findings)
     }
     fn react(&self, server: &V, opened: &V) -> Result<()> {
         let (s, name, groups) = (self.s(), server.get("name"), V::obj());
@@ -648,7 +678,7 @@ impl Servers {
                 continue;
             }
             let rule = finding.get("rule");
-            groups.or_set(if rule == "software" { "software" } else if rule.s().starts_with("new-") { "intrusion" } else { "exposure" }, V::arr).push(finding);
+            groups.or_set(topic_of(rule.s()), V::arr).push(finding);
         }
         for (topic, findings) in groups.entries() {
             findings.sort_by(|a, b| severity_rank(&a.get("severity")).total_cmp(&severity_rank(&b.get("severity"))));
@@ -986,18 +1016,22 @@ impl Servers {
             });
         }
         let outcome = self.s().assets.reconcile(&self.asset(server), &arr!["silent"], &entries)?;
-        let tell = |state: &str, title: String, detail: Option<String>| {
-            let (events, alert) = (self.s().events.clone(), obj! { "device": &name, "kind": "offline", "state": state, "title": title, ..detail.map(|detail| obj! { "detail": detail }) });
-            spawn(async move {
-                let _ = events.enqueue("device.alert", &alert).await;
-            });
-        };
         if !outcome.get("opened").is_empty() {
-            tell("problem", format!("{name} sends no reports"), Some(format!("The last report came at {} UTC.", text::cut(last.s(), 16).replacen('T', " ", 1))));
+            self.tell_silent(server);
         } else if !outcome.get("fixed").is_empty() && !paused {
-            tell("ok", format!("{name} sends reports again"), None);
+            self.tell(server, "ok", format!("{name} sends reports again"), None);
         }
         Ok(())
+    }
+    fn tell_silent(&self, server: &V) {
+        let last = server.get("last_report_at");
+        self.tell(server, "problem", format!("{} sends no reports", server.get("name")), Some(format!("The last report came at {} UTC.", text::cut(last.s(), 16).replacen('T', " ", 1))));
+    }
+    fn tell(&self, server: &V, state: &str, title: String, detail: Option<String>) {
+        let (events, alert) = (self.s().events.clone(), obj! { "device": server.get("name"), "kind": "offline", "state": state, "title": title, ..detail.map(|detail| obj! { "detail": detail }) });
+        spawn(async move {
+            let _ = events.enqueue("device.alert", &alert).await;
+        });
     }
 }
 

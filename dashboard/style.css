@@ -318,7 +318,7 @@ button.sec-finding{cursor:pointer}
 .ui-collapse[data-open=true]{grid-template-rows:1fr;visibility:visible;transition-delay:0s}
 .ui-collapse-in{min-height:0;overflow:hidden}
 .sec-triage-panel{display:grid;gap:12px;padding:6px 6px 16px}.sec-triage-title{margin:0;font-size:14px;font-weight:600}
-.sec-triage-panel input[type=text],.sec-triage-panel input[type=date]{width:100%;min-height:44px}
+.sec-triage-panel input[type=text],.sec-triage-panel input[type=datetime-local]{width:100%;min-height:44px}
 .sec-promptbox{display:grid;gap:8px;padding:6px}.sec-promptbox p{margin:0;font-size:14px}.sec-promptbox textarea{width:100%;font:12px/1.5 ui-monospace,monospace}
 .sec-finding-sheet .ui-sheet-foot .ui-status{margin-bottom:8px}
 .sec-sheet-section .sec-cost{margin-top:4px}

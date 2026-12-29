@@ -5795,7 +5795,7 @@
         "x-required-scope": "security"
       },
       "patch": {
-        "summary": "Dismiss (with a reason), snooze or reopen a finding",
+        "summary": "Dismiss for good (with a reason), snooze or reopen a finding",
         "responses": {
           "200": {
             "description": "OK"
@@ -5817,7 +5817,7 @@
             "application/json": {
               "schema": {
                 "type": "object",
-                "description": "state: open, dismissed or snoozed; reason; snoozed_until"
+                "description": "state: open, dismissed or snoozed; reason; snoozed_until: a future ISO 8601 time, or null to stay quiet until the problem is fixed"
               }
             }
           }

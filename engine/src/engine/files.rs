@@ -7,7 +7,20 @@ use std::time::Duration;
 
 /// How to reach the engine on this computer. Only the owner of the folder can read it, because of the token.
 #[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct Running { pub port: u16, pub token: String, pub pid: u32, pub version: String }
+pub struct Running { pub port: u16, pub token: String, pub pid: u32, pub version: String, #[serde(flatten)] pub program: Program }
+
+/// The program file that an engine runs. An update puts another file in the same place, often with the same version.
+/// Both are empty for an engine from before this.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Program { #[serde(default)] pub program: String, #[serde(default)] pub build: String }
+impl Program {
+    /// Read it at the start. Later, the file can be the one of an update already.
+    pub fn this() -> Self {
+        let Ok(path) = std::env::current_exe().and_then(|p| p.canonicalize()) else { return Self::default() };
+        let build = std::fs::metadata(&path).ok().and_then(|m| Some(format!("{}-{}", m.len(), m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos())));
+        Self { program: path.display().to_string(), build: build.unwrap_or_default() }
+    }
+}
 
 pub fn is_root() -> bool { cfg!(unix) && std::env::var("USER").as_deref() == Ok("root") || std::env::var("HOME").as_deref() == Ok("/root") }
 pub fn default_folder() -> PathBuf {
@@ -42,17 +55,24 @@ pub async fn alive(folder: &Path) -> Option<Running> {
     answer.status().is_success().then_some(running)
 }
 
-/// Gives the running engine, and starts one when there is none. An engine of another version is replaced.
+/// Gives the running engine, and starts one when there is none. An engine of another version is replaced, and so is one from before an update of this program.
 pub async fn ensure(folder: &Path) -> Result<Running> {
     prepare(folder)?;
-    if let Some(running) = alive(folder).await {
-        if running.version == crate::VERSION { return Ok(running); }
+    let this = Program::this();
+    // To stop an engine helps only when this program is the next one. A service can have another copy of it.
+    let next = service::program(folder).is_none_or(|p| p.canonicalize().is_ok_and(|p| p.display().to_string() == this.program));
+    // A service that waited for the folder since before the update takes over with the old code, so it stops too.
+    for _ in 0..if next { 3 } else { 1 } {
+        let Some(running) = alive(folder).await else { break };
+        let updated = next && running.program != this && (running.program.program.is_empty() || running.program.program == this.program);
+        if running.version == crate::VERSION && !updated { return Ok(running); }
         let client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(3)).build()?;
         let _ = client.post(format!("http://127.0.0.1:{}/v1/stop", running.port)).bearer_auth(&running.token).send().await;
-        for _ in 0..50 { tokio::time::sleep(Duration::from_millis(100)).await; if alive(folder).await.is_none() { break; } }
+        for _ in 0..50 { tokio::time::sleep(Duration::from_millis(100)).await; if alive(folder).await.is_none_or(|r| r.pid != running.pid) { break; } }
         // A service starts the new version by itself.
-        for _ in 0..15 { if let Some(running) = alive(folder).await { return Ok(running); } tokio::time::sleep(Duration::from_millis(100)).await; }
+        for _ in 0..15 { if alive(folder).await.is_some() { break; } tokio::time::sleep(Duration::from_millis(100)).await; }
     }
+    if let Some(running) = alive(folder).await { return Ok(running); }
     // A service is the only one that starts the engine of its folder. A second engine beside it would hold the folder, and the service would fail again and again.
     if service::start(folder) {
         for _ in 0..150 { if let Some(running) = alive(folder).await { return Ok(running); } tokio::time::sleep(Duration::from_millis(100)).await; }
@@ -116,6 +136,18 @@ pub mod service {
         } else {
             std::fs::read_to_string(unit()).is_ok_and(|t| t.contains(&format!("CSTATE_MONITOR_DATA={folder}\""))) && systemctl(&["start", "cstate-monitor.service"]).is_ok()
         }
+    }
+    /// The program that the installed service starts for this folder. Nothing when there is no such service.
+    pub fn program(folder: &Path) -> Option<PathBuf> {
+        let folder = folder.display();
+        if cfg!(target_os = "macos") {
+            let text = std::fs::read_to_string(agent()).ok()?.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&");
+            if !text.contains(&format!("<string>--data</string><string>{folder}</string>")) { return None; }
+            return Some(text.split("<key>ProgramArguments</key><array><string>").nth(1)?.split("</string>").next()?.into());
+        }
+        let text = std::fs::read_to_string(unit()).ok()?;
+        if !text.contains(&format!("CSTATE_MONITOR_DATA={folder}\"")) { return None; }
+        Some(text.lines().find_map(|l| l.strip_prefix("ExecStart=\""))?.split('"').next()?.into())
     }
     pub fn installed() -> bool { if cfg!(target_os = "macos") { agent().exists() } else { unit().exists() } }
 

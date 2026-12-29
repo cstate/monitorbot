@@ -128,12 +128,12 @@ impl Store {
         db.execute("DELETE FROM samples WHERE monitor=?1 AND at<=?2", params![monitor, until])?;
         db.execute("DELETE FROM days WHERE monitor=?1 AND NOT EXISTS(SELECT 1 FROM samples WHERE monitor=?1)", [monitor]).map(|_| ())
     }
-    /// The checks from `from` to `to`, thinned to about `max`. A failure is never left out.
+    /// The checks from `from` to `to`, thinned to about `max`. A failure and the check that ends it are never left out.
     pub fn samples(&self, monitor: &str, from: i64, to: i64, max: i64) -> rusqlite::Result<Vec<Sample>> {
         let db = self.db();
         let count: i64 = db.query_row("SELECT count(*) FROM samples WHERE monitor=?1 AND at BETWEEN ?2 AND ?3", params![monitor, from, to], |r| r.get(0))?;
         let step = (count / max).max(1);
-        let mut q = db.prepare_cached("SELECT at, ok, latency, reason FROM (SELECT *, row_number() OVER (ORDER BY at DESC) n FROM samples WHERE monitor=?1 AND at BETWEEN ?2 AND ?3) WHERE n % ?4 = 1 OR ?4 = 1 OR NOT ok ORDER BY at")?;
+        let mut q = db.prepare_cached("SELECT at, ok, latency, reason FROM (SELECT *, row_number() OVER (ORDER BY at DESC) n, lag(ok) OVER (ORDER BY at) before FROM samples WHERE monitor=?1 AND at BETWEEN ?2 AND ?3) WHERE n % ?4 = 1 OR ?4 = 1 OR NOT ok OR before = 0 ORDER BY at")?;
         q.query_map(params![monitor, from, to, step], sample)?.collect()
     }
     /// Watched time and up time in milliseconds, for whole days in UTC.

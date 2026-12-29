@@ -1,10 +1,11 @@
 #!/bin/sh
 # cState server report. Read only: it changes nothing on this server.
-# It prints versions, listening ports, SSH settings, key fingerprints and names. It never prints file contents, keys, logs or environment variables.
-LC_ALL=C; export LC_ALL; PATH=$PATH:/usr/sbin:/sbin:/usr/local/sbin; export PATH
+# It prints versions, listening ports, SSH and PHP settings, the state of services, key fingerprints and names. It never prints file contents, keys, logs or environment variables.
+LC_ALL=C; export LC_ALL; PATH=$PATH:/usr/sbin:/sbin:/usr/local/sbin; export PATH; cd /
 has() { command -v "$1" >/dev/null 2>&1; }
 row() { k=$1; shift; printf '%s' "$k"; for v in "$@"; do printf '|%s' "$(printf '%s' "$v" | tr -d '\000-\037|')"; done; echo; }
 row v 1
+row script 2
 if [ -r /etc/os-release ]; then ( . /etc/os-release; row os "$ID" "$VERSION_ID" "$PRETTY_NAME" "${VERSION_CODENAME:-}" ); else row os "$(uname -s | tr A-Z a-z)" "$(uname -r)" "$(uname -sr)" ""; fi
 row kernel "$(uname -r)"
 [ -r /proc/uptime ] && row up "$(cut -d. -f1 /proc/uptime)"
@@ -24,6 +25,32 @@ for p in /usr/bin/php[0-9]* /usr/sbin/php-fpm[0-9]* /usr/local/bin/php /usr/loca
 for p in /usr/lib/postgresql/*/bin/postgres; do [ -x "$p" ] && row run postgres "$($p --version 2>/dev/null | grep -oE '[0-9]+(\.[0-9]+)+' | head -1)"; done
 # A process that still runs a deleted program was updated on disk but not restarted.
 [ -d /proc/1 ] && for p in /proc/[0-9]*; do l=$(readlink "$p/exe" 2>/dev/null) || continue; case $l in *' (deleted)') echo "stale|$(basename "${l% (deleted)}" | tr -d '|')";; esac; done | sort | uniq -c | awk '{print $2 "|" $1}' | head -40
+
+# Services that start with the server. An update stops a service for a moment, so one that stands still is asked again after 20 seconds.
+unit() { systemctl show -p LoadState -p ActiveState -p SubState "$1.service" 2>/dev/null </dev/null | awk -F= '{s[$1]=$2} END{print s["LoadState"] != "loaded" ? "none" : s["SubState"] == "auto-restart" ? "failing" : s["ActiveState"]}'; }
+if [ -d /run/systemd/system ] && has systemctl; then
+  known=$(systemctl list-unit-files --type=service --no-legend --no-pager 2>/dev/null </dev/null | awk '$2 ~ /^enabled/ {sub(/\.service$/,"",$1); print $1}' | grep -xE 'supervisord?|crond?|nginx|apache2|httpd|caddy|frankenphp|php[0-9.]*-fpm|mysqld?|mariadb|postgresql|redis(-server)?|valkey(-server)?|memcached|docker|haproxy|traefik')
+  for u in $known; do [ "$(unit "$u")" = active ] || { sleep 20; break; }; done
+  for u in $known; do case $u in supervisor*) ;; *) row svc "$u" "$(unit "$u")";; esac; done
+  systemctl list-units --type=service --state=failed --plain --no-legend --no-pager 2>/dev/null </dev/null | awk '{for(i=1;i<=2;i++) if ($i ~ /\.service$/) {n=$i; sub(/\.service$/,"",n); if (n !~ /^(user@|run-|session-)/) {gsub(/\|/,"",n); print "failed|" n}; break}}' | head -20
+fi
+# Supervisor: how many programs its settings name, and what each one does. Names and states only.
+if has supervisord; then
+  state=none; on=
+  if [ -d /run/systemd/system ] && has systemctl; then for u in supervisor supervisord; do s=$(unit $u); [ "$s" = none ] || { state=$s; on=$(systemctl is-enabled $u 2>/dev/null </dev/null); break; }; done; fi
+  [ "$state" = none ] && { if grep -qsx supervisord /proc/[0-9]*/comm; then state=active; elif [ -r /proc/1/comm ]; then state=inactive; else state=; fi; }
+  set=0; for f in /etc/supervisord.conf /etc/supervisor/supervisord.conf /etc/supervisor/conf.d/*.conf /etc/supervisord.d/*.ini /etc/supervisord.d/*.conf; do [ -f "$f" ] || continue; [ -r "$f" ] || { set=; break; }; set=$((set + $(grep -cE '^[[:space:]]*\[(program|fcgi-program):' "$f"))); done
+  list=; run=
+  if [ "$state" = active ] && has supervisorctl; then out=$(timeout 10 supervisorctl status 2>/dev/null </dev/null); code=$?; states='$2 ~ /^(RUNNING|STARTING|BACKOFF|STOPPING|STOPPED|EXITED|FATAL|UNKNOWN)$/'
+    # 0 and 3 are answers. Without the right to ask, the text is an error and no program is in it.
+    if [ $code = 0 ] || [ $code = 3 ]; then [ -n "$(printf '%s\n' "$out" | awk "!($states) && NF")" ] || { list=$(printf '%s\n' "$out" | awk "$states" | grep -c .); run=$(printf '%s\n' "$out" | awk '$2 ~ /^(RUNNING|STARTING)$/' | grep -c .); }; fi
+    printf '%s\n' "$out" | awk '$2 == "FATAL" || $2 == "BACKOFF" {n=$1; sub(/^.*:/,"",n); sub(/_[0-9]+$/,"",n); gsub(/\|/,"",n); if (!s[n]++) print "supbad|" n "|" $2}' | head -20; fi
+  row sup "$state" "$on" "$set" "$list" "$run"
+fi
+# PHP for websites: three settings, read from the PHP-FPM that runs. Anyone can give a process this name, so only programs in the folders of the system are asked.
+for f in $(grep -ls '^php-fpm: master' /proc/[0-9]*/cmdline); do b=$(readlink "${f%/cmdline}/exe" 2>/dev/null) || b=/usr/sbin/php-fpm$(tr '\000' ' ' < "$f" 2>/dev/null | sed -nE 's|.*/([0-9]+\.[0-9]+)/.*|\1|p'); b=${b% (deleted)}
+  case $b in /usr/sbin/php-fpm*|/usr/bin/php-fpm*|/usr/local/sbin/php-fpm*|/opt/remi/php*/root/usr/sbin/php-fpm) [ -x "$b" ] && timeout 10 "$b" -i 2>/dev/null </dev/null | awk -F' => ' '$1 == "PHP Version" && !v {v=$2} $1 == "opcache.enable" {o=$2} $1 == "display_errors" {d=$2} $1 == "xdebug.mode" {x=$2} END{if (v) print "php|" v "|" (o ? o : "none") "|" d "|" x}';; esac; done | sort -u | head -20
+[ -r /proc/meminfo ] && awk '/^MemTotal:/{t=$2} /^SwapTotal:/{s=$2} END{print "mem|" t "|" s}' /proc/meminfo
 
 if has docker && docker ps -q >/dev/null 2>&1; then docker ps --format '{{.Names}}|{{.Image}}|{{.Ports}}' 2>/dev/null | head -100 | sed 's/^/ctr|/'
   for i in $(docker ps -q 2>/dev/null | head -100); do docker inspect -f '{{.Name}}{{range .Config.Env}} {{.}}{{end}}' "$i" 2>/dev/null | awk '{n=substr($1,2); for(i=2;i<=NF;i++) if ($i ~ /^(PHP|NGINX|NODE|REDIS|VALKEY|PG|MYSQL|MARIADB|CADDY|PYTHON|GOLANG)_VERSION=[0-9][0-9A-Za-z.+~:-]*$/) {split($i,a,"_VERSION="); print "ctrver|" n "|" tolower(a[1]) "|" a[2]}}'; done; fi

@@ -21,6 +21,10 @@ const LISTENS: i64 = 40_000;
 const FRESH: i64 = 4_000;
 /// A command or a file that nobody finished.
 const WORK_LIFE: i64 = 120_000;
+/// Requests that wait for an answer of the app.
+const OPEN_MAX: usize = 32;
+/// Answers that stay, for a phone that asks a second time.
+const DONE_MAX: usize = 24;
 /// A file that waits for the iPhone.
 const OFFER_LIFE: i64 = 24 * 60 * 60_000;
 /// The largest file, as the apps allow it.
@@ -56,7 +60,8 @@ struct Work { id: String, kind: String, data: Value, made: i64, taken: bool, res
 impl Inner {
     fn clean(&mut self) {
         let now = now_ms();
-        self.work.retain(|w| now - w.made < WORK_LIFE);
+        let mut extra = self.work.iter().filter(|w| w.result.is_some()).count().saturating_sub(DONE_MAX);
+        self.work.retain(|w| { let old = w.result.is_some() && extra > 0; if old { extra -= 1; } !old && now - w.made < WORK_LIFE });
         self.offers.retain(|o| now - o.1 < OFFER_LIFE);
         let offered: Vec<String> = self.offers.iter().filter_map(|o| o.0["file"].as_str().map(str::to_owned)).collect();
         self.files.retain(|id, f| offered.contains(id) || now - f.1 < WORK_LIFE);
@@ -162,7 +167,8 @@ pub async fn route(control: &Control, who: &Caller, kind: Option<&str>, actions:
             // The connection can send a question twice. The Mac runs it once.
             if !inner.work.iter().any(|w| w.id == id) {
                 if !inner.app_is_open() { return Err(Refusal(503, "cState is not open on this Mac.".into())); }
-                if inner.work.len() >= 32 { return Err(Refusal(429, "Too many requests wait for this Mac.".into())); }
+                // Only what has no answer yet counts. A volume that moves is many small requests, one after the other.
+                if inner.work.iter().filter(|w| w.result.is_none()).count() >= OPEN_MAX { return Err(Refusal(429, "This Mac is busy. Try again in a moment.".into())); }
                 inner.work.push(Work { id: id.into(), kind: kind.into(), data: v["data"].clone(), made: now_ms(), taken: false, result: None });
                 control.for_app.notify_waiters();
             }

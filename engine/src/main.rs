@@ -97,6 +97,8 @@ enum Command {
     },
     /// Take the access of an AI app away
     Disconnect { app: String, #[arg(long)] dry_run: bool },
+    /// Go on in this window with a terminal that a phone opened. Without an id it is the newest one
+    Attach { id: Option<String> },
     /// Hold one terminal
     #[command(hide = true)] Hold { id: String, #[arg(long, default_value_t = 80)] cols: u16, #[arg(long, default_value_t = 24)] rows: u16, #[arg(long)] folder: Option<String> },
     /// MonitorBot for one person on this Mac. The app starts it with a file of settings
@@ -181,6 +183,7 @@ fn computer() -> String {
 }
 
 async fn serve(folder: PathBuf, options: Serve) -> Result<()> {
+    let program = files::Program::this();
     files::prepare(&folder)?;
     // Two engines with one folder would check everything twice.
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(folder.join("engine.lock"))?;
@@ -201,7 +204,7 @@ async fn serve(folder: PathBuf, options: Serve) -> Result<()> {
     let engine = Engine::new(store, Options { name, public_only: options.place.public_only, public_url: options.place.public_url, net: net::Options { relays: options.place.relay, local_only: options.place.local_only, port: 0 }, direct })?;
     engine.set_port(port);
     if engine.options.direct && let Err(e) = engine.go_direct().await { eprintln!("{e} This location works for this computer only."); }
-    files::write_private(&files::running_file(&folder), &serde_json::to_string(&files::Running { port, token: engine.token.clone(), pid: std::process::id(), version: cstate_core::VERSION.into() })?)?;
+    files::write_private(&files::running_file(&folder), &serde_json::to_string(&files::Running { port, token: engine.token.clone(), pid: std::process::id(), version: cstate_core::VERSION.into(), program })?)?;
     println!("cState Monitor {} watches from \"{}\" on port {port}.", cstate_core::VERSION, engine.options.name);
     tokio::spawn(engine.clone().run());
     let signals = engine.clone();
@@ -371,6 +374,7 @@ async fn run(cli: Cli) -> Result<()> {
             return Ok(());
         }
         Command::Ensure => { println!("{}", serde_json::to_string(&files::ensure(&folder).await?)?); return Ok(()); }
+        Command::Attach { id } => return cstate_core::engine::terminal::show(&folder, id).await,
         Command::Hold { id, cols, rows, folder: place } => return cstate_core::engine::terminal::hold(&folder, &id, cols, rows, place).await,
         Command::Stop => { println!("{}", if files::stop(&folder).await { "The monitor stopped. Nothing is watched from this computer now." } else { "No monitor runs here." }); return Ok(()); }
         Command::Service { action } => {

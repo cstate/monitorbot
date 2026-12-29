@@ -208,7 +208,7 @@
 		},
 		{
 			"name": "cstate_security_findings", "title": "List security findings", "group": "security", "right": "security:read", "doors": ["local"],
-			"description": "Lists security findings, worst first: known problems in packages, secrets, risky code, and vulnerabilities that AI confirmed. plausible means not confirmed yet. not_used means that the code does not seem to use the package.",
+			"description": "Lists security findings, worst first: known problems in packages, secrets, risky code, vulnerabilities that AI confirmed, and problems on servers, such as a service that does not run or OPcache that is off (kind server). plausible means not confirmed yet. not_used means that the code does not seem to use the package.",
 			"annotations": {"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
 			"input": {"type":"object","properties":{"repo":{"type":"string","minLength":1,"maxLength":100,"description":"Repository id or name."},"severity":{"type":"string","enum":["critical","high","medium","low","info"]},"kind":{"type":"string","enum":["advisory","secret","pattern","ai","import","server","surface","supplier","pentest"]},"state":{"type":"string","enum":["open","fixed","dismissed","snoozed","all"],"description":"Default open."},"verdict":{"type":"string","enum":["confirmed","plausible"]},"reachability":{"type":"string","enum":["used","not_used","unknown"]},"limit":{"type":"integer","minimum":1,"maximum":50,"description":"Findings in one answer. Default 20."},"cursor":{"type":"string","maxLength":40,"description":"next_cursor of the previous answer."}},"additionalProperties":false}
 		},
@@ -226,9 +226,15 @@
 		},
 		{
 			"name": "cstate_security_finding_dismiss", "title": "Dismiss a security finding", "group": "security", "right": null, "doors": ["local"],
-			"description": "Dismisses one finding with a reason. A person can open it again.",
+			"description": "Dismisses one finding for good, with a reason. It stays quiet also when the problem comes back. A person can open it again.",
 			"annotations": {"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false},
 			"input": {"type":"object","properties":{"id":{"type":"string","description":"Finding id, for example fnd-1a2b3c4d5e6f.","minLength":1,"maxLength":80},"reason":{"type":"string","description":"Why the finding is dismissed.","minLength":3,"maxLength":300}},"additionalProperties":false,"required":["id","reason"]}
+		},
+		{
+			"name": "cstate_security_finding_snooze", "title": "Snooze a security finding", "group": "security", "right": null, "doors": ["local"],
+			"description": "Keeps one finding quiet for a number of hours, or until the problem is fixed. After that the finding opens again if the problem is there. Give hours or until_fixed, not both. To keep it quiet for good, dismiss it.",
+			"annotations": {"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false},
+			"input": {"type":"object","properties":{"id":{"type":"string","description":"Finding id, for example fnd-1a2b3c4d5e6f.","minLength":1,"maxLength":80},"hours":{"type":"integer","minimum":1,"maximum":8760,"description":"How many hours from now. A day is 24, a week is 168."},"until_fixed":{"type":"boolean","description":"true: quiet until a check no longer finds the problem."},"reason":{"type":"string","description":"Why.","maxLength":300}},"additionalProperties":false,"required":["id"]}
 		},
 		{
 			"name": "cstate_security_finding_fix_diff", "title": "Get a suggested fix", "group": "security", "right": null, "doors": ["local"],

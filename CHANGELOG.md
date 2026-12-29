@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased
+
+- New in the engine: `cstate-monitor attach` goes on with a terminal of the phone in this window. On a Mac, the phone can open that window itself. See [docs/live.md](docs/live.md).
+- Fixed in the engine: finished requests to a Mac no longer count against the limit of 32. Before, a volume slider could fill it.
+- Fixed in the engine: `cstate-monitor ensure` replaces an engine that started before an update of the program, also when the version is the same. It does not touch an engine that another copy of the program started.
+- The list of terminals asks all of them at once. One that hangs no longer delays the others.
+- The history of a monitor in the engine always keeps the check that ends an outage, so the length of an outage is right in a long period.
+- New: server alerts for services. You get an alert when Supervisor, cron, nginx, PHP-FPM, a database or another known service should run and does not. The same goes for a program that Supervisor cannot start.
+- New findings without an alert: Supervisor runs but nothing uses it, a systemd service failed, OPcache is off, PHP shows errors to visitors, Xdebug is on, and a small server has no swap space.
+- `Server` has the new field `stopped`: the names of what should run and does not. A signal from a server can have the topic `health`, and a rule can use it.
+- Snooze a finding for hours, for days, until a date and time, or **until it is fixed**. Send `"snoozed_until": null` for the last one. After that, the next time is news again. **Dismiss** still keeps a finding quiet for good.
+- A snooze with an end now holds until its end, also when the problem goes away and comes back.
+- When a snooze ends and the problem is still there, you get an alert again. Before, the finding opened without one.
+- A server that sends its own report needs the new script once. Until then, a finding says that its script is old.
+
 ## 1.2.0 — 2026-12-28
 
 - New kind of monitor: `mcp`, for an MCP server that AI apps use. It must answer and give its list of tools. When a tool is new, gone or has another text, you get an alert, because a changed text can give an AI app new instructions. The old and the new protocol work. Without a sign-in, a server that asks for one counts as up.

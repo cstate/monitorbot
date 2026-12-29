@@ -42,7 +42,7 @@ pub struct Remote {
 struct No(&'static str, String);
 fn no(code: &'static str, text: &str) -> No { No(code, text.into()) }
 impl From<anyhow::Error> for No { fn from(e: anyhow::Error) -> Self { No("failed", e.to_string()) } }
-impl From<Refusal> for No { fn from(e: Refusal) -> Self { No(if e.0 == 404 { "gone" } else if e.0 == 429 { "limit" } else { "failed" }, e.1) } }
+impl From<Refusal> for No { fn from(e: Refusal) -> Self { No(if e.0 == 404 { "gone" } else if e.0 == 409 { "busy" } else if e.0 == 429 { "limit" } else { "failed" }, e.1) } }
 impl From<rusqlite::Error> for No { fn from(e: rusqlite::Error) -> Self { Refusal::from(e).into() } }
 
 /// Only an own device of the owner. Never a teammate, a viewer, a backup or a server.
@@ -107,7 +107,7 @@ impl Visit {
             "terminal" => {
                 self.allow(&peer, "terminal", send, recv).await?;
                 if !super::terminal::is_possible() { return Err(no("failed", "The user of cState Monitor on this server has no shell.")); }
-                let (holder, about) = super::terminal::attach(&self.engine.store.folder, &hello).await?;
+                let (holder, about) = super::terminal::attach(&self.engine.store.folder, &hello, &peer.id, &peer.name).await?;
                 let mut session = Session::open(&self.engine, &peer, "terminal", &self.connection)?;
                 Session::note(&self.engine, &session.id, &peer, "terminal", &self.connection)?;
                 live::write_json(send, b'R', &about).await?;
@@ -364,6 +364,8 @@ pub async fn route(engine: &Arc<Engine>, who: &Caller, method: &str, parts: &[&s
         ("DELETE", ["sessions"]) => { local()?; end(engine, |_, _| true); let _ = ask(engine, false, json!({ "kind": "stop" })).await; ok(json!({})) }
         ("GET", ["terminals"]) => { may("terminal")?; ok(json!({ "terminals": super::terminal::list(&engine.store.folder).await })) }
         ("DELETE", ["terminals", id]) => { may("terminal")?; super::terminal::end(&engine.store.folder, id).await?; ok(json!({})) }
+        // The person goes on in a window of this Mac. The phone then gets the word that the terminal is open there.
+        ("POST", ["terminals", id, "open"]) => { may("terminal")?; super::terminal::open(&engine.store.folder, id).await?; ok(json!({})) }
         ("GET", ["ports"]) => { may("ports")?; let own = engine.port(); ok(json!({ "ports": ports().await.into_iter().filter(|p| p.0 != own).map(|(port, program)| json!({ "port": port, "program": program })).collect::<Vec<_>>() })) }
         _ => Err(gone()),
     }

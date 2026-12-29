@@ -6,6 +6,8 @@ const STATE={ok:['healthy','Reporting'],silent:['danger','Silent'],new:['neutral
 const SOURCE={ssh:'A runner reads it over SSH',push:'The server sends its report'};
 const SSH_NAME={passwordauthentication:'Sign-in with a password',permitrootlogin:'Sign-in as root',kbdinteractiveauthentication:'Keyboard-interactive sign-in',permitemptypasswords:'Empty passwords',x11forwarding:'X11 forwarding',port:'Port'};
 const uptime=s=>s>=172800?plural(Math.floor(s/86400),'day'):s>=7200?plural(Math.floor(s/3600),'hour'):plural(Math.max(1,Math.floor(s/60)),'minute');
+// An older cState Monitor does not send "stopped".
+export const stoppedText=s=>s.stopped?.length?s.stopped.length===1?`${s.stopped[0]} is not running`:`${s.stopped.length} services are not running`:null;
 const fullDate=iso=>new Date(iso).toLocaleDateString([],{year:'numeric',month:'short',day:'numeric'});
 
 export function createView(ctx){
@@ -16,12 +18,13 @@ export function createView(ctx){
  async function render(live){
   await read();if(!live())return null;
   host=slot('div','sec-list-host');draw();
-  return h('div',{class:'sec-servers'},items.length?h('div',{class:'sec-subhead'},h('p',{class:'sec-sub'},'cState compares the software of each server with known bugs. It also notes new users, keys and open ports.'),admin()?Button({label:'Add server',icon:'plus',variant:'primary',onClick:add}):null):null,host);
+  return h('div',{class:'sec-servers'},items.length?h('div',{class:'sec-subhead'},h('p',{class:'sec-sub'},'cState compares the software of each server with known bugs. It also notes new users, keys and open ports, and services that do not run.'),admin()?Button({label:'Add server',icon:'plus',variant:'primary',onClick:add}):null):null,host);
  }
  function draw(){host?.draw(items,()=>items.length?h('ul',{class:'sec-list'},...items.map(row)):EmptyState({icon:'hard-drives',title:'No server yet.',text:admin()?'Add one to see its software, its open ports and what changed on it.':'An admin adds the first server.',action:admin()?{label:'Add server',icon:'plus',variant:'primary',onClick:add}:undefined}));}
  function row(s){
   const marks=h('span',{class:'sec-f-marks'},...counted(s.counts));
   if(s.software?.some(x=>x.exploited))marks.append(Badge({value:'danger',text:'Exploited software'}));
+  if(stoppedText(s))marks.append(Badge({value:'danger',text:stoppedText(s)}));
   if(s.reboot_required)marks.append(Badge({value:'warning',text:'Needs a restart'}));
   if(s.firewall===null&&s.last_report_at)marks.append(Badge({value:'warning',text:'No firewall found'}));else if(/ off$/.test(s.firewall||''))marks.append(Badge({value:'warning',text:'Firewall off'}));
   if(s.auto_updates==='off')marks.append(Badge({value:'warning',text:'Automatic updates off'}));
@@ -47,9 +50,9 @@ export function createView(ctx){
    sheet.foot.replaceChildren(parts.status,parts.foot);
   }
   parts.head.draw([s.name,s.state,s.paused],()=>{sheetHead(sheet,s.name,{lead:h('div',{class:'sec-sheet-badges'},badge(s)),meta:h('p',{class:'sec-sheet-meta'},[s.os,s.address].filter(Boolean).join(' · ')||SOURCE[s.source])});return null;});
-  parts.top.draw([s.last_report_at,s.error,s.uptime_s,s.reboot_required,s.auto_updates,s.pending,s.firewall,s.state,s.checking],()=>!s.last_report_at?section('No report yet',h('p',{class:'sec-prose'},s.source==='push'?'The server has not sent a report. Set up the script that reads it, then wait for the first report.':'The runner has not read this server yet.'),s.error&&h('p',{class:'sec-warn'},icon('warning'),s.error)):section('State',
+  parts.top.draw([s.last_report_at,s.error,s.uptime_s,s.reboot_required,s.stopped,s.auto_updates,s.pending,s.firewall,s.state,s.checking],()=>!s.last_report_at?section('No report yet',h('p',{class:'sec-prose'},s.source==='push'?'The server has not sent a report. Set up the script that reads it, then wait for the first report.':'The runner has not read this server yet.'),s.error&&h('p',{class:'sec-warn'},icon('warning'),s.error)):section('State',
    s.state==='silent'&&!s.paused?h('p',{class:'sec-warn'},icon('warning'),h('span',{},'The last report came ',ageEl(s.last_report_at),'. The facts below can be old.')):null,s.error&&h('p',{class:'sec-warn'},icon('warning'),s.error),
-   facts([['Last report',ageEl(s.last_report_at)],['How it reports',SOURCE[s.source]],['Kernel',s.kernel&&mono(s.kernel)],['Running for',s.uptime_s?uptime(s.uptime_s):null],['Restart',s.reboot_required?'Needed, to finish an update':'Not needed'],['Automatic updates',{off:'Off',on:'On','system packages only':'On, for system packages only'}[s.auto_updates]],['Updates to install',s.pending!=null?fmt.number(s.pending):'Unknown'],['Firewall',s.firewall||'None found']])));
+   facts([['Last report',ageEl(s.last_report_at)],['How it reports',SOURCE[s.source]],['Kernel',s.kernel&&mono(s.kernel)],['Running for',s.uptime_s?uptime(s.uptime_s):null],['Restart',s.reboot_required?'Needed, to finish an update':'Not needed'],['Not running',s.stopped?.length?s.stopped.join(', '):null],['Automatic updates',{off:'Off',on:'On','system packages only':'On, for system packages only'}[s.auto_updates]],['Updates to install',s.pending!=null?fmt.number(s.pending):'Unknown'],['Firewall',s.firewall||'None found']])));
   const n=total(s.counts);
   parts.findings.draw([s.id,s.counts],()=>{
    if(!s.last_report_at)return null;

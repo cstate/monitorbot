@@ -203,7 +203,17 @@ FindingDetail = FindingSummary + {
 }
 ```
 
-Secret excerpts are masked (`AKIA************`). `PATCH /findings/{id}` `{"state": "dismissed", "reason": "test fixture"}` or `{"state": "snoozed", "snoozed_until": "2026-12-22"}` or `{"state": "open"}`. Needs `security`. A dismissal reason is required. `POST /findings/{id}/fix` (admin) asks the review model for a patch: `{"diff": "--- a/…", "note": "…", "cost_cents": 3}`. It needs an AI provider and never changes the checkout. `POST /findings/{id}/agent` records "sent to agent" and returns `{"prompt": "…"}`, the finding as a task for a coding agent.
+Secret excerpts are masked (`AKIA************`). `PATCH /findings/{id}` `{"state": "dismissed", "reason": "test fixture"}` or `{"state": "snoozed", "snoozed_until": "2026-12-22T14:00:00Z"}` or `{"state": "snoozed", "snoozed_until": null}` or `{"state": "open"}`. Needs `security`. A dismissal reason is required. A fixed finding cannot be snoozed (409). `POST /findings/{id}/fix` (admin) asks the review model for a patch: `{"diff": "--- a/…", "note": "…", "cost_cents": 3}`. It needs an AI provider and never changes the checkout. `POST /findings/{id}/agent` records "sent to agent" and returns `{"prompt": "…"}`, the finding as a task for a coding agent.
+
+How long a finding stays quiet:
+
+| Choice | Request | Ends | When the problem goes away and comes back |
+|---|---|---|---|
+| Dismiss | `dismissed` with a reason | Never. A person opens it again | Quiet |
+| Snooze for a time | `snoozed` with a time | At that time | Quiet until that time |
+| Snooze until it is fixed | `snoozed` with `null` | When a check no longer finds the problem | It opens again |
+
+A finding that opens again is news: it sends the same alert as a new finding, and a rule can act on it. `snoozed_until` is `null` in every other state. An older server refuses `null`.
 
 #### Fix pull requests (off by default)
 
@@ -384,7 +394,7 @@ A step that no runner can do is `blocked` and says why ("No runner has this repo
 
 ```json
 Rule = {"id": "rule-…", "name": "Exploited package", "enabled": true, "builtin": "exploited-package" | null,
-  "when": {"signal": "package", "exploited": true | null, "min_severity": "high" | null, "repo": null, "server": null, "supplier": null, "topic": "software" | "intrusion" | "exposure"},
+  "when": {"signal": "package", "exploited": true | null, "min_severity": "high" | null, "repo": null, "server": null, "supplier": null, "topic": "software" | "intrusion" | "exposure" | "health"},
   "steps": [StepInput], "fired": 3, "last_fired_at": "…" | null}
 ```
 
@@ -441,10 +451,32 @@ A shield always ends: `minutes` is 5 to 1440 (default 60). MonitorBot restores t
 Server = {"id": "web-1", "name": "web-1", "source": "ssh" | "push", "paused": false, "checking": false, "state": "ok" | "silent" | "new", "last_report_at": "…",
   "os": "Ubuntu 26.04.1 LTS", "kernel": "…", "uptime_s": 48000, "reboot_required": false, "address": "203.0.113.4" | null,
   "software": [{"name": "nginx", "version": "1.30.9", "source": "nginx.org", "where": "system" | "<container>", "auto_update": false, "exploited": false, "fixed_version": null, "latest": "1.30.9" | null, "ends_at": "2028-12-31" | null}],
-  "counts": {…open by severity}, "packages": 812, "firewall": "ufw active" | null, "auto_updates": "system packages only" | "off" | "on" | null, "pending": 0 | null, "error": null}
+  "counts": {…open by severity}, "packages": 812, "firewall": "ufw active" | null, "auto_updates": "system packages only" | "off" | "on" | null, "pending": 0 | null, "stopped": ["Supervisor"], "error": null}
 ```
 
-The collector is a read-only shell script. It reads package versions, running services, listening ports, SSH settings, SSH key fingerprints, cron and timer names, new files under web roots with PHP in upload folders, and recent sign-in counts. It also lists new programs and scripts in `/tmp`, `/var/tmp` and `/dev/shm`, with or without the right to run. MonitorBot counts bugs that have a fix (rule `software`). A distribution lists many without one: a backdoor or a bug in CISA KEV without a fix is a critical finding (`software-unfixed`), and the other serious ones are one `info` finding (`software-waiting`). A version with a backdoor is always critical. Debian testing, Debian unstable and Kali use the advisories of Debian 14. A system without advisories gets a medium finding (`coverage`). An open finding that becomes critical or exploited alerts again. It sends no file contents, no key material, no environment variables and no log lines.
+`stopped` names the services and Supervisor programs that should run and do not. It lists open high findings only, so a dismissed one is not in it.
+
+The collector is a read-only shell script. It reads package versions, the state of services and Supervisor programs, three PHP settings, listening ports, SSH settings, SSH key fingerprints, cron and timer names, new files under web roots with PHP in upload folders, and recent sign-in counts. It also lists new programs and scripts in `/tmp`, `/var/tmp` and `/dev/shm`, with or without the right to run. MonitorBot counts bugs that have a fix (rule `software`). A distribution lists many without one: a backdoor or a bug in CISA KEV without a fix is a critical finding (`software-unfixed`), and the other serious ones are one `info` finding (`software-waiting`). A version with a backdoor is always critical. Debian testing, Debian unstable and Kali use the advisories of Debian 14. A system without advisories gets a medium finding (`coverage`). An open finding that becomes critical or exploited alerts again. It sends no file contents, no key material, no environment variables and no log lines.
+
+**Services and PHP** (`security/health.js`). These findings have the topic `health` and belong to no threat. Only `high` sends an alert.
+
+| Rule | Finding | Severity |
+|---|---|---|
+| `service` | A known service starts with the server and does not run: Supervisor, cron, nginx, Apache, Caddy, PHP-FPM, MySQL, MariaDB, PostgreSQL, Redis, Valkey, memcached, Docker, HAProxy, Traefik | `high`. `low` when another web server or PHP-FPM runs, or when Supervisor has no programs |
+| `service` | Another systemd service failed | `medium` |
+| `service` | Supervisor did not load its programs, or all of them are stopped | `medium` |
+| `service` | Supervisor runs, but nothing uses it | `low` |
+| `program` | Supervisor cannot keep a program running (`FATAL` or `BACKOFF`) | `high` |
+| `php` | PHP shows errors to visitors | `medium` |
+| `php` | OPcache is off, or Xdebug is on | `low` |
+| `memory` | Less than 4 GB of memory and no swap space | `low` |
+| `coverage` | The report script is older than this check | `low` |
+
+- The script waits 20 seconds and asks again when a service does not run, so an update that restarts it makes no alert.
+- A service that you turned off with `systemctl disable` makes no finding. Supervisor is the exception while its settings name a program.
+- The state of Supervisor programs needs root. Without it, an open `program` finding stays as it was.
+- PHP settings come from the PHP-FPM that runs on the server itself, from a folder of the system such as `/usr/sbin`. A PHP-FPM in another folder is not asked, because the script can run as root. Settings of one pool, PHP in a container, `mod_php` and FrankenPHP are not read.
+- `script|2` in the report is the version of the script. Raise it in `collector.sh` and `scriptVersion` together. `collector.sh` has three equal copies: `security/`, `engine/bot/src/security/` and `lib/runner/` in cstate-cli.
 
 ### Attack surface
 
@@ -650,7 +682,7 @@ The web console shows a Security item after On-call. It hides when `GET /v1/secu
 - Tabs: Findings, Responses, Updates, Servers, Surface, Tests, Repositories, Setup. Responses shows what needs you first. The overview strip above them counts open findings by severity and acts as filters.
 - Polling: `GET /security` every 5 seconds while `running` is not empty, every 30 seconds otherwise, and not while the tab is hidden.
 - Findings use `state`, `verdict`, `severity`, `kind`, `repo` and `q`. Open means `state=open&verdict=confirmed`. Unconfirmed means `verdict=plausible`.
-- Dismiss sends `reason` as `<chip>: <note>`. Snooze sends `snoozed_until` as `YYYY-MM-DD`. Both show an undo toast that sends `state:open`.
+- Dismiss sends `reason` as `<chip>: <note>`. Snooze sends `snoozed_until` as an ISO 8601 time, or `null` for "Until it is fixed". Both show an undo toast that sends `state:open`.
 - Keys on the list: `j`/`k` move, `Enter` opens, `d` dismiss, `s` snooze. Keyboard actions skip animation.
 - Setup saves each setting on change with `PATCH /settings` and sends the whole section it changed.
 - Motion tokens are `--t-press`, `--t-hover`, `--t-ui`, `--t-exit` and `--t-morph`. Reduced motion sets all to 1 ms.

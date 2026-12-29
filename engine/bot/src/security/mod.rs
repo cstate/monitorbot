@@ -11,6 +11,7 @@ pub mod git;
 pub mod github;
 pub mod github_events;
 pub mod guide;
+pub mod health;
 pub mod inventory;
 pub mod lockfiles;
 pub mod patterns;

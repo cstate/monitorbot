@@ -46,7 +46,11 @@ The phone signs only when the level is the one it asked for, and both ids are ri
 
 ## `terminal`
 
-Hello: `{"kind":"terminal","id":null,"cols":80,"rows":24,"folder":null}`. Without an id it starts a new shell. Ready: `{"id":"…","title":"…","new":true}`.
+Hello: `{"kind":"terminal","id":null,"cols":80,"rows":24,"folder":null,"gentle":false}`. Without an id it starts a new shell. Ready: `{"id":"…","title":"…","new":true,"opens":true}`. `opens` means that the computer can show the terminal in a window.
+
+One device has a terminal at a time, and the last one that opens it gets it. The other one gets `E` with the code `busy` and a sentence that names the new place. A phone that comes back by itself sends `gentle: true`. Then it gets `busy` when another device has the terminal, and does not take it.
+
+On the computer, `cstate-monitor attach <id>` shows a terminal in the window that runs it, over the socket of the holder.
 
 | Kind | Direction | Content |
 | --- | --- | --- |
@@ -164,8 +168,9 @@ Only the devices of the owner, and never a server. `local` means the app or the 
 | `POST /v1/remote/permission` | Local | `{"level":"look"}` |
 | `GET /v1/remote/sessions` | Local | The sessions of the last 90 days: `{"sessions":[{"id","device","name","level","started","ended","path","reason"}]}` |
 | `DELETE /v1/remote/sessions` | Local | Ends all sessions now |
-| `GET /v1/remote/terminals` | Device with `terminal`, local | `{"terminals":[{"id","title","folder","started","busy","attached"}]}` |
+| `GET /v1/remote/terminals` | Device with `terminal`, local | `{"terminals":[{"id","title","folder","started","busy","attached","on"}]}`. `on` is the name of the device that has it now |
 | `DELETE /v1/remote/terminals/{id}` | Device with `terminal`, local | Ends the shell |
+| `POST /v1/remote/terminals/{id}/open` | Device with `terminal`, local | Mac only: opens the terminal in a window on the Mac, which takes it over |
 | `GET /v1/remote/ports` | Device with `ports`, local | `{"ports":[{"port":3000,"program":"node"}]}` |
 | `PUT /v1/relays` | Local | `{"urls":["https://…"],"devices":["<id>"]}`: the relays of the account and the devices they let in. The answer is `{"used":true}`. With a device outside of the list, or an open invitation, the computer stays on the public relays |
 
@@ -173,9 +178,16 @@ Actions use the queue of `/v1/mac/work` with the kind `action` and need the leve
 
 | `do` | More fields | Result |
 | --- | --- | --- |
-| `shortcuts` | | `{"shortcuts":[{"id":"<uuid>","name":"…"}]}` |
-| `runShortcut` | `id`, `name`, `input` | `{"output":"…"}` |
-| `apps` | | `{"running":[{"id":"<bundle id>","name":"…","active":true}],"all":[{"id","name"}],"volume":0.5,"muted":false}` |
+| `shortcuts` | | `{"shortcuts":[{"id":"<uuid>","name":"…"}],"runs":true}`. `runs` means that the Mac knows the five actions below |
+| `startShortcut` | `id`, `name`, `input` | `{"run":"<id>"}`. The shortcut goes on without the phone, for as long as it needs |
+| `shortcutRun` | `run`, `seen` | `{"state":"running","mark":"…"}`. `state` is `running`, `asks`, `done` with `output`, or `failed` with `problem`. The Mac waits up to 8 seconds for a `mark` other than `seen`. `asks` has the number of the `window` on the Mac, and `locked`. The phone opens a screen session with this window as its source, which needs `control` |
+| `stopShortcut` | `run` | `{}` |
+| `shortcutLooks` | | `{"looks":{"<uuid>":"<mark>"},"access":"yes"}`. `access` is `ask` while macOS asks the person if cState may read Shortcuts, `reading` after that, `no` after a refusal, and `failed` when Shortcuts did not answer. The Mac answers after at most 15 seconds, so the phone asks again after `ask` and `reading` |
+| `shortcutIcons` | `ids`: at most 24 marks | `{"icons":{"<mark>":"<PNG in base64>"}}` |
+| `runShortcut` | `id`, `name`, `input` | `{"output":"…"}`. It waits for the end, for Siri and older phones. A shortcut that asks something gives an `error` and goes on on the Mac |
+| `apps` | | `{"running":[{"id":"<bundle id>","name":"…","active":true}],"all":[{"id","name"}],"volume":0.5,"muted":false,"playing":["Music"],"icons":true}`. `volume` is missing when the sound output has none. `playing` has the apps that use the sound output, and is missing before macOS 14.2. `icons` means that the Mac knows `icons` and `sound` |
+| `icons` | `ids`, at most 24 | `{"icons":{"<bundle id>":"<PNG in base64>"}}`. An app without an icon has an empty text |
+| `sound` | | `{"volume":0.5,"muted":false,"playing":["Music"]}` |
 | `openApp`, `quitApp` | `id` | `{}` |
 | `setVolume` | `value` 0 to 1, or `muted` | `{"volume":0.5,"muted":false}` |
 | `media` | `key`: `play`, `next`, `previous` | `{}` |

@@ -2,6 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import { cvss3, severityFromScore } from './advisories.js';
 import { Assets } from './assets.js';
+import { health, healthCovers, parseHealth, topicOf } from './health.js';
 import { quantumSsh } from './quantum.js';
 import { compareVersions, mapLimit, need, nowISO, sha, severityRank } from './util.js';
 
@@ -68,7 +69,7 @@ export function parseReport(text) {
     addresses: of('addr').map(row => row[1]).filter(Boolean), listeners: of('listen').map(row => { const cut = row[2].lastIndexOf(':'); return { proto: row[1], address: row[2].slice(0, cut).replace(/^\[|\]$/g, '').replace(/%.*/, ''), port: Number(row[2].slice(cut + 1)), process: row[3] || null }; }).filter(row => row.port),
     ssh: Object.fromEntries(of('ssh').map(row => [row[1], row[2]])), users: of('user').map(row => ({ name: row[1], uid: Number(row[2]) })), keys: of('key').map(row => ({ user: row[1], fingerprint: row[2], type: (row[3] || '').replace(/[()]/g, '') })), jobs: of('job').map(row => ({ file: row[1], sum: row[2] })),
     drops: of('drop').map(row => ({ file: row[1], at: row[2], size: Number(row[3]) || 0, owner: row[4], ...(row[5] === 'x' ? { plain: true } : {}) })), login: login ? { accepted: Number(login[1]) || 0, addresses: Number(login[2]) || 0, failed: Number(login[3]) || 0 } : null,
-    auto: { timer: auto[1] === 'enabled', on: auto[2] === '1' || (auto[1] === 'enabled' && !auto[2]), origins: auto[3] || '' }, firewall: firewall ? { name: firewall[1], active: ['active', 'running'].includes(firewall[2]) || Number(firewall[2]) > 0 } : null, allow: of('allow').map(row => ({ to: row[1], from: row[2] })) };
+    auto: { timer: auto[1] === 'enabled', on: auto[2] === '1' || (auto[1] === 'enabled' && !auto[2]), origins: auto[3] || '' }, firewall: firewall ? { name: firewall[1], active: ['active', 'running'].includes(firewall[2]) || Number(firewall[2]) > 0 } : null, allow: of('allow').map(row => ({ to: row[1], from: row[2] })), ...parseHealth(of) };
 }
 
 export class Servers {
@@ -79,10 +80,12 @@ export class Servers {
   asset(server) { return { type: 'server', id: server.id, name: server.name, kind: 'server' }; }
   collector() { return fs.readFileSync(collector, 'utf8'); }
 
+  // What should run and does not, by name. A finding that you dismissed does not count.
+  stopped(server) { return this.s.assets.all(Assets.ref('server', server.id)).filter(finding => ['service', 'program'].includes(finding.rule) && finding.state === 'open' && finding.severity === 'high').map(finding => finding.key).sort(); }
   summary(server, { detail = false } = {}) {
     const report = server.report, late = !server.last_report_at || this.s.now() - Date.parse(server.last_report_at) > 45 * 60000;
     const base = { id: server.id, name: server.name, source: server.source, paused: !!server.paused, checking: this.looking.has(server.id), state: !server.last_report_at ? 'new' : late && !server.paused ? 'silent' : 'ok', last_report_at: server.last_report_at, address: server.address || null, os: report?.os.pretty || null, kernel: report?.kernel || null, uptime_s: report?.uptime_s || 0,
-      reboot_required: !!report?.reboot_required, software: server.software || [], counts: this.s.assets.counts(Assets.ref('server', server.id)), packages: report?.packages.length || 0, firewall: report?.firewall ? `${report.firewall.name} ${report.firewall.active ? 'active' : 'off'}` : null,
+      reboot_required: !!report?.reboot_required, stopped: this.stopped(server), software: server.software || [], counts: this.s.assets.counts(Assets.ref('server', server.id)), packages: report?.packages.length || 0, firewall: report?.firewall ? `${report.firewall.name} ${report.firewall.active ? 'active' : 'off'}` : null,
       auto_updates: !report ? null : !report.auto.on ? 'off' : (server.software || []).some(item => !item.auto_update) ? 'system packages only' : 'on', pending: report?.pending ?? null, error: server.error || null };
     if (!detail) return base;
     return { ...base, listeners: (report?.listeners || []).map(row => ({ ...row, public: !isPrivate(row.address) })), ssh: report?.ssh || {}, users: report?.users || [], keys: report?.keys || [], containers: report?.containers || [], login: report?.login || null, allow: report?.allow || [], expected: server.expected || { listeners: [] }, events: (server.events || []).slice(-100).reverse() };
@@ -151,7 +154,7 @@ export class Servers {
   // Folders of a release have a date or a commit in the name. One file must not look new after each release.
   place(file) { return file.replace(/\/(?:\d{6,}[\d_-]*|[0-9a-f]{7,40})(?=\/)/g, '/*'); }
 
-  // Findings that need no lookup: open ports, SSH, updates and signs of a break-in.
+  // Findings that need no lookup: open ports, SSH, updates, services and signs of a break-in.
   settings(server) {
     const { report, baseline } = server, out = [], add = (rule, key, severity, title, detail, fix, extra) => out.push({ rule, key, severity, title, detail, fix, ...extra });
     const guarded = report.firewall?.active, open = port => report.allow.some(row => new RegExp(`^${port}(/|$| )`).test(row.to) && /^Anywhere/.test(row.from));
@@ -176,6 +179,7 @@ export class Servers {
     if (report.reboot_required) add('restart', 'reboot', report.uptime_s > 14 * 86400 ? 'medium' : 'low', 'A restart is needed to finish an update', 'A new kernel or library is installed, and the old one still runs.', 'Restart the server at a quiet hour.');
     if (report.stale.length) add('restart', 'stale', 'low', `${report.stale.length} program${report.stale.length > 1 ? 's' : ''} still run an old version`, report.stale.map(item => item.name).join(', '), 'Restart these services.');
     if (report.packages.length && !this.ecosystem(report.os)) add('coverage', 'packages', 'medium', `cState cannot check the packages of ${report.os.pretty || report.os.name}`, 'It has no list of known bugs for this system. Only well-known programs from other sources are checked, by their version.', 'Turn on the automatic security updates of the system and follow its security notices.');
+    out.push(...health(report, server.source));
     if (baseline) {
       for (const key of report.keys) if (!baseline.keys.includes(`${key.user} ${key.fingerprint}`)) add('new-key', `${key.user} ${key.fingerprint}`, 'high', `New SSH key for ${key.user}`, `${key.type} ${key.fingerprint}. It was not there in the first report.`, 'If you did not add it: remove the key, look at the sign-ins since then and change every secret on this server. If you did, dismiss this.', { topic: 'intrusion' });
       if (baseline.root || !report.root) for (const user of report.users) if (!baseline.users.includes(user.name)) add('new-user', user.name, 'high', `New user with a shell: ${user.name}`, `User id ${user.uid}.`, 'If you did not add this user, treat it as a break-in. If you did, dismiss this.', { topic: 'intrusion' });
@@ -187,14 +191,20 @@ export class Servers {
     return out;
   }
   settle(server, entries) {
-    const outcome = this.s.assets.reconcile(this.asset(server), ['listener', 'firewall', 'ssh', 'updates', 'restart', 'coverage', 'new-key', 'new-user', 'new-job', 'new-program', ...(server.report?.ssh.kexalgorithms || server.outside?.exchanges ? ['quantum'] : [])], entries);
+    const outcome = this.s.assets.reconcile(this.asset(server), ['listener', 'firewall', 'ssh', 'updates', 'restart', 'coverage', 'new-key', 'new-user', 'new-job', 'new-program', ...healthCovers(server.report), ...(server.report?.ssh.kexalgorithms || server.outside?.exchanges ? ['quantum'] : [])], entries);
     this.react(server, outcome.opened);
+  }
+  // The snooze of these findings ended and the problem is still there.
+  again(id, findings) {
+    const server = this.all.get(id); if (!server || server.paused) return;
+    if (findings.some(finding => finding.rule === 'silent')) this.tellSilent(server);
+    this.react(server, findings);
   }
   react(server, opened) {
     const groups = new Map();
     for (const finding of opened) {
       if (finding.state !== 'open' || severityRank[finding.severity] > 1) continue;
-      const topic = finding.rule === 'software' ? 'software' : /^new-/.test(finding.rule) ? 'intrusion' : 'exposure';
+      const topic = topicOf(finding.rule);
       groups.set(topic, [...(groups.get(topic) || []), finding]);
     }
     for (const [topic, findings] of groups) {
@@ -296,10 +306,11 @@ export class Servers {
   quiet(server) {
     const silent = server.last_report_at && !server.paused && this.s.now() - Date.parse(server.last_report_at) > 6 * 3600000;
     const { opened, fixed } = this.s.assets.reconcile(this.asset(server), ['silent'], silent ? [{ rule: 'silent', key: 'report', severity: 'medium', title: `${server.name} sends no reports`, detail: `The last report came at ${server.last_report_at}. ${server.error || ''}`.trim(), fix: server.source === 'ssh' ? 'Check that the runner is on and can reach the server over SSH.' : 'Check the timer cstate-report on the server.' }] : []);
-    const tell = (state, title, detail) => this.s.events?.enqueue('device.alert', { device: server.name, kind: 'offline', state, title, ...(detail ? { detail } : {}) }).catch?.(() => {});
-    if (opened.length) tell('problem', `${server.name} sends no reports`, `The last report came at ${server.last_report_at.slice(0, 16).replace('T', ' ')} UTC.`);
-    else if (fixed.length && !server.paused) tell('ok', `${server.name} sends reports again`);
+    if (opened.length) this.tellSilent(server);
+    else if (fixed.length && !server.paused) this.tell(server, 'ok', `${server.name} sends reports again`);
   }
+  tellSilent(server) { this.tell(server, 'problem', `${server.name} sends no reports`, `The last report came at ${server.last_report_at.slice(0, 16).replace('T', ' ')} UTC.`); }
+  tell(server, state, title, detail) { this.s.events?.enqueue('device.alert', { device: server.name, kind: 'offline', state, title, ...(detail ? { detail } : {}) }).catch?.(() => {}); }
 }
 
 // The words of an advisory about code that someone put in on purpose. "Attackers can install a backdoor" is not one.

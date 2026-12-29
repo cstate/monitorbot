@@ -3,6 +3,25 @@ use std::{collections::HashMap, rc::Weak};
 use super::{service::SecurityService, store::SecurityStore, util::sha};
 use crate::prelude::*;
 
+/// A finding is quiet in three ways. Dismissed: for good. Snoozed with an end: until that moment, also when the problem goes away and comes back.
+/// Snoozed without an end: until the problem is fixed, so the next time is news again.
+fn reopen(finding: &V, quiet: bool, note: V) -> bool {
+    finding.assign(&if quiet { obj! { "state": "snoozed" } } else { obj! { "state": "open", "snoozed_until": V::Null, "state_reason": V::Null, "state_by": V::Null } });
+    finding.get("events").push(obj! { "at": now_iso(), "kind": "reopened", "by": "scan", "note": note });
+    !quiet
+}
+/// A fixed finding is found again. Returns whether that is news.
+pub fn found_again(finding: &V) -> bool {
+    let until = finding.get("snoozed_until");
+    let quiet = until.truthy() && date::time_of(&until) > js::now();
+    reopen(finding, quiet, if quiet { v("Still snoozed") } else { V::Null })
+}
+/// Opens a finding when its snooze is over. Returns whether it did.
+pub fn wake(finding: &V, now: f64) -> bool {
+    let until = finding.get("snoozed_until");
+    finding.get("state") == "snoozed" && until.truthy() && date::time_of(&until) <= now && reopen(finding, false, v("Snooze ended"))
+}
+
 /// The findings of each asset and each finding by its id, so a list of servers or hosts does not read all findings for each row.
 struct Index {
     data: V,
@@ -108,9 +127,9 @@ impl Assets {
             let worse = (shown.get("exploited").truthy() && known.get("exploited").falsy()) || (shown.get("severity") == "critical" && known.get("severity") != "critical");
             known.assign(&shown);
             if known.get("state") == "fixed" {
-                known.set("state", "open");
-                known.get("events").push(event("reopened"));
-                opened.push(known);
+                if found_again(&known) {
+                    opened.push(known);
+                }
             } else if worse && known.get("state") == "open" {
                 opened.push(known);
             }
