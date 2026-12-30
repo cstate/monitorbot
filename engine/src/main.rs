@@ -88,15 +88,20 @@ enum Command {
     },
     /// Connect an AI app on this computer to cState. Without a name it lists the apps
     Connect {
-        /// claude-code, codex, opencode, claude or cursor
+        /// claude-code, codex, opencode, claude or cursor. Or the name of an agent whose access ended
         app: Option<String>,
         /// Show the change and do nothing
         #[arg(long)] dry_run: bool,
         /// Replace another server with the name cstate
         #[arg(long)] replace: bool,
     },
-    /// Take the access of an AI app away
-    Disconnect { app: String, #[arg(long)] dry_run: bool },
+    /// Take the access of an AI app or an agent away
+    Disconnect {
+        /// claude-code, codex, opencode, claude or cursor. Or the name of an agent, such as "Fixer 1"
+        app: String,
+        /// Show the change and do nothing
+        #[arg(long)] dry_run: bool,
+    },
     /// Go on in this window with a terminal that a phone opened. Without an id it is the newest one
     Attach { id: Option<String> },
     /// Hold one terminal
@@ -329,6 +334,16 @@ fn table(rows: Vec<Vec<String>>) {
 }
 fn text(v: &Value) -> String { v.as_str().unwrap_or("").to_owned() }
 
+/// An agent that a person named (`mcp --agent "Fixer 1"`). It is not in the settings of an app, so only its access changes.
+async fn named(folder: &std::path::Path, id: &str) -> Result<(Client, Value)> {
+    let Some(c) = local(folder).await? else { bail!("No monitors run on this computer, so no agent has access here.") };
+    let all = c.call("GET", "/agents", None).await?["agents"].as_array().cloned().unwrap_or_default();
+    if let Some(one) = all.iter().find(|a| text(&a["name"]).to_lowercase() == id.trim().to_lowercase()) { return Ok((c, one.clone())); }
+    let others: Vec<String> = all.iter().filter(|a| a["endedAt"].is_null()).map(|a| text(&a["name"])).filter(|n| connect::listed(n).is_none()).collect();
+    let apps = connect::apps().iter().map(|a| a.id).collect::<Vec<_>>().join(", ");
+    bail!("No agent has the name {}. Apps: {apps}.{}", id.trim(), if others.is_empty() { String::new() } else { format!(" Agents: {}.", others.join(", ")) })
+}
+
 async fn run(cli: Cli) -> Result<()> {
     let folder = cli.data.clone().unwrap_or_else(files::default_folder);
     let show = |v: &Value, plain: &dyn Fn(&Value)| if cli.json { println!("{}", serde_json::to_string_pretty(v).unwrap_or_default()) } else { plain(v) };
@@ -336,6 +351,24 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Serve(options) => return serve(folder, options).await,
         Command::Bot { .. } | Command::Desk { .. } => return Ok(()), // `main` ran it.
         Command::Mcp { agent } => return mcp::Server::new(folder, agent, computer())?.run().await,
+        Command::Connect { app: Some(id), dry_run, .. } if connect::listed(&id).is_none() => {
+            let (c, one) = named(&folder, &id).await?;
+            let (name, ended) = (text(&one["name"]), !one["endedAt"].is_null());
+            let change = if ended { format!("Give {name} its access back") } else { format!("{name} has access already") };
+            if dry_run { show(&json!({ "change": change }), &|v| println!("{}", text(&v["change"]))); return Ok(()); }
+            if ended { c.call("POST", "/agents", Some(json!({ "name": name, "again": true }))).await?; }
+            show(&json!({ "id": name, "state": "connected" }), &|_| if ended { println!("{name} has access again. Start it again to use it.") } else { println!("{change}.") });
+            return Ok(());
+        }
+        Command::Disconnect { app: id, dry_run } if connect::listed(&id).is_none() => {
+            let (c, one) = named(&folder, &id).await?;
+            let (name, ended) = (text(&one["name"]), !one["endedAt"].is_null());
+            let change = if ended { format!("{name} has no access already") } else { format!("End the access of {name}") };
+            if dry_run { show(&json!({ "change": change }), &|v| println!("{}", text(&v["change"]))); return Ok(()); }
+            if !ended { c.call("DELETE", &format!("/agents/{}", text(&one["id"])), None).await?; }
+            show(&json!({ "id": name, "state": "none" }), &|_| println!("{name} has no access to cState any more. To give it back: cstate-monitor connect \"{name}\""));
+            return Ok(());
+        }
         Command::Connect { app: Some(id), dry_run: true, .. } => { let change = connect::find(&id)?.plan(false)?; show(&json!({ "change": change }), &|v| println!("{}", text(&v["change"]))); return Ok(()); }
         Command::Disconnect { app: id, dry_run: true } => { let change = connect::find(&id)?.plan(true)?; show(&json!({ "change": change }), &|v| println!("{}", text(&v["change"]))); return Ok(()); }
         Command::Connect { app, replace, .. } => {
@@ -346,8 +379,9 @@ async fn run(cli: Cli) -> Result<()> {
                 let rows = connect::apps().iter().filter(|a| a.present() || a.state() != "none").map(|a| a.row(&agents)).collect::<Result<Vec<_>>>()?;
                 show(&json!(rows), &|v| {
                     let rows = v.as_array().cloned().unwrap_or_default();
-                    if rows.is_empty() { println!("No AI app found. cState can connect Claude Code, Codex, OpenCode, Claude and Cursor."); }
-                    table(rows.iter().map(|r| vec![text(&r["id"]), match text(&r["state"]).as_str() { "connected" if r["agent"]["ended"] == true => "access ended", "connected" => "connected", "none" => "not connected", _ => "another server has the name cstate" }.into()]).collect());
+                    let others: Vec<Vec<String>> = agents.iter().filter(|a| connect::listed(&text(&a["name"])).is_none()).map(|a| vec![text(&a["name"]), if a["endedAt"].is_null() { "connected" } else { "access ended" }.into()]).collect();
+                    if rows.is_empty() && others.is_empty() { println!("No AI app found. cState can connect Claude Code, Codex, OpenCode, Claude and Cursor."); }
+                    table(rows.iter().map(|r| vec![text(&r["id"]), match text(&r["state"]).as_str() { "connected" if r["agent"]["ended"] == true => "access ended", "connected" => "connected", "none" => "not connected", _ => "another server has the name cstate" }.into()]).chain(others).collect());
                 });
                 return Ok(());
             };

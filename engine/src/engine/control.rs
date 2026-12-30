@@ -219,30 +219,41 @@ pub async fn route(control: &Control, who: &Caller, kind: Option<&str>, actions:
     }
 }
 
-/// Security runs on this Mac in a program of its own (`cstate-monitor desk`), which answers this Mac only.
-/// The own devices of the owner reach it through this program, over the same encrypted connection.
+/// Security and the pages in repositories run on this Mac in programs of their own (`cstate-monitor desk`), which answer this Mac only.
+/// The own devices of the owner reach them through this program, over the same encrypted connection.
+/// `/v1/desk/v1/security/…` is Security. `/v1/desk/<page>/v1/…` is the program of one page.
 pub async fn desk(http: &reqwest::Client, data: &Path, who: &Caller, kind: Option<&str>, request: &Request) -> Result<Response, Refusal> {
-    // The findings show the code and the servers of the owner. A teammate, a backup and a server never see them.
-    if who.space.is_some() || who.person != OWNER || who.role != "admin" || kind == Some("server") { return Err(Refusal(403, "Security is only for the devices of the owner of this Mac.".into())); }
+    // They show the code and the servers of the owner, and post in their name. A teammate, a backup and a server never reach them.
+    if who.space.is_some() || who.person != OWNER || who.role != "admin" || kind == Some("server") { return Err(Refusal(403, "This is only for the devices of the owner of this Mac.".into())); }
     let path = request.path.strip_prefix("/v1/desk").ok_or_else(gone)?;
     let mut parts = path.split('?').next().unwrap_or("").split('/').skip(1);
-    // Only Security. A part such as `..` must not lead out of it.
-    if parts.next() != Some("v1") || parts.next() != Some("security") || parts.any(|p| { let p = p.to_ascii_lowercase(); p == "." || p == ".." || p.contains("%2e") || p.contains("%2f") || p.contains('\\') }) { return Err(gone()); }
+    // A part such as `..` must not lead out of it.
+    if parts.clone().any(|p| { let p = p.to_ascii_lowercase(); p == "." || p == ".." || p.contains("%2e") || p.contains("%2f") || p.contains('\\') }) { return Err(gone()); }
     #[derive(serde::Deserialize)]
     struct Server { port: u16, token: String }
-    let file = data.parent().map(|p| p.join("Desk/security/desk.json"));
-    let server: Server = file.and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok())
-        .ok_or_else(|| Refusal(404, "Security is off on this Mac. Turn it on in cState on the Mac.".into()))?;
+    let (server, path, what) = match parts.next() {
+        Some("v1") if parts.next() == Some("security") => {
+            let file = data.parent().map(|p| p.join("Desk/security/desk.json"));
+            let server: Server = file.and_then(|f| std::fs::read(f).ok()).and_then(|b| serde_json::from_slice(&b).ok())
+                .ok_or_else(|| Refusal(404, "Security is off on this Mac. Turn it on in cState on the Mac.".into()))?;
+            (server, path, "Security")
+        }
+        Some(id) if parts.next() == Some("v1") => {
+            let page = super::feeds::desk(data, id).ok_or_else(|| Refusal(404, "This page is not on this Mac.".into()))?;
+            (Server { port: page.port, token: page.token }, &path[id.len() + 1..], "This status page")
+        }
+        _ => return Err(gone()),
+    };
     let method = reqwest::Method::from_bytes(request.method.as_bytes()).map_err(|_| gone())?;
     let mut ask = http.request(method, format!("http://127.0.0.1:{}{path}", server.port)).bearer_auth(&server.token).body(request.body.clone());
     for (name, value) in &request.headers {
         if ["content-type", "idempotency-key", "if-match"].iter().any(|n| name.eq_ignore_ascii_case(n)) { ask = ask.header(name, value); }
     }
-    let quiet = |_| Refusal(503, "Security does not answer on this Mac now.".into());
+    let quiet = |_| Refusal(503, format!("{what} does not answer on this Mac now."));
     let answer = ask.send().await.map_err(quiet)?;
     let status = answer.status().as_u16();
     let body = answer.text().await.map_err(quiet)?;
-    if body.len() > ANSWER_MAX { return Err(Refusal(413, "This answer of Security is too large for the connection. Open it on the Mac.".into())); }
+    if body.len() > ANSWER_MAX { return Err(Refusal(413, "This answer is too large for the connection. Open it on the Mac.".into())); }
     Ok(Response { status, body })
 }
 

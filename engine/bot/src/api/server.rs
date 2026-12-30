@@ -503,6 +503,10 @@ impl ApiServer {
                 return send(200, &self.alert_receiver.receive(source.s(1), &parsed, &crypto::sha256_hex(&raw)).await?);
             }
         }
+        // A Mac or a server of the owner runs the check. This server posts for the page.
+        if post && pathname == "/v1/checks" {
+            return send(202, &self.take_check(&request.json(max_body).await?).await?);
+        }
         if get && pathname == "/v1/openapi.json" {
             return Ok(Some(Reply::text(200, self.schema.clone())));
         }
@@ -512,7 +516,7 @@ impl ApiServer {
                 "recordTypes": RECORD_SECTIONS.iter().map(|(name, _)| V::from(*name)).collect::<V>(),
                 "capabilities": obj! {
                     "subscriptions": s.subscribers.config.get("enabled").truthy(), "metrics": true, "team": s.team.config.get("enabled").truthy(), "asks": true, "alerts": true, "skills": s.skills.enabled, "security": s.security.is_some(),
-                    "deviceAlerts": true, "connectors": true, "personPass": !self.cloud_secret().is_empty(), "oncallRemove": true, "coverDecline": true, "publish": true, "quiet": true, "vendors": true
+                    "deviceAlerts": true, "connectors": true, "personPass": !self.cloud_secret().is_empty(), "oncallRemove": true, "coverDecline": true, "publish": true, "quiet": true, "vendors": true, "checks": true
                 }
             });
         }
@@ -937,6 +941,21 @@ fn dashboard(request: &Request) -> Option<Reply> {
     let mut reply = Reply::empty(200).header("content-type", kind).header("cache-control", "no-store");
     reply.body = hyper::body::Bytes::from_static(body);
     Some(reply)
+}
+impl ApiServer {
+    async fn take_check(&self, input: &V) -> Result<V> {
+        let short = |key: &str, max: usize| input.get(key).as_str().is_some_and(|text| !text::trim(text).is_empty() && text::len(text) <= max);
+        let time = |key: &str| input.get(key).falsy() || date::parse(&input.get(key).text()).is_finite();
+        need!(input.get("source").as_str().is_some_and(|id| re!("^[a-z0-9-]{8,64}$").test(id)), "source is a stable id of 8 to 64 characters: a-z, 0-9 and -.");
+        need!(short("service", 200) && short("title", 200) && input.get("ok").is_bool(), "Send the service, a title and ok.");
+        need!(matches!(input.get("publish").s(), "ask" | "auto"), "publish is ask or auto.");
+        need!(time("since") && time("until") && text::len(&input.get("detail").or("").text()) <= 1000, "since and until are dates, and detail has up to 1000 characters.");
+        if self.s.records.dry_run {
+            return Ok(obj! { "accepted": true, "dryRun": true });
+        }
+        let answer = self.s.runtime.take_result(input).await?;
+        Ok(obj! { "accepted": true, "dryRun": false, ..&answer })
+    }
 }
 /// The scope that a route needs. None: the route checks it by itself. Security routes need "security" to read, and "admin" to change.
 fn scope_of(request: &Request, principal: &V) -> Option<&'static str> {

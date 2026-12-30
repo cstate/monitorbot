@@ -26,6 +26,7 @@ impl Caller {
             "admin" => &["read", "write", "monitors", "control", "respond", "agent", "admin"],
             "editor" => &["read", "write", "monitors", "respond", "agent"],
             super::backup::ROLE => &[],
+            super::browser::ROLE => &["read"],
             super::agents::ROLE => &["read", "agent"],
             super::agents::TRUSTED => &["read", "agent", "monitors", "write"],
             _ => &["read"],
@@ -40,10 +41,10 @@ impl Caller {
 
 /// A question that came through the direct connection. The key of the device proves who it is.
 pub async fn from_peer(engine: &Arc<Engine>, peer: String, request: Request) -> Response {
-    let known = match engine.store.peers() { Ok(list) => list.into_iter().find(|p| p.id == peer), Err(e) => return refuse(e.into()) };
+    let known = match engine.store.peers().and_then(|mut list| { list.extend(engine.store.browsers()?); Ok(list) }) { Ok(list) => list.into_iter().find(|p| p.id == peer), Err(e) => return refuse(e.into()) };
     if request.method == "POST" && request.path == "/v1/join" { return match claimed(engine, &peer, &request) { Ok(v) => reply(200, v), Err(e) => refuse(e) }; }
     let Some(known) = known else { return refuse(Refusal(401, "This device has no access to this location.".into())) };
-    if known.seen.is_none_or(|s| now_ms() - s > 60_000) { let _ = engine.store.seen(&peer); }
+    if known.seen.is_none_or(|s| now_ms() - s > 60_000) { let _ = if known.role == super::browser::ROLE { engine.store.browser_seen(&peer) } else { engine.store.seen(&peer) }; }
     handle(engine, Caller { id: known.id, name: known.name, role: known.role, person: known.person, local: false, space: known.space }, request).await
 }
 
@@ -69,8 +70,10 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
     let body = || -> Result<Value, Refusal> { if request.body.trim().is_empty() { return Ok(json!({})); } serde_json::from_str(&request.body).map_err(|_| Refusal(400, "The request is not valid JSON.".into())) };
     let ok = |v: Value| Ok(reply(200, v));
     let done = || Ok(reply(200, json!({ "accepted": true, "dryRun": false })));
+    if who.role == super::browser::ROLE && !super::browser::may(&request.method, parts) { return Err(Refusal(403, "A browser can only look.".into())); }
     // Another computer of the same person asks for the monitors that it stands by for. It may do nothing else.
     if let ("POST", ["backup"]) = (request.method.as_str(), parts) { if ![super::backup::ROLE, "admin"].contains(&who.role.as_str()) || who.local { return Err(gone()); } return ok(engine.answer_backup(who, &body()?)?); }
+    if let ("POST", ["status-pages", id, "checks"]) = (request.method.as_str(), parts) { let status = engine.take_check(who, id, &body()?).await?; return Ok(reply(status, json!({ "accepted": status < 300 }))); }
     who.need("read")?;
     if who.role.starts_with(super::agents::ROLE) && !super::agents::may(&request.method, parts) { return Err(Refusal(403, "An agent cannot do this.".into())); }
     // `?space=7` asks for one workspace, and `?space=` for what is in none. A person with access to one workspace always gets that one.
@@ -95,7 +98,7 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
         ("GET", ["node"]) => ok(json!({ "id": engine.node().ok().map(|n| n.id()), "name": engine.options.name, "version": crate::VERSION, "engine": true, "kind": KIND, "at": engine.node().ok().filter(|_| who.role == "admin").map(|n| n.addresses()) })),
         ("GET", ["status"]) => ok(json!({ "apiVersion": "1.1", "engine": crate::VERSION, "name": engine.options.name, "kind": KIND, "id": engine.node().ok().map(|n| n.id()), "running": true, "dryRun": false, "scopes": who.scopes(),
             "principal": { "id": who.id, "name": who.name, "role": who.role, "memberId": who.person }, "recordTypes": ["incident"],
-            "capabilities": { "deviceAlerts": true, "direct": engine.node().is_ok(), "control": cfg!(target_os = "macos"), "remote": true, "mesh": true, "library": true, "tryOut": true, "failAfter": true, "trust": true, "care": true, "quiet": true, "agents": true, "heldActions": true, "backups": engine.node().is_ok(), "locations": who.local, "security": false } })),
+            "capabilities": { "deviceAlerts": true, "direct": engine.node().is_ok(), "control": cfg!(target_os = "macos"), "remote": true, "mesh": true, "library": true, "tryOut": true, "failAfter": true, "trust": true, "care": true, "quiet": true, "statusPages": true, "agents": true, "browsers": true, "heldActions": true, "backups": engine.node().is_ok(), "locations": who.local, "security": false } })),
         ("GET", ["limits"]) => ok(json!({ "monitors": { "used": engine.list()?.len(), "limit": 1000 } })),
 
         // MARK: monitors
@@ -172,7 +175,7 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
         }
         ("GET", ["oncall", "calendar"]) => ok(json!({ "events": [] })),
         ("POST", ["oncall", "pages", id, action @ ("acknowledge" | "resolve")]) => { who.need("respond")?; engine.act_on_alert(id, action, &who.name)?; done() }
-        ("GET", ["alerts"]) => ok(json!({ "alerts": engine.alerts(query.get("state").is_none_or(|s| s != "all"), |a| sees(a))? })),
+        ("GET", ["alerts"]) => ok(json!({ "alerts": engine.alerts(query.get("state").is_none_or(|s| s != "all"), |a| sees(a))?, "ended": engine.ended(|a| sees(a))? })),
         ("POST", ["alerts"]) if who.role.starts_with(super::agents::ROLE) => {
             let v = body()?;
             let level = v["level"].as_str().unwrap_or("normal");
@@ -253,6 +256,17 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
         ("PATCH", ["agents", id]) => { who.need("admin")?; ok(json!({ "agent": engine.change_agent(id, &body()?)? })) }
         ("DELETE", ["agents", id]) => { who.need("admin")?; engine.end_agent(id)?; done() }
 
+        // MARK: status pages
+        // The pages that monitors of this computer can show on, and the ones in repositories on this Mac.
+        ("GET", ["status-pages"]) => {
+            let own = who.is_owner();
+            let here: Vec<Value> = if own { super::feeds::desks(&engine.store.folder).into_iter().map(|d| json!({ "id": d.id, "remote": d.remote, "title": d.title, "site": d.site })).collect() } else { vec![] };
+            let pages: Vec<Value> = engine.status_pages()?.into_iter().filter(|p| sees(p)).map(|mut p| { if !own && let Some(o) = p.as_object_mut() { o.remove("url"); o.remove("node"); } p }).collect();
+            ok(json!({ "pages": pages, "here": here }))
+        }
+        ("PUT", ["status-pages", id]) => { who.owns()?; ok(json!({ "page": engine.save_page(id, &body()?)? })) }
+        ("DELETE", ["status-pages", id]) => { who.owns()?; engine.forget_page(id)?; done() }
+
         // MARK: the Mac of the owner, controlled from their iPhone
         (_, ["desk", ..]) => {
             let kind = engine.store.peers()?.into_iter().find(|p| p.id == who.id).map(|p| p.kind);
@@ -309,11 +323,22 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
         }
 
         // MARK: devices and places
-        ("GET", ["peers"]) => { who.owns()?; ok(json!({ "peers": engine.store.peers()?, "you": who.id })) }
+        ("GET", ["peers"]) => { who.owns()?; let mut list = engine.store.peers()?; list.extend(engine.store.browsers()?); ok(json!({ "peers": list, "you": who.id })) }
         ("POST", ["peers"]) => {
             who.owns()?;
             let v = body()?;
             let id = crate::net::parse_id(v["id"].as_str().unwrap_or(""))?.to_z32();
+            if v["role"] == super::browser::ROLE {
+                // A device that has access in another way keeps that, and gets no second kind.
+                if engine.store.peers()?.iter().any(|p| p.id == id) { return Err(Refusal(409, "This device has access already.".into())); }
+                let asked = v["expires"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.timestamp_millis()).ok_or_else(|| Refusal(400, "A browser needs an end time.".into()))?;
+                need!(asked > now_ms(), "The end time is in the past.");
+                let (name, new) = (short(&v["name"], "Browser"), !engine.store.browsers()?.iter().any(|b| b.id == id));
+                engine.store.save_browser(&id, &name, asked.min(now_ms() + super::browser::LONGEST))?;
+                // The account names the browsers, so this computer says it when there is a new one.
+                if new { let _ = engine.raise(json!({ "key": format!("browser:{id}"), "title": format!("{name} can look at {}", engine.options.name), "message": "It sees the monitors and alerts here and can change nothing. Not you? Remove it in the settings.", "level": "quiet", "source": engine.options.name })); }
+                return ok(json!({ "peer": { "id": id, "role": super::browser::ROLE } }));
+            }
             let backup = v["role"] == super::backup::ROLE;
             // A device that can do more already keeps that.
             if backup && let Some(peer) = engine.store.peers()?.into_iter().find(|p| p.id == id) { if peer.person == OWNER && (peer.role == "admin" || peer.role == super::backup::ROLE) { return ok(json!({ "peer": peer })); } return Err(Refusal(409, "This device belongs to another person.".into())); }
@@ -323,6 +348,7 @@ async fn route(engine: &Arc<Engine>, who: &Caller, request: &Request) -> Result<
         }
         ("DELETE", ["peers", id]) => {
             who.owns()?;
+            if engine.store.delete_browser(id)? { return done(); }
             if !engine.store.delete_peer(id)? { return Err(gone()); }
             super::remote::leave(engine, id).await?;
             // The device also loses the servers that it got through this location, also when the owner removes it from a phone.

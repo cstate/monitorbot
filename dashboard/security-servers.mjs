@@ -29,7 +29,7 @@ export function createView(ctx){
   if(s.firewall===null&&s.last_report_at)marks.append(Badge({value:'warning',text:'No firewall found'}));else if(/ off$/.test(s.firewall||''))marks.append(Badge({value:'warning',text:'Firewall off'}));
   if(s.auto_updates==='off')marks.append(Badge({value:'warning',text:'Automatic updates off'}));
   return Row(h('button',{type:'button',class:'sec-finding sec-response ui-reset','data-key':s.id,'aria-haspopup':'dialog',on:{click:()=>open(s.id)}},badge(s),
-   h('span',{class:'sec-f-main'},h('span',{class:'sec-f-title'},s.name),h('span',{class:'sec-f-meta'},[s.os,s.address].filter(Boolean).join(' · ')||SOURCE[s.source]||''),s.error?h('span',{class:'sec-f-meta sec-now'},s.error):null,marks),h('span',{class:'sec-f-age'},s.last_report_at?ageEl(s.last_report_at):'')));
+   h('span',{class:'sec-f-main'},h('span',{class:'sec-f-title'},s.name),h('span',{class:'sec-f-meta'},[s.os,s.address].filter(Boolean).join(', ')||SOURCE[s.source]||''),s.error?h('span',{class:'sec-f-meta sec-now'},s.error):null,marks),h('span',{class:'sec-f-age'},s.last_report_at?ageEl(s.last_report_at):'')));
  }
 
  /* ----- One server ----- */
@@ -49,7 +49,7 @@ export function createView(ctx){
    sheet.swap(parts.top,parts.findings,parts.software,parts.network,parts.people,parts.rest,parts.events,Disclosure({title:'All system packages',meta:fmt.number(s.packages||0),children:[parts.packages],onToggle:value=>{if(value&&!packages)loadPackages(s.id);}}));
    sheet.foot.replaceChildren(parts.status,parts.foot);
   }
-  parts.head.draw([s.name,s.state,s.paused],()=>{sheetHead(sheet,s.name,{lead:h('div',{class:'sec-sheet-badges'},badge(s)),meta:h('p',{class:'sec-sheet-meta'},[s.os,s.address].filter(Boolean).join(' · ')||SOURCE[s.source])});return null;});
+  parts.head.draw([s.name,s.state,s.paused],()=>{sheetHead(sheet,s.name,{lead:h('div',{class:'sec-sheet-badges'},badge(s)),meta:h('p',{class:'sec-sheet-meta'},[s.os,s.address].filter(Boolean).join(', ')||SOURCE[s.source])});return null;});
   parts.top.draw([s.last_report_at,s.error,s.uptime_s,s.reboot_required,s.stopped,s.auto_updates,s.pending,s.firewall,s.state,s.checking],()=>!s.last_report_at?section('No report yet',h('p',{class:'sec-prose'},s.source==='push'?'The server has not sent a report. Set up the script that reads it, then wait for the first report.':'The runner has not read this server yet.'),s.error&&h('p',{class:'sec-warn'},icon('warning'),s.error)):section('State',
    s.state==='silent'&&!s.paused?h('p',{class:'sec-warn'},icon('warning'),h('span',{},'The last report came ',ageEl(s.last_report_at),'. The facts below can be old.')):null,s.error&&h('p',{class:'sec-warn'},icon('warning'),s.error),
    facts([['Last report',ageEl(s.last_report_at)],['How it reports',SOURCE[s.source]],['Kernel',s.kernel&&mono(s.kernel)],['Running for',s.uptime_s?uptime(s.uptime_s):null],['Restart',s.reboot_required?'Needed, to finish an update':'Not needed'],['Not running',s.stopped?.length?s.stopped.join(', '):null],['Automatic updates',{off:'Off',on:'On','system packages only':'On, for system packages only'}[s.auto_updates]],['Updates to install',s.pending!=null?fmt.number(s.pending):'Unknown'],['Firewall',s.firewall||'None found']])));
@@ -65,9 +65,9 @@ export function createView(ctx){
   parts.people.draw([s.users,s.keys,s.login,s.ssh],()=>s.last_report_at?section('Who can sign in',
    s.login&&h('p',{class:'sec-prose'},`In the last 24 hours: ${plural(s.login.accepted,'sign-in')} from ${plural(s.login.addresses,'address','addresses')}, and ${plural(s.login.failed,'failed try','failed tries')}.`),
    folded('Users with a shell',s.users.map(u=>[mono(u.name),`id ${u.uid}`]),'No user with a shell in the report.'),
-   folded('SSH keys',s.keys.map(k=>[mono(k.fingerprint),`${k.user}${k.type?` · ${k.type}`:''}`]),'No SSH key in the report.'),
+   folded('SSH keys',s.keys.map(k=>[mono(k.fingerprint),`${k.user}${k.type?`, ${k.type}`:''}`]),'No SSH key in the report.'),
    Object.keys(s.ssh||{}).length?Disclosure({title:'SSH settings',children:[lines(Object.entries(s.ssh).map(([k,v])=>[SSH_NAME[k]||k,mono(v)]))]}):null):null);
-  parts.rest.draw(s.containers,()=>s.containers?.length?section('Containers',folded('Running containers',s.containers.map(c=>[mono(c.name),mono(c.image),c.ports?` · ${c.ports}`:'']),'')):null);
+  parts.rest.draw(s.containers,()=>s.containers?.length?section('Containers',folded('Running containers',s.containers.map(c=>[mono(c.name),mono(c.image),c.ports?`, ${c.ports}`:'']),'')):null);
   parts.events.draw(s.events,()=>s.events?.length?section('What changed',h('ol',{class:'sec-timeline'},...s.events.slice(0,30).map(e=>h('li',{},clock(e.at),h('span',{},e.text)))),s.events.length>30?h('p',{class:'sec-cost'},`The newest 30 of ${s.events.length} events.`):null):null);
   parts.foot.draw([s.paused,s.source,s.last_report_at,s.name,n,admin()],()=>admin()?[
    n?Button({label:'Start a response',icon:'play',variant:'primary',onClick:()=>ctx.start({server_id:s.id,title:`Fix the findings on ${s.name}`}).catch(error=>parts.status.say(error.message,'error'))}):null,
@@ -80,7 +80,7 @@ export function createView(ctx){
   const days=x.ends_at?(Date.parse(x.ends_at)-Date.now())/864e5:null;
   const end=days===null?null:days<0?Badge({value:'danger',text:`No support since ${fullDate(x.ends_at)}`}):days<180?Badge({value:'warning',text:`Support ends ${fullDate(x.ends_at)}`}):h('span',{class:'sec-cost'},`Support until ${fullDate(x.ends_at)}`);
   return h('li',{},h('div',{class:'sec-soft-main'},h('strong',{},x.name),' ',mono(x.version||'')),
-   h('span',{class:'sec-cost'},[x.source,x.where&&x.where!=='system'?`in ${x.where}`:null,x.auto_update?'updates by itself':'does not update by itself'].filter(Boolean).join(' · ')),
+   h('span',{class:'sec-cost'},[x.source,x.where&&x.where!=='system'?`in ${x.where}`:null,x.auto_update?'updates by itself':'does not update by itself'].filter(Boolean).join(', ')),
    h('div',{class:'sec-f-marks'},x.exploited?Badge({value:'danger',text:'Known exploited'}):null,x.fixed_version?h('span',{class:'sec-cost'},'Fixed in ',mono(x.fixed_version)):null,x.latest&&x.latest!==x.version&&x.latest!==x.fixed_version?h('span',{class:'sec-cost'},'Newest ',mono(x.latest)):null,end));
  }
  function network(s){
@@ -91,7 +91,7 @@ export function createView(ctx){
    open$.length?h('ul',{class:'sec-lines-list'},...open$.map(l=>h('li',{},h('span',{class:'sec-line-main'},mono(`${l.address}:${l.port}`),l.process?` ${l.process}`:'',h('span',{class:'sec-line-meta'},` ${l.proto||''}`)),
     admin()?h('label',{class:'check sec-line-check'},(()=>{const box=h('input',{type:'checkbox',checked:isExpected(l)?'':null,'aria-label':`Port ${l.port} on ${l.address} is expected`});box.addEventListener('change',()=>{box.disabled=true;mark(l,box.checked).finally(()=>{box.disabled=false;});});return box;})(),h('span',{},'Expected')):isExpected(l)?h('span',{class:'sec-cost'},'Expected'):null))):h('p',{class:'sec-prose'},'Nothing listens on a public address.'),
    open$.length?h('p',{class:'sec-cost'},'These listen on an address that other computers can reach, unless the firewall stops them. An expected port gives no finding.'):null,
-   inner.length?folded('Private and local listeners',inner.map(l=>[mono(`${l.address}:${l.port}`),[l.process,l.proto].filter(Boolean).join(' · ')]),''):null,
+   inner.length?folded('Private and local listeners',inner.map(l=>[mono(`${l.address}:${l.port}`),[l.process,l.proto].filter(Boolean).join(', ')]),''):null,
    s.allow?.length?folded('Firewall rules that let traffic in',s.allow.map(a=>[mono(a.to),'from ',mono(a.from)]),''):null);
  }
  async function loadPackages(id){

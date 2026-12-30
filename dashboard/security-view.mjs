@@ -143,13 +143,12 @@ export function createSecurityView({request,node,table,action,show,can}){
  // The calm line for a scan that waits for the provider. The overview and the repository row share it.
  function waitLine(){
   const name=h('strong',{}),step=LiveText(),requests=h('span',{}),sent=h('span',{});
-  const sep=()=>h('span',{class:'sec-sep','aria-hidden':'true'},'·');
-  // The details sit in one group. On a phone the group drops to its own line, so no dot starts a line.
-  const el=h('p',{class:'sec-scan-text sec-scan-wait'},icon('hourglass-medium'),h('span',{class:'sec-wait-lead'},'Waiting for ',name),h('span',{class:'sec-wait-detail'},h('span',{class:'sec-sep sec-sep-lead','aria-hidden':'true'},'·'),step,sep(),requests,sep(),sent));
+  // The details sit in one group. On a phone the group drops to its own line.
+  const el=h('p',{class:'sec-scan-text sec-scan-wait'},icon('hourglass-medium'),h('span',{class:'sec-wait-lead'},'Waiting for ',name),h('span',{class:'sec-wait-detail'},h('span',{},'to finish ',step,','),requests,sent));
   el.set=scan=>{
    const w=scan.waiting||{};
    name.textContent=providerName();step.set(WAIT_STEP[w.step]||w.step||'working');
-   requests.textContent=plural(w.requests||0,'request');
+   requests.textContent=plural(w.requests||0,'request')+',';
    sent.replaceChildren(...(w.submitted_at?['sent ',ageEl(w.submitted_at)]:['just sent']));
   };
   return el;
@@ -168,7 +167,7 @@ export function createSecurityView({request,node,table,action,show,can}){
   const hist=h('div',{class:'sec-hist','aria-hidden':'true'},...segs);
   // The scan line has three modes: idle, running and waiting for the provider. Each fades in when it takes over.
   const done=Counter({value:0}),totalUnits=Counter({value:0});
-  const name=h('strong',{},''),units=h('span',{class:'sec-units'},' · ',done,' of ',totalUnits),more=h('span',{class:'sec-more'});
+  const name=h('strong',{},''),units=h('span',{class:'sec-units'},', ',done,' of ',totalUnits),more=h('span',{class:'sec-more'});
   const runningLine=h('p',{class:'sec-scan-text'},'Scanning ',name,units,more);
   const waiting$=waitLine();
   const progress=Progress({label:'Scan progress',className:'sec-scan-bar'});
@@ -379,7 +378,7 @@ export function createSecurityView({request,node,table,action,show,can}){
   const syncClear=()=>{clear.hidden=!(f.repo||f.asset||f.kind||f.severity||f.q||f.view!=='open'||f.hideUnused);};
   syncClear();
   listHost=h('div',{class:'sec-list-host'});
-  const keys=h('p',{class:'sec-keys'},h('kbd',{},'j'),' ',h('kbd',{},'k'),' move · ',h('kbd',{},'Enter'),' open · ',h('kbd',{},'d'),' dismiss · ',h('kbd',{},'s'),' snooze');
+  const keys=h('p',{class:'sec-keys'},h('kbd',{},'j'),' ',h('kbd',{},'k'),' move, ',h('kbd',{},'Enter'),' open, ',h('kbd',{},'d'),' dismiss, ',h('kbd',{},'s'),' snooze');
   const wrap=h('div',{class:'sec-findings'},h('div',{class:'sec-toolbar'},h('label',{class:'sec-search'},icon('magnifying-glass'),search),repoSelect,kindSelect,viewSelect,group,assetChip,reachChip,clear),keys,listHost);
   await loadFindings({quiet:true});
   return live()?wrap:null;
@@ -412,11 +411,12 @@ export function createSecurityView({request,node,table,action,show,can}){
   const o=state.overview;
   return state.filters.view==='open'&&!o?.ai?.configured&&!safeStorage.get(HINT_KEY)&&state.repos.some(r=>r.last_scan&&['done','partial'].includes(r.last_scan.state));
  }
+ const kindIn=f=>{const kind=KIND_NAME[f.kind]||f.kind||'';return kind.startsWith('AI')?kind:kind.slice(0,1).toLowerCase()+kind.slice(1);};
  const placeOf=f=>f.asset?.name||f.repo_name||f.repo_id||'';
  function findingRow(f,entering,order){
   const meta=h('span',{class:'sec-f-meta'},placeOf(f));
-  if(where(f))meta.append(' · ',mono(where(f)));
-  meta.append(' · ',KIND_NAME[f.kind]||f.kind);
+  if(where(f))meta.append(', ',mono(where(f)));
+  meta.append(', ',kindIn(f));
   const marks=h('span',{class:'sec-f-marks'});
   if(f.exploited||f.advisory?.kev)marks.append(Badge({value:'danger',text:'Known exploited'}));
   if(f.verdict==='plausible'&&state.filters.view!=='unconfirmed')marks.append(Badge({value:'plausible'}));
@@ -524,9 +524,9 @@ export function createSecurityView({request,node,table,action,show,can}){
    IconButton({icon:'caret-up',ariaLabel:'Previous finding',disabled:index<=0,onClick:()=>go(-1)}),IconButton({icon:'caret-down',ariaLabel:'Next finding',disabled:index>=state.order.length-1,onClick:()=>go(1)}));
   nav.append(IconButton({icon:'x',ariaLabel:'Close',onClick:()=>sheet.close()}));
   const badges=h('div',{class:'sec-sheet-badges'},Badge({value:f.severity}),f.state!=='open'&&Badge({value:f.state}),f.verdict==='plausible'&&Badge({value:'plausible'}),(f.exploited||f.advisory?.kev)&&Badge({value:'danger',text:'Known exploited'}),reachBadge(f.reachability));
-  const metaLine=h('p',{class:'sec-sheet-meta'},f.asset?`${ASSET_NAME[f.asset.type]||'Asset'} ${f.asset.name}`:placeOf(f),' · ',KIND_NAME[f.kind]||f.kind);
-  if(where(f))metaLine.append(' · ',mono(where(f)));
-  if(f.cwe)metaLine.append(' · ',f.cwe);
+  const metaLine=h('p',{class:'sec-sheet-meta'},f.asset?`${ASSET_NAME[f.asset.type]||'Asset'} ${f.asset.name}`:placeOf(f),', ',kindIn(f));
+  if(where(f))metaLine.append(', ',mono(where(f)));
+  if(f.cwe)metaLine.append(', ',f.cwe);
   sheet.head.replaceChildren(h('div',{class:'ui-sheet-bar'},badges,nav),SheetTitle(sheet,f.title),metaLine);
 
   const body=[];
@@ -545,7 +545,7 @@ export function createSecurityView({request,node,table,action,show,can}){
    // Does the code use the package? A text search or the AI answers. Unknown is shown, never hidden.
    const r=f.reachability,files=(r.files||[]).slice(0,5);
    body.push(section('Reachability',h('div',{class:'sec-reach'},
-    h('div',{class:'sec-reach-head'},Badge({value:r.state,quiet:true}),h('span',{class:'sec-reach-basis'},REACH_BASIS[r.basis]||'Checked',r.checked_at?[' · ',ageEl(r.checked_at)]:null)),
+    h('div',{class:'sec-reach-head'},Badge({value:r.state,quiet:true}),h('span',{class:'sec-reach-basis'},REACH_BASIS[r.basis]||'Checked',r.checked_at?[', ',ageEl(r.checked_at)]:null)),
     h('p',{class:'sec-prose'},r.note||REACH_TEXT[r.state]||''),
     files.length?h('div',{},h('p',{class:'sec-reach-basis'},'Where the package appears'),h('ul',{class:'sec-files'},...files.map(file=>h('li',{},icon('file-code'),mono(file))))):null,
     r.state==='not_used'?h('p',{class:'sec-cost'},'The severity stays the same. No push alert is sent unless the advisory is on the CISA exploited list.'):null)));
@@ -598,7 +598,7 @@ export function createSecurityView({request,node,table,action,show,can}){
   if(fixHost.childNodes.length>1||f.fix)body.push(section('Fix',fixHost));
   if(f.events?.length||f.state_reason){
    const items=h('ul',{class:'sec-events'});
-   for(const e of [...(f.events||[])].reverse())items.append(h('li',{},h('span',{class:'sec-event-kind'},EVENT_NAME[e.kind]||e.kind),' by ',e.by==='scan'?'a scan':e.by,' · ',ageEl(e.at),e.note&&h('span',{class:'sec-event-note'},e.kind==='snoozed'&&Date.parse(e.note)?'Until '+dayTime(e.note):e.note)));
+   for(const e of [...(f.events||[])].reverse())items.append(h('li',{},h('span',{class:'sec-event-kind'},EVENT_NAME[e.kind]||e.kind),' by ',e.by==='scan'?'a scan':e.by,', ',ageEl(e.at),e.note&&h('span',{class:'sec-event-note'},e.kind==='snoozed'&&Date.parse(e.note)?'Until '+dayTime(e.note):e.note)));
    const reason=f.state_reason&&['snoozed','dismissed'].includes(f.state)?h('p',{class:'sec-prose'},`${f.state==='snoozed'?'Snoozed':'Dismissed'}${f.state_by?' by '+f.state_by:''}: ${f.state_reason}`):null;
    body.push(h('section',{class:'sec-sheet-section'},reason,Disclosure({title:'History',meta:String(f.events?.length||0),children:[items]})));
   }
@@ -707,7 +707,7 @@ export function createSecurityView({request,node,table,action,show,can}){
  const batchOffered=repo=>admin()&&repo.ai_enabled&&!!state.overview?.ai?.configured&&batchProviders().length>0;
  function repoRow(repo){
   const running=()=>active().find(s=>s.repo_id===repo.id);
-  const idBlock=h('div',{class:'sec-repo-id'},h('strong',{},repo.name),h('span',{class:'sec-repo-url'},repo.github?`GitHub · ${repo.github.full_name}`:repo.url),h('span',{class:'sec-repo-line'},mono(repo.default_branch),` · ${repo.schedule} scans`,repo.ai_enabled?' · AI on':' · AI off',repo.pr_check?.enabled?` · PR checks (fail on ${repo.pr_check.fail_on==='none'?'nothing':repo.pr_check.fail_on})`:'',repo.fix_prs?' · Fix PRs on':'',repo.autopilot?.enabled?' · Updates by itself':'',repo.last_commit?h('span',{},' · ',mono(repo.last_commit)):null));
+  const idBlock=h('div',{class:'sec-repo-id'},h('strong',{},repo.name),h('span',{class:'sec-repo-url'},repo.github?`${repo.github.full_name} on GitHub`:repo.url),h('span',{class:'sec-repo-line'},mono(repo.default_branch),`, ${repo.schedule} scans`,repo.ai_enabled?', AI on':', AI off',repo.pr_check?.enabled?`, PR checks (fail on ${repo.pr_check.fail_on==='none'?'nothing':repo.pr_check.fail_on})`:'',repo.fix_prs?', fix PRs on':'',repo.autopilot?.enabled?', updates by itself':'',repo.last_commit?h('span',{},', commit ',mono(repo.last_commit)):null));
   const last=repo.last_scan,counts=repo.counts||{};
   const scanText=!last?'Not scanned yet.':isWaiting(last)?'Waiting for the provider.':last.state==='failed'?'The last scan failed.':last.state==='partial'?`Last scan ended early: ${END_NAME[last.end_reason]||'partial'}.`:`Scanned ${formatAge(last.ended_at||last.started_at)}.`;
   const counted=SEVERITIES.filter(s=>counts[s]);
@@ -719,7 +719,7 @@ export function createSecurityView({request,node,table,action,show,can}){
   // Progress while a scan runs, or a calm line while it waits for the provider.
   const runDone=Counter({value:0}),runTotal=Counter({value:0}),runName=LiveText();
   const bar=Progress({label:`Scan progress for ${repo.name}`});
-  const units=h('span',{class:'sec-units'},' · ',runDone,' of ',runTotal);
+  const units=h('span',{class:'sec-units'},', ',runDone,' of ',runTotal);
   const runLine=h('p',{class:'sec-scan-text'},runName,units),waiting$=waitLine(),waitText=LiveText(),waitNoteEl=h('p',{class:'sec-scan-step'},waitText);
   const runCollapse=Collapse({className:'sec-repo-run',children:[h('div',{class:'sec-repo-wait'},runLine,waiting$,bar,waitNoteEl)]});
   const stop=Button({label:'Stop scan',icon:'stop',onClick:(e,b)=>busy(b,async()=>{const s=running();if(!s)return;try{await api('/scans/'+s.id,{method:'DELETE'});toast({text:`Stopping the scan of ${repo.name}…`});await refreshLight();}catch(error){toast({text:error.message,tone:'error'});}},'Stopping…')});
@@ -792,7 +792,7 @@ export function createSecurityView({request,node,table,action,show,can}){
   const go=Button({label:'Start scan',icon:'play',variant:'primary',onClick:(e,b)=>busy(b,async()=>{close();await postScan(repo,kind,{batch:choice==='batch'});},'Starting…')});
   const text=h('p',{class:'sec-estimate-text'}),capLine=h('p',{class:'sec-cost'});
   const liveRange=moneyRange(est.cents_low,est.cents_high),halfRange=canBatch?moneyRange(est.batch.cents_low,est.batch.cents_high):'';
-  const chips=canBatch?Chips({label:'When to scan',value:choice,options:[{value:'live',label:`Now · ${liveRange}`},{value:'batch',label:`Half price · ${halfRange}`}],onChange:value=>{choice=value;paintChoice();}}):null;
+  const chips=canBatch?Chips({label:'When to scan',value:choice,options:[{value:'live',label:`Now, ${liveRange}`},{value:'batch',label:`Half price, ${halfRange}`}],onChange:value=>{choice=value;paintChoice();}}):null;
   const paintChoice=()=>{
    const half=choice==='batch',high=half?est.batch.cents_high:est.cents_high;
    text.textContent=half?`At half price this scan costs about ${halfRange}. Results come back within a day, usually sooner. Live price: ${liveRange}.`:`This scan uses about ${fmt.tokens(est.tokens_low)} to ${fmt.tokens(est.tokens_high)} tokens. Estimated cost: ${liveRange}.${canBatch?` At half price: ${halfRange}.`:''}`;

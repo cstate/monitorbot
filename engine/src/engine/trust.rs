@@ -259,12 +259,14 @@ impl Engine {
             if cloud {
                 // cState Cloud asks the phones without a sound, all day. It says who answered.
                 match super::alerts::reach(&self.http, &channel).await {
-                    Ok(people) => {
+                    Ok((people, push)) => {
                         let lost: Vec<String> = people.iter().filter(|p| p["reachedMs"].as_i64().is_none_or(|t| now - t > PROOF)).map(|p| format!("{} ({})", p["name"].as_str().unwrap_or("Someone"), if p["signedOut"] == true { "no phone is signed in" } else { "no answer for 14 days" })).collect();
                         let best = people.iter().filter_map(|p| p["reachedMs"].as_i64()).max();
                         channel["people"] = json!(people);
                         if let Some(best) = best { channel["provenMs"] = json!(best); }
-                        if !lost.is_empty() { problem = Some(format!("An alert does not reach {}.", list(&lost, 4))); }
+                        channel["push"] = json!(push);
+                        if push == Some(false) { problem = Some("cState Cloud cannot notify a phone now. The alerts are in the Inbox only.".into()); }
+                        else if !lost.is_empty() { problem = Some(format!("An alert does not reach {}.", list(&lost, 4))); }
                     }
                     // An older cState Cloud does not know this question. That is not a fault of the channel.
                     Err(Some(404 | 405)) => {}
@@ -278,7 +280,7 @@ impl Engine {
             }
             // It can be changed or deleted while the test ran.
             if let Ok(Some(mut saved)) = self.store.one(Table::Channels, &id) && saved["config"] == channel["config"] {
-                for k in ["provenMs", "people", "last"] { if !channel[k].is_null() { saved[k] = channel[k].clone(); } }
+                for k in ["provenMs", "people", "last", "push"] { if !channel[k].is_null() { saved[k] = channel[k].clone(); } }
                 let _ = self.store.save(Table::Channels, &saved);
             }
             let key = format!("channel:{id}");

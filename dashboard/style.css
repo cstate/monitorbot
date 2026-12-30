@@ -286,7 +286,7 @@ button.sec-sev[data-zero=true] .sec-sev-num{color:var(--secondary)}
 .sec-group-title{display:flex;align-items:center;gap:8px;margin:0;padding:6px 0 8px;font-size:14px;border-bottom:1px solid var(--line)}
 .sec-group[data-sev] .sec-group-title::before{content:"";width:7px;height:7px;border-radius:50%;background:var(--secondary)}
 .sec-group[data-sev=critical] .sec-group-title::before{background:var(--sev-critical)}.sec-group[data-sev=high] .sec-group-title::before{background:var(--sev-high)}.sec-group[data-sev=medium] .sec-group-title::before{background:var(--sev-medium)}.sec-group[data-sev=low] .sec-group-title::before{background:var(--sev-low)}.sec-group[data-sev=info] .sec-group-title::before{background:var(--sev-info)}
-.sec-group-count{font-weight:400;color:var(--secondary);font-variant-numeric:tabular-nums}.sec-group-count::before{content:"· "}
+.sec-group-count{font-weight:400;color:var(--secondary);font-variant-numeric:tabular-nums}
 .sec-list{list-style:none;margin:0;padding:0}.sec-list>.ui-row{margin-inline:-12px}
 .sec-mono{font:13px/1.5 ui-monospace,monospace;overflow-wrap:anywhere}
 .sec-finding{display:grid;grid-template-columns:104px minmax(0,1fr) auto;gap:4px 16px;align-items:start;width:100%;min-height:64px;border-bottom:1px solid var(--line);transition:background-color var(--t-hover) ease}
@@ -424,7 +424,7 @@ button.ui-menu-item:focus-visible{outline-offset:-3px;background:var(--hover)}
 .sec-scan>:not([hidden]){animation:ui-fade var(--t-ui) var(--ease-out)}
 .sec-scan-wait{flex-wrap:nowrap;align-items:flex-start;column-gap:8px}.sec-scan-wait .icon{width:16px;height:16px;margin-top:3px;color:var(--secondary);flex:none}
 .sec-wait-lead{white-space:nowrap}.sec-wait-detail{display:inline-flex;flex-wrap:wrap;column-gap:6px;min-width:0}.sec-wait-detail>*{white-space:nowrap}
-.sec-scan-wait strong{margin:0}.sec-sep{color:var(--secondary)}
+.sec-scan-wait strong{margin:0}
 .sec-spend-sub{font-size:12px;color:var(--secondary)}
 
 /* Repository row: run block, history, mode badge */
@@ -453,7 +453,7 @@ button.ui-menu-item:focus-visible{outline-offset:-3px;background:var(--hover)}
 
 @media(max-width:700px){
  .sec-toolbar .ui-toggle-chip{justify-self:start}
- .sec-scan-wait{flex-wrap:wrap}.sec-wait-lead{flex:1 1 calc(100% - 28px)}.sec-wait-detail{flex-basis:100%;padding-left:24px}.sec-sep-lead{display:none}
+ .sec-scan-wait{flex-wrap:wrap}.sec-wait-lead{flex:1 1 calc(100% - 28px)}.sec-wait-detail{flex-basis:100%;padding-left:24px}
  .sec-history li{grid-template-columns:minmax(0,1fr) auto}.sec-history li>.sec-history-meta{grid-column:1/-1;grid-row:2}
  .ui-disclosure.sec-repo-history{margin-inline:-8px}.ui-disclosure.sec-repo-history>.ui-disc-body{padding-inline:8px}
  .sec-repo-actions{width:100%}.sec-repo-actions .ui-split{flex:1 1 auto}.sec-repo-actions .ui-split-main{flex:1}

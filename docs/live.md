@@ -160,12 +160,13 @@ Only the devices of the owner, and never a server. `local` means the app or the 
 
 | Route | Who | Content |
 | --- | --- | --- |
-| `GET /v1/remote` | Device | `{"levels":["actions"],"key":true,"offers":["actions","terminal","ports","look","control"],"missing":{"look":"permission"}}`. `missing` says why a level does not work now: `permission`, `app` or `system` |
+| `GET /v1/remote` | Device | `{"levels":["actions"],"key":true,"offers":["actions","terminal","ports","look","control"],"missing":{"look":"permission"}}`. `missing` says why a level does not work now: `permission`, `app` or `system`. It is right also while cState Remote does not run: `cState Remote --permissions` then says what macOS allows, at most every 15 seconds |
 | `GET /v1/remote` | Local | `{"devices":[{"id","name","levels","key":true,"lastUsed"}],"offers":[…],"missing":{…},"unlock":false,"sessions":[…]}` |
 | `PUT /v1/remote/key` | Device | `{"key":"<base64 of the public key, X9.63>"}`. A new key takes away all levels of this device. The same key changes nothing |
 | `PUT /v1/remote/devices/{id}` | Local | `{"levels":[…]}`. For `look` and `control` cState Remote asks for Touch ID or the password |
 | `PUT /v1/remote/unlock` | Local | `{"on":true}` |
 | `POST /v1/remote/permission` | Local | `{"level":"look"}` |
+| `POST /v1/remote/show` | Device, local | `{"level":"control"}`. Mac only: opens what the person has to do on the screen of the Mac. That is the guide of cState Remote when the device has the level and macOS blocks it, else **Settings, Remote control**. It changes no right. At most every 3 seconds. An older Mac answers 404 |
 | `GET /v1/remote/sessions` | Local | The sessions of the last 90 days: `{"sessions":[{"id","device","name","level","started","ended","path","reason"}]}` |
 | `DELETE /v1/remote/sessions` | Local | Ends all sessions now |
 | `GET /v1/remote/terminals` | Device with `terminal`, local | `{"terminals":[{"id","title","folder","started","busy","attached","on"}]}`. `on` is the name of the device that has it now |

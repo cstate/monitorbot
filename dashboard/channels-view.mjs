@@ -44,7 +44,7 @@ export function createChannelsView({request,node,table,action,show,can,capabilit
     action(entry.enabled?'Turn off':'Turn on',async()=>{await request(`connectors/${entry.id}`,{method:'PATCH',body:{enabled:!entry.enabled}});await load();}),
     ConfirmAction({label:'Delete',icon:'trash',message:`Delete ${entry.name}? Alerts stop going to it.`,confirmLabel:'Delete',onConfirm:async()=>{await request(`connectors/${entry.id}`,{method:'DELETE'});if(editing?.id===entry.id)reset();show('Channel deleted.');await load();}}));
    const last=entry.last?(entry.last.ok?`Sent ${formatAge(entry.last.at)}`:`Failed ${formatAge(entry.last.at)}${entry.last.detail?': '+entry.last.detail:''}`):'—';
-   return [entry.name,[kind(entry.kind)?.name || entry.kind,entry.hint].filter(Boolean).join(' · '),entry.events.map(g=>groupNames[g] || g).join(', '),
+   return [entry.name,[kind(entry.kind)?.name || entry.kind,entry.hint].filter(Boolean).join(', '),entry.events.map(g=>groupNames[g] || g).join(', '),
     node('span',entry.enabled?'On':'Off',{class:'status '+(entry.enabled?'healthy':'')}),last,controls];
   }));
   $('#fixed-channels').hidden=!data.fixed.length;

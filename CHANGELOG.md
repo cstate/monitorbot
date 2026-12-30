@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- New in the engine: access for a browser. The role `browser` can only read the status, monitors, response times, alerts and quiet times, and always has an end time (`POST /v1/peers` with `expires`, 30 days at most). `GET /v1/status` says `browsers: true`.
+- New in the engine: `engine/web`, the connection for a page in the browser, as WebAssembly.
+- New in the engine: a channel of the kind `cstate` has the field `push`. It is `false` when cState Cloud keeps the alert but cannot send a notification.
+- Fixed in the engine: a Mac says that macOS blocks the screen or control also while cState Remote does not run. Before, the iPhone sent you to a setting that did not show.
+- New in the engine: `POST /v1/remote/show` opens the missing step of remote control on the Mac. See [docs/live.md](docs/live.md).
 - New in the engine: `cstate-monitor attach` goes on with a terminal of the phone in this window. On a Mac, the phone can open that window itself. See [docs/live.md](docs/live.md).
 - Fixed in the engine: finished requests to a Mac no longer count against the limit of 32. Before, a volume slider could fill it.
 - Fixed in the engine: `cstate-monitor ensure` replaces an engine that started before an update of the program, also when the version is the same. It does not touch an engine that another copy of the program started.

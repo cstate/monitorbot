@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::net::{TcpStream, UnixStream};
 use tokio::sync::watch;
 
@@ -36,6 +36,10 @@ pub struct Remote {
     open: Mutex<HashMap<String, (String, String, watch::Sender<bool>)>>,
     /// Grows when somebody ends sessions here. A signature from before does not count any more.
     round: AtomicU64,
+    /// What macOS allowed cState Remote the last time that it did not run, and when this program asked.
+    rights: tokio::sync::Mutex<Option<(Instant, Value)>>,
+    /// When a phone opened a page on this Mac the last time.
+    shown: Mutex<Option<Instant>>,
 }
 
 /// Why a channel ends, for the phone.
@@ -263,10 +267,13 @@ async fn helper(engine: &Engine, start: bool) -> Option<UnixStream> {
     if let Ok(stream) = UnixStream::connect(&socket).await { return Some(stream); }
     if !start { return None; }
     let path = app_path()?;
-    let _ = tokio::process::Command::new("/usr/bin/open").args(["-g", "-j", "-a"]).arg(&path).args(["--args", "--socket"]).arg(&socket).output().await;
-    for _ in 0..50 {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        if let Ok(stream) = UnixStream::connect(&socket).await { return Some(stream); }
+    // The first start after an update is slow, because macOS checks the program. A copy that just ends can also swallow a start.
+    for _ in 0..2 {
+        let _ = tokio::process::Command::new("/usr/bin/open").args(["-g", "-j", "-a"]).arg(&path).args(["--args", "--socket"]).arg(&socket).output().await;
+        for _ in 0..50 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            if let Ok(stream) = UnixStream::connect(&socket).await { return Some(stream); }
+        }
     }
     None
 }
@@ -280,6 +287,30 @@ async fn ask(engine: &Engine, start: bool, hello: Value) -> Result<Option<Value>
         Some((b'E', bytes)) => { let v: Value = serde_json::from_slice(&bytes).unwrap_or_default(); Err(Refusal(409, v["error"].as_str().unwrap_or("cState Remote refused this.").into())) }
         _ => Err(quiet()),
     }
+}
+
+/// What macOS allows cState Remote. It mostly does not run, and a missing right must show also then. So a second copy says it
+/// and ends at once. `open` has to start the copy, because macOS gives a child of this program the rights of cState.
+async fn rights(engine: &Engine, screen: Option<&Value>) -> Option<Value> {
+    if let Some(now) = screen { return Some(now["permissions"].clone()); }
+    let path = app_path()?;
+    let mut kept = engine.remote.rights.lock().await;
+    if let Some((at, rights)) = &*kept && at.elapsed() < Duration::from_secs(15) { return Some(rights.clone()); }
+    let file = engine.store.folder.join("remote-rights.json");
+    let _ = std::fs::remove_file(&file);
+    let run = tokio::process::Command::new("/usr/bin/open").args(["-W", "-n", "-g", "-j", "-a"]).arg(&path).arg("--stdout").arg(&file).args(["--args", "--permissions"]).kill_on_drop(true).output();
+    let _ = tokio::time::timeout(Duration::from_secs(8), run).await;
+    let answer = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+    let _ = std::fs::remove_file(&file);
+    // Without an answer the last one stays, and the next question tries again.
+    let Some(answer) = answer else { return kept.as_ref().map(|k| k.1.clone()) };
+    *kept = Some((Instant::now(), answer.clone()));
+    Some(answer)
+}
+/// Opens Settings, Remote control in the app around this program.
+async fn open_settings() -> bool {
+    let Some(app) = app_path().and_then(|p| p.ancestors().nth(3).map(PathBuf::from)).filter(|p| p.extension().is_some_and(|e| e == "app")) else { return false };
+    tokio::process::Command::new("/usr/bin/open").arg("-a").arg(app).arg("cstate-companion://settings/remote").output().await.is_ok_and(|o| o.status.success())
 }
 
 // MARK: routes
@@ -314,7 +345,7 @@ pub async fn route(engine: &Arc<Engine>, who: &Caller, method: &str, parts: &[&s
             if !super::terminal::is_possible() { missing.insert("terminal".into(), json!("system")); }
             if app_path().is_some() || screen.is_some() {
                 offers.extend(SCREEN);
-                if let Some(s) = &screen { for level in SCREEN { if s["permissions"][level] == false { missing.insert(level.into(), json!("permission")); } } }
+                if let Some(rights) = rights(engine, screen.as_ref()).await { for level in SCREEN { if rights[level] == false { missing.insert(level.into(), json!("permission")); } } }
             }
             if !who.local { return ok(json!({ "levels": granted(&who.id)?, "key": key(engine, &who.id)?.is_some(), "offers": offers, "missing": missing })); }
             let mut devices = vec![];
@@ -360,6 +391,26 @@ pub async fn route(engine: &Arc<Engine>, who: &Caller, method: &str, parts: &[&s
             ok(json!({}))
         }
         ("POST", ["permission"]) => { local()?; ok(ask(engine, true, json!({ "kind": "permission", "level": v["level"] })).await?.ok_or_else(|| Refusal(503, "cState Remote does not start on this Mac.".into()))?) }
+        // The person holds the phone and has to do something at the Mac. This opens the right page there, and changes nothing.
+        ("POST", ["show"]) => {
+            let level = v["level"].as_str().unwrap_or("");
+            need!(HERE.contains(&level) || SCREEN.contains(&level), "This level does not exist.");
+            if KIND != "mac" { return Err(gone()); }
+            {
+                let mut shown = engine.remote.shown.lock().unwrap();
+                if shown.is_some_and(|at| at.elapsed() < Duration::from_secs(3)) { return ok(json!({})); }
+                *shown = Some(Instant::now());
+            }
+            // After a failure the next try must not wait.
+            let fail = |why: &str| { *engine.remote.shown.lock().unwrap() = None; Err(Refusal(503, why.into())) };
+            let screen = ask(engine, false, json!({ "kind": "status" })).await.ok().flatten();
+            // Only a device that has the level already gets the question of macOS on the screen of the Mac.
+            let has = who.local || remembered(engine, &who.id)?.iter().any(|l| l == level || level == "look" && l == "control");
+            if SCREEN.contains(&level) && has && rights(engine, screen.as_ref()).await.is_some_and(|r| r[level] == false) {
+                if !matches!(ask(engine, true, json!({ "kind": "permission", "level": level })).await, Ok(Some(_))) { return fail("cState Remote does not start on this Mac. Try again."); }
+            } else if !open_settings().await { return fail("cState does not open on this Mac."); }
+            ok(json!({}))
+        }
         ("GET", ["sessions"]) => { local()?; ok(json!({ "sessions": sessions(engine, false)? })) }
         ("DELETE", ["sessions"]) => { local()?; end(engine, |_, _| true); let _ = ask(engine, false, json!({ "kind": "stop" })).await; ok(json!({})) }
         ("GET", ["terminals"]) => { may("terminal")?; ok(json!({ "terminals": super::terminal::list(&engine.store.folder).await })) }

@@ -21,7 +21,7 @@ export function createView(ctx){
  function row(t){
   const line=t.state==='done'?plural(t.findings||0,'finding'):t.note||'';
   return Row(h('button',{type:'button',class:'sec-finding sec-response ui-reset','data-key':t.id,'aria-haspopup':'dialog',on:{click:()=>open(t.id)}},badge(t),
-   h('span',{class:'sec-f-main'},h('span',{class:'sec-f-title'},t.title||`Test of ${targetOf(t)}`),h('span',{class:'sec-f-meta'},[t.runner?`on ${t.runner.name}`:null,t.agent&&t.agent!=='any'?t.agent:null,plural(t.checks?.length||0,'check'),t.cost_cents>0?dollars(t.cost_cents):null].filter(Boolean).join(' · ')),line?h('span',{class:'sec-f-meta sec-now'},line):null),h('span',{class:'sec-f-age'},ageEl(t.created_at))));
+   h('span',{class:'sec-f-main'},h('span',{class:'sec-f-title'},t.title||`Test of ${targetOf(t)}`),h('span',{class:'sec-f-meta'},[t.runner?`on ${t.runner.name}`:null,t.agent&&t.agent!=='any'?t.agent:null,plural(t.checks?.length||0,'check'),t.cost_cents>0?dollars(t.cost_cents):null].filter(Boolean).join(', ')),line?h('span',{class:'sec-f-meta sec-now'},line):null),h('span',{class:'sec-f-age'},ageEl(t.created_at))));
  }
 
  /* ----- Report ----- */
@@ -35,7 +35,7 @@ export function createView(ctx){
  function paint(t){
   current=t;
   if(!parts){parts={head:slot(),sum:slot(),found:slot(),about:slot(),log:slot(),foot:slot('div','ui-sheet-actions'),status:Status()};sheet.swap(parts.sum,parts.found,parts.about,parts.log);sheet.foot.replaceChildren(parts.status,parts.foot);}
-  parts.head.draw([t.title,t.state],()=>{sheetHead(sheet,t.title||`Test of ${targetOf(t)}`,{lead:h('div',{class:'sec-sheet-badges'},badge(t)),meta:h('p',{class:'sec-sheet-meta'},t.level==='live'?'Live test':'Code test',t.by?` · started by ${t.by}`:'',' · ',ageEl(t.created_at))});return null;});
+  parts.head.draw([t.title,t.state],()=>{sheetHead(sheet,t.title||`Test of ${targetOf(t)}`,{lead:h('div',{class:'sec-sheet-badges'},badge(t)),meta:h('p',{class:'sec-sheet-meta'},t.level==='live'?'Live test':'Code test',t.by?`, started by ${t.by}`:'',', ',ageEl(t.created_at))});return null;});
   parts.sum.draw([t.state,t.summary,t.note],()=>section(isEnded(t)?'Result':'Now',t.summary?h('p',{class:'sec-prose sec-lines'},t.summary):null,!t.summary||t.state==='failed'?h('p',{class:'sec-prose'},t.note||{queued:'It starts when a runner is free.',running:'The agent is at work.',done:'The agent wrote no summary.',failed:'The test failed.',stopped:'A person stopped it.'}[t.state]):null));
   parts.found.draw([t.state,t.findings,t.ended_at],()=>{if(!isEnded(t)||t.state==='stopped')return null;const el=h('div',{},Skeleton({rows:2}));report(t,el);return el;});
   parts.about.draw([t.checks,t.runner,t.agent,t.minutes,t.budget_cents,t.cost_cents,t.started_at,t.ended_at],()=>section('About this test',facts([[t.level==='live'?'Host':'Repository',targetOf(t)],['Runner',t.runner?.name||'Any'],['Agent',t.agent==='any'?'Any':t.agent],['Time limit',`${t.minutes} minutes`],['Took',t.started_at&&t.ended_at?lasted(Date.parse(t.ended_at)-Date.parse(t.started_at)):null],['Budget',dollars(t.budget_cents||0)],['Cost',t.cost_cents!=null?dollars(t.cost_cents):null]]),

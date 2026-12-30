@@ -1542,7 +1542,7 @@
     },
     {
      "id": "notice",
-     "title": "Did Apple warn you about spyware? Check the warning first",
+     "title": "Check a spyware warning from Apple",
      "minutes": 30,
      "stops": "With Lockdown Mode: most attachments in Messages and parts of some websites.",
      "after": true,
@@ -1833,7 +1833,7 @@
    "id": "gadgets",
    "group": "devices",
    "icon": "television",
-   "title": "Cameras, TV boxes, fridges and other gadgets",
+   "title": "Cameras, TV boxes and other gadgets",
    "proof": "real",
    "needs": [
     "devices"

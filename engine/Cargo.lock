@@ -694,7 +694,7 @@ dependencies = [
 
 [[package]]
 name = "cstate-monitor"
-version = "0.3.0"
+version = "7.0.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -727,7 +727,7 @@ dependencies = [
 
 [[package]]
 name = "cstate-monitorbot"
-version = "1.2.0"
+version = "7.0.0"
 dependencies = [
  "aes",
  "cbc",

@@ -43,6 +43,7 @@ impl Store {
             CREATE TABLE IF NOT EXISTS sends(alert TEXT NOT NULL, event TEXT NOT NULL, channel TEXT NOT NULL, via TEXT NOT NULL, at INTEGER NOT NULL, next INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(alert, event, via, channel)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS mesh(slot TEXT PRIMARY KEY, data TEXT NOT NULL, updated INTEGER NOT NULL, expires INTEGER NOT NULL) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS agents(id TEXT PRIMARY KEY, name TEXT NOT NULL, monitors INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL, seen INTEGER, ended INTEGER) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS browsers(id TEXT PRIMARY KEY, name TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, seen INTEGER) WITHOUT ROWID;
             PRAGMA user_version=1;")?;
         db.execute_batch(super::remote::TABLES)?;
         Ok(Self { db: Mutex::new(db), folder: path.parent().unwrap_or(Path::new(".")).to_owned() })
@@ -231,6 +232,19 @@ impl Store {
     }
     pub fn seen(&self, id: &str) -> rusqlite::Result<()> { self.db().execute("UPDATE peers SET seen=?2 WHERE id=?1", params![id, now_ms()]).map(|_| ()) }
     pub fn delete_peer(&self, id: &str) -> rusqlite::Result<bool> { Ok(self.db().execute("DELETE FROM peers WHERE id=?1", [id])? > 0) }
+    /// The browsers that can look at this location now. They have a table of their own, so an engine that does not know them gives them nothing.
+    pub fn browsers(&self) -> rusqlite::Result<Vec<Peer>> {
+        let db = self.db();
+        let mut q = db.prepare_cached("SELECT id, name, created, seen FROM browsers WHERE expires>?1 ORDER BY created")?;
+        q.query_map([now_ms()], |r| { let id: String = r.get(0)?; Ok(Peer { person: super::browser::person(&id), id, name: r.get(1)?, role: super::browser::ROLE.into(), kind: super::browser::ROLE.into(), created: r.get(2)?, seen: r.get(3)?, space: None }) })?.collect()
+    }
+    pub fn save_browser(&self, id: &str, name: &str, expires: i64) -> rusqlite::Result<()> {
+        let db = self.db();
+        db.execute("DELETE FROM browsers WHERE expires<=?1", [now_ms()])?;
+        db.execute("INSERT INTO browsers(id, name, created, expires) VALUES(?1,?2,?3,?4) ON CONFLICT(id) DO UPDATE SET name=?2, expires=?4", params![id, name, now_ms(), expires]).map(|_| ())
+    }
+    pub fn browser_seen(&self, id: &str) -> rusqlite::Result<()> { self.db().execute("UPDATE browsers SET seen=?2 WHERE id=?1", params![id, now_ms()]).map(|_| ()) }
+    pub fn delete_browser(&self, id: &str) -> rusqlite::Result<bool> { Ok(self.db().execute("DELETE FROM browsers WHERE id=?1", [id])? > 0) }
     pub fn locations(&self) -> rusqlite::Result<Vec<(String, String)>> {
         let db = self.db();
         let mut q = db.prepare_cached("SELECT id, name FROM locations ORDER BY created")?;

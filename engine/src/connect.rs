@@ -69,7 +69,9 @@ pub fn apps() -> Vec<App> {
         App { id: "cursor", name: "Cursor", restart: false, way: Way::File { file: h.join(".cursor/mcp.json"), at: "mcpServers", present: Some(h.join(".cursor")), program: None } },
     ]
 }
-pub fn find(id: &str) -> Result<App> { apps().into_iter().find(|a| a.id == id).ok_or_else(|| anyhow!("cState can connect: {}.", apps().iter().map(|a| a.id).collect::<Vec<_>>().join(", "))) }
+/// An app by its id or its name. Every other word is the name of an agent.
+pub fn listed(id: &str) -> Option<App> { apps().into_iter().find(|a| [a.id, a.name].iter().any(|n| n.eq_ignore_ascii_case(id.trim()))) }
+pub fn find(id: &str) -> Result<App> { listed(id).ok_or_else(|| anyhow!("cState can connect: {}.", apps().iter().map(|a| a.id).collect::<Vec<_>>().join(", "))) }
 
 fn program(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?).map(|f| f.join(name)).find(|f| f.metadata().is_ok_and(|m| { #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; m.is_file() && m.permissions().mode() & 0o111 != 0 } #[cfg(not(unix))] { m.is_file() } }))

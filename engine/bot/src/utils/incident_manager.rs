@@ -226,7 +226,9 @@ impl IncidentManager {
         state.delete("okSince");
         state.set("seenAt", previous.get("seenAt").or(if open { V::Undefined } else { v(&*now) }));
         state.set("about", obj! { "name": site.get("name"), "type": kind, "title": title, "detail": description });
-        if !open && failures >= self.config.get("initialDelay").or(1).num().max(1.0) {
+        // Another computer looked more than once before it sent the result.
+        let delay = if site.get("confirmed").truthy() { 1.0 } else { self.config.get("initialDelay").or(1).num().max(1.0) };
+        if !open && failures >= delay {
             state.set("severity", severity);
             if way == "ask" {
                 state.set("waiting", true);
@@ -251,7 +253,8 @@ impl IncidentManager {
         self.save_state()
     }
     async fn open_incident(&self, key: &str, state: V, kind: &str, title: &str, site: &V) -> Result<()> {
-        let (now, id) = (now_iso(), self.new_record_id(kind, site));
+        // A result that waited for this server has the time of the failure.
+        let (now, id) = (site.get("since").as_str().map_or_else(now_iso, str::to_owned), self.new_record_id(kind, site));
         state.set("incidentId", &id);
         state.set("initialIncidentDate", &now);
         state.set("incidentFile", format!("content/issues/{}-{id}.md", text::cut(&now, 10)));
@@ -301,6 +304,31 @@ impl IncidentManager {
         let content = incident_markdown(&id, title, &incident_updates(state), &severity, &state.get("initialIncidentDate"), resolved_when, site, state);
         let phase = v(if resolved_when.truthy() { "completed" } else { "active" });
         self.publish(key, next_state, content, state.get("incidentFile"), create, publication(&id, title, site, "incident", "incident", &phase, &severity, "")).await
+    }
+    /// The result of a check that another computer runs for a service of this page. That computer decided that the problem is real, and that it is over.
+    /// `source` is the same for each computer that sees the same problem, so the page gets one incident.
+    pub async fn take_result(&self, input: &V) -> Result<V> {
+        const KIND: &str = "uptime";
+        let ok = input.get("ok") == true;
+        let site = obj! { "id": input.get("source"), "name": input.get("service"), "publish": input.get("publish"), "confirmed": true, "interval": 86_400_000 };
+        if input.get("since").truthy() {
+            site.set("since", input.get("since"));
+        }
+        let key = self.state_key(KIND, &site, &self.output_mode(KIND, &site))?;
+        // The problem began and ended before this server heard of it. It is worth a post only when nobody has to be asked.
+        let missed = ok && input.get("since").truthy() && input.get("publish") == "auto" && !has_history(&self.state.get(&key));
+        if !ok || missed {
+            self.create_or_update_incident(KIND, &input.get("title").text(), &input.get("detail").text(), "down", &site).await?;
+        }
+        if ok {
+            let state = self.state.get(&key);
+            if state.get("incidentCreated").truthy() && input.get("until").truthy() {
+                self.state.set(&key, obj! { ..&state, "okSince": date::parse(&input.get("until").text()) });
+            }
+            self.resolve_incident_if_existing(KIND, &site).await?;
+        }
+        let state = self.state.get(&key);
+        Ok(obj! { "state": if state.get("waiting").truthy() { "waiting" } else if state.get("incidentCreated").truthy() { "open" } else { "quiet" }, "recordId": state.get("incidentId") })
     }
     pub async fn resolve_incident_if_existing(&self, kind: &str, site: &V) -> Result<()> {
         let mode = self.output_mode(kind, site);

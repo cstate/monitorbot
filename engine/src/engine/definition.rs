@@ -83,6 +83,7 @@ pub fn validate(mut site: Value) -> Result<Value, Refusal> {
         _ => need!(host(&site), "Add a host name."),
     }
     super::trust::validate(&site)?;
+    super::feeds::validate(&site)?;
     Ok(site)
 }
 

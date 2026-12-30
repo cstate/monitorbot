@@ -157,7 +157,7 @@ export function createView(ctx){
   if(r.signal?.exploited)marks.append(Badge({value:'danger',text:'Known exploited'}));
   const line=r.state==='watching'&&r.watch?.until?`Watching, ends ${untilText(r.watch.until)}. ${r.watch.note||''}`:step?`${STEP_STATE[step.state]?.[1]||step.state}: ${step.title}${step.runner?` on ${step.runner.name}`:''}${step.note&&step.state!=='asking'?`. ${step.note}`:''}`:'';
   return Row(h('button',{type:'button',class:'sec-finding sec-response ui-reset','data-key':r.id,'aria-haspopup':'dialog',on:{click:()=>open(r.id)}},stateBadge(r),
-   h('span',{class:'sec-f-main'},h('span',{class:'sec-f-title'},r.title),h('span',{class:'sec-f-meta'},[SIGNAL_NAME[r.signal?.kind]||'By hand',placeOf(r),startedBy(r)].filter(Boolean).join(' · ')),line&&h('span',{class:'sec-f-meta sec-now'},line),marks),h('span',{class:'sec-f-age'},ageEl(r.created_at))));
+   h('span',{class:'sec-f-main'},h('span',{class:'sec-f-title'},r.title),h('span',{class:'sec-f-meta'},[SIGNAL_NAME[r.signal?.kind]||'By hand',placeOf(r),startedBy(r)].filter(Boolean).join(', ')),line&&h('span',{class:'sec-f-meta sec-now'},line),marks),h('span',{class:'sec-f-age'},ageEl(r.created_at))));
  }
 
  /* ----- One response ----- */
@@ -180,7 +180,7 @@ export function createView(ctx){
    sheet.swap(parts.ask,parts.watch,section('Steps',parts.steps),parts.why,parts.events);
    sheet.foot.replaceChildren(parts.status,parts.buttons);
   }
-  parts.head.draw([r.state,r.title],()=>{sheetHead(sheet,r.title,{lead:h('div',{class:'sec-sheet-badges'},stateBadge(r),r.signal?.exploited&&Badge({value:'danger',text:'Known exploited'}),r.signal?.severity&&r.signal.severity!=='info'&&Badge({value:r.signal.severity})),meta:h('p',{class:'sec-sheet-meta'},[SIGNAL_NAME[r.signal?.kind],placeOf(r)].filter(Boolean).join(' · '),' · started ',ageEl(r.created_at),` by ${startedBy(r)}`)});return null;});
+  parts.head.draw([r.state,r.title],()=>{sheetHead(sheet,r.title,{lead:h('div',{class:'sec-sheet-badges'},stateBadge(r),r.signal?.exploited&&Badge({value:'danger',text:'Known exploited'}),r.signal?.severity&&r.signal.severity!=='info'&&Badge({value:r.signal.severity})),meta:h('p',{class:'sec-sheet-meta'},[SIGNAL_NAME[r.signal?.kind],placeOf(r)].filter(Boolean).join(', '),', started ',ageEl(r.created_at),` by ${startedBy(r)}`)});return null;});
   const asking=r.steps.filter(s=>s.state==='asking'),stuck=r.steps.filter(s=>['blocked','failed'].includes(s.state));
   parts.ask.draw([r.state,r.needs_you,asking.map(s=>s.id),stuck.map(s=>[s.id,s.state,s.note]),admin()],()=>{
    parts.note=null;
@@ -208,10 +208,11 @@ export function createView(ctx){
     [packages.length===1?'Package':'Packages',packages.length?h('span',{class:'sec-stack'},...packages.slice(0,12).map(p=>h('span',{},mono(`${p.name} ${p.from||''}`.trim()),p.to?[' to ',mono(p.to)]:'')),packages.length>12?h('span',{},`and ${packages.length-12} more`):null):null]]),link&&h('div',{class:'actions sec-block-actions'},link));
  }
  // What exactly runs: the names the runner file knows, never more than the server said.
+ const small=text=>text.slice(0,1).toLowerCase()+text.slice(1);
  function details(s){
   const params=Object.entries(s.params||{});
   const words=[s.command?['Command ',mono(s.command),...params.flatMap(([k,v])=>[' ',mono(`${k}=${v}`)])]:null,s.path?['Path ',mono(s.path)]:null,s.agent&&s.agent!=='any'?`Agent ${s.agent}`:null,s.connection?`Through ${s.connection.name}`:null,s.minutes?(s.action==='shield'?`${s.minutes} minutes`:`Undone after ${s.minutes} minutes`):null].filter(Boolean);
-  return [words.length?h('span',{class:'sec-cost'},...words.flatMap((w,i)=>i?[' · ',w]:[w])):null,s.instructions?h('span',{class:'sec-cost sec-lines'},s.instructions):null];
+  return [words.length?h('span',{class:'sec-cost'},...words.flatMap((w,i)=>i?[', ',typeof w==='string'?small(w):Array.isArray(w)?[small(w[0]),...w.slice(1)]:w]:[w])):null,s.instructions?h('span',{class:'sec-cost sec-lines'},s.instructions):null];
  }
  const fold=(key,options)=>Disclosure({...options,open:opened.has(key),onToggle:value=>{value?opened.add(key):opened.delete(key);if(value)options.onOpen?.();}});
  function paintSteps(r){
@@ -225,8 +226,8 @@ export function createView(ctx){
  }
  function stepBody(step,index){
   const [tone,label]=STEP_STATE[step.state]||['neutral',step.state],x=step.result;
-  const meta=[PHASE_NAME[step.phase],step.runner?.name&&`on ${step.runner.name}`,step.started_at&&step.ended_at?`took ${lasted(Date.parse(step.ended_at)-Date.parse(step.started_at))}`:null].filter(Boolean).join(' · ');
-  const body=[h('div',{class:'sec-step-top'},h('p',{class:'ui-step-title'},step.title),Badge({value:tone,text:label})),h('p',{class:'ui-step-note'},meta,step.started_at&&!step.ended_at?[' · started ',ageEl(step.started_at)]:''),...details(step)];
+  const meta=[PHASE_NAME[step.phase],step.runner?.name&&`on ${step.runner.name}`,step.started_at&&step.ended_at?`took ${lasted(Date.parse(step.ended_at)-Date.parse(step.started_at))}`:null].filter(Boolean).join(', ');
+  const body=[h('div',{class:'sec-step-top'},h('p',{class:'ui-step-title'},step.title),Badge({value:tone,text:label})),h('p',{class:'ui-step-note'},meta,step.started_at&&!step.ended_at?[', started ',ageEl(step.started_at)]:''),...details(step)];
   if(step.note)body.push(h('p',{class:'sec-prose'},step.note));
   if(step.undo_at&&!step.lowered&&step.state==='done')body.push(h('p',{class:'sec-prose'},step.action==='shield'?'The shield lowers itself ':'cState undoes this ',untilText(step.undo_at),'.'));
   if(step.lowered)body.push(h('p',{class:'sec-prose'},step.action==='shield'?'The shield is down again.':'This was undone.'));

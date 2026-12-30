@@ -10,6 +10,8 @@ Without a relay of cState, the devices use the public relays of iroh. Those are 
 
 A relay asks cState Cloud for each device (`POST /api/v1/relay/access`). Only a device of an account with a paid workspace gets in. The apps and `cstate-monitor` take the list of relays from the account (`GET /api/v1/me/direct-devices`, field `relays`).
 
+A browser on **Your computers** in cState Cloud always uses a relay, because a browser cannot send UDP. Its key counts as a device of the account.
+
 A computer moves to the relays of cState only when every device with access to it belongs to the same account, and no invitation is open. Otherwise it stays on the public relays, where every device finds it.
 
 ## Set up a relay

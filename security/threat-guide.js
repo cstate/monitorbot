@@ -283,7 +283,7 @@ export const threats = [
         how: 'On the Software Update page, open Automatic Updates and turn on each switch. Then open Privacy & Security, Background Security Improvements, and turn on Automatically Install. It brings small security fixes between the updates.' },
       { id: 'replace', title: 'Replace devices that cannot get the newest system', minutes: 120, stops: 'The old device. Copy your data first.',
         how: 'iOS 27 needs an iPhone 11 or newer. macOS 27 needs a Mac with an Apple chip. Older systems get some fixes, but not all of them. Start with a device that gets no updates at all. Keep work and banking off it until then.' },
-      { id: 'notice', title: 'Did Apple warn you about spyware? Check the warning first', minutes: 30, stops: 'With Lockdown Mode: most attachments in Messages and parts of some websites.', after: true,
+      { id: 'notice', title: 'Check a spyware warning from Apple', minutes: 30, stops: 'With Lockdown Mode: most attachments in Messages and parts of some websites.', after: true,
         how: '1. Do not open a link in the message. Type account.apple.com yourself and sign in. A true warning shows at the top of the page. No warning there? The message is fake. 2. Update the device. 3. Open Settings, Privacy & Security, and turn on Lockdown Mode. Do it on each device. It blocks many ways in. 4. Get help from a security expert. Journalists and activists can ask Access Now, a group that helps them day and night.' }],
     avoid: ['Do not install an update from a web page, a mail or a pop-up. Apple’s updates come only through the settings of the device.'],
     sources: [src('Apple', '2026-12-21', 'https://support.apple.com/en-us/150281'), src('Google', '2026-03-04', 'https://cloud.google.com/blog/topics/threat-intelligence/coruna-powerful-ios-exploit-kit'), src('Google', '2026-03-18', 'https://cloud.google.com/blog/topics/threat-intelligence/darksword-ios-exploit-chain'), src('Apple on spyware warnings', '2026-08-13', 'https://support.apple.com/en-us/102174')] },
@@ -348,7 +348,7 @@ export const threats = [
     sources: [src('Apple on fake calls', '2026-06-15', 'https://support.apple.com/en-us/102568'), src('Apple on a taken account', '2025-12-05', 'https://support.apple.com/en-us/102560'), src('Malwarebytes', '2026-02-06', 'https://www.malwarebytes.com/blog/news/2026/02/apple-pay-phish-uses-fake-support-calls-to-steal-payment-details'), src('Apple on security keys', '2026-11-04', 'https://support.apple.com/en-us/102637')] },
 
   // ---------- Devices ----------
-  { id: 'gadgets', group: 'devices', icon: 'television', title: 'Cameras, TV boxes, fridges and other gadgets', proof: 'real', needs: ['devices'],
+  { id: 'gadgets', group: 'devices', icon: 'television', title: 'Cameras, TV boxes and other gadgets', proof: 'real', needs: ['devices'],
     happens: 'Old devices join botnets or give a way into the office network. Some cheap TV boxes come infected. AI is not the cause.',
     rules: [],
     steps: [

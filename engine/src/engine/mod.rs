@@ -4,11 +4,13 @@ pub mod agents;
 pub mod alerts;
 pub mod api;
 pub mod backup;
+pub mod browser;
 pub mod care;
 mod quiet;
 pub mod checks;
 pub mod control;
 pub mod definition;
+pub mod feeds;
 pub mod files;
 pub mod mesh;
 pub mod remote;
@@ -142,7 +144,7 @@ impl Engine {
             Box::pin(async move { match engine.upgrade() { Some(engine) => api::from_peer(&engine, peer, request).await, None => net::Response::error(503, "This location stops now.") } })
         });
         let engine = Arc::downgrade(self);
-        let knows: net::Knows = Arc::new(move |peer| engine.upgrade().is_some_and(|e| e.store.peers().is_ok_and(|list| list.iter().any(|p| p.id == peer))));
+        let knows: net::Knows = Arc::new(move |peer| engine.upgrade().is_some_and(|e| e.store.peers().is_ok_and(|list| list.iter().any(|p| p.id == peer)) || e.store.browsers().is_ok_and(|list| list.iter().any(|p| p.id == peer))));
         remote::tidy(self);
         let engine = Arc::downgrade(self);
         let live: net::Live = Arc::new(move |connection| { let engine = engine.clone(); Box::pin(async move { if let Some(engine) = engine.upgrade() { remote::serve(engine, connection).await; } }) });
@@ -163,7 +165,7 @@ impl Engine {
         let kept = match new { Some(new) => new, None => self.store.meta("relays")?.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_default() };
         let list = |key: &str| -> Vec<String> { kept[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect() };
         let devices = list("devices");
-        let ours = !self.store.has_invites()? && self.store.peers()?.iter().all(|p| devices.contains(&p.id));
+        let ours = !self.store.has_invites()? && self.store.peers()?.iter().chain(&self.store.browsers()?).all(|p| devices.contains(&p.id));
         let urls = if ours { list("urls") } else { vec![] };
         if let Some(node) = self.node.get() { node.use_relays(&urls).await?; }
         Ok(!urls.is_empty())
@@ -186,6 +188,7 @@ impl Engine {
     pub async fn run(self: Arc<Self>) {
         tokio::spawn(self.clone().stand_by());
         tokio::spawn(self.clone().keep_passing());
+        tokio::spawn(self.clone().keep_feeding());
         let mut before = now_ms();
         let (mut tidied, mut sent, mut minute, mut climbed) = (0, 0, 0, 0);
         loop {
@@ -362,6 +365,7 @@ impl Engine {
     fn title_of(&self, site: &Value) -> String { trust::title(site, site["id"].as_str().and_then(|id| self.states().get(id).and_then(|s| s.beat.clone())).as_ref()) }
     fn alert_for(&self, site: &Value, sample: &Sample, tells: bool) -> Result<(), Refusal> {
         let id = site["id"].as_str().unwrap_or("");
+        self.feed_down(site, sample)?;
         let reason = self.story(site, sample.reason.as_deref().unwrap_or(""));
         let ring = site["ringAfter"].as_i64().or_else(|| self.alerting()["ringAfter"].as_i64());
         let level = site["alertLevel"].as_str().unwrap_or(if site["pagesOnCall"] == false { "normal" } else { "time-sensitive" });
@@ -374,6 +378,7 @@ impl Engine {
             end(&mut record, sample.at);
             self.store.save(Table::Records, &record)?;
         }
+        self.feed_up(site, sample.at)?;
         // What waited for this one can be looked at again now.
         for s in self.states().values_mut().filter(|s| s.held.is_some()) { s.next = s.next.min(now_ms()); }
         self.resolve_key(&format!("monitor:{id}"))?;
@@ -400,13 +405,14 @@ impl Engine {
         let old = |s: &State| s.last.as_ref().is_some_and(|l| now_ms() - l.at > watched(site));
         json!({ "id": site["id"], "name": site["name"], "type": site["type"], "space": site["space"], "target": definition::target(site), "paused": paused, "unknown": !paused && (s.offline || s.held.is_some() || old(s)), "offline": s.offline,
             "interval": if beat { json!(site["period"].as_f64().unwrap_or(60.0) * 1000.0) } else { json!(interval(site)) }, "failAfter": site["failAfter"].as_i64().unwrap_or(2),
-            "pagesOnCall": site["pagesOnCall"] != false, "showOnPage": site["showOnPage"] != false, "down": s.down, "last": s.last, "lastBeat": s.beat.as_ref().map(|b| b.at),
+            "pagesOnCall": site["pagesOnCall"] != false, "showOnPage": site["showOnPage"] != false, "pages": site["pages"], "down": s.down, "last": s.last, "lastBeat": s.beat.as_ref().map(|b| b.at),
             "project": site["project"], "dependsOn": site["dependsOn"], "heldBy": s.held, "since": s.since.map(iso), "ringAfter": site["ringAfter"], "event": site["event"], "expect": site["expect"],
             "result": s.beat.as_ref().filter(|b| !b.result.is_empty()).map(|b| &b.result), "givesNothing": s.beat.as_ref().and_then(|b| b.problem.as_ref()) })
     }
     pub fn add(&self, site: Value) -> Result<Value, Refusal> {
         let site = definition::validate(site)?;
         self.check_parent(&site)?;
+        self.check_pages(&site)?;
         let id = site["id"].as_str().unwrap_or("").to_owned();
         if self.store.has_monitor(&id)? { return Err(Refusal(409, format!("A monitor with the id \"{id}\" already exists."))); }
         if self.states().len() >= 1000 { return Err(Refusal(422, "One location runs up to 1000 monitors.".into())); }
@@ -421,7 +427,8 @@ impl Engine {
         Ok(site)
     }
     pub fn change(&self, id: &str, patch: Value) -> Result<Value, Refusal> {
-        let mut site = self.own(id)?;
+        let old = self.own(id)?;
+        let mut site = old.clone();
         let Some(fields) = patch.as_object() else { return Err(Refusal(400, "Expected a JSON object.".into())) };
         for (key, value) in fields {
             if key == "id" && value != &site["id"] { return Err(Refusal(400, "The id of a monitor cannot change.".into())); }
@@ -429,7 +436,10 @@ impl Engine {
         }
         let site = definition::validate(site)?;
         self.check_parent(&site)?;
+        self.check_pages(&site)?;
         self.store.save_monitor(&site)?;
+        let down = self.states().get(id).filter(|s| s.down).and_then(|s| s.last.clone());
+        self.feed_change(&old, &site, down.as_ref())?;
         if let Some(s) = self.states().get_mut(id) { s.site = site; s.next = now_ms(); s.fails = 0; s.since = None; s.held = None; s.asked = false; }
         self.describe(id)
     }
@@ -449,6 +459,7 @@ impl Engine {
                 r["state"] = json!("completed"); r["resolvedAt"] = json!(iso(now_ms())); r["revision"] = json!(r["revision"].as_i64().unwrap_or(1) + 1);
                 self.store.save(Table::Records, &r)?;
             }
+            self.feed_up(&site, now_ms())?;
             self.resolve_key(&format!("monitor:{id}"))?;
         }
         Ok(())

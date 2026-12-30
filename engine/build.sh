@@ -3,6 +3,7 @@
 #   ./build.sh ios     apple/<platform>/ for the iPhone app: the core library without the engine
 #   ./build.sh mac     dist/cstate-monitor-macos: one program for both kinds of Mac
 #   ./build.sh linux   dist/cstate-monitor-linux-{x86_64,aarch64}: programs without other files
+#   ./build.sh cli     dist/cstate-cli.tar.gz: the cstate command from ../../cstate-cli. install.sh installs it with the monitor
 #   ./build.sh sums    dist/SHA256SUMS: install.sh checks a download with it. Put it in the release with the programs
 # Needs rustup. Homebrew keeps it at /opt/homebrew/opt/rustup/bin.
 set -euo pipefail
@@ -38,5 +39,15 @@ linux() {
   local arch
   for arch in x86_64 aarch64; do cp target/$arch-unknown-linux-musl/release/cstate-monitor dist/cstate-monitor-linux-$arch; done
 }
-sums() { cd dist && shasum -a 256 cstate-monitor-* > SHA256SUMS && cat SHA256SUMS }
-case "${1:-}" in ios|mac|linux|sums) $1 ;; *) sed -n '2,7s/^# *//p' "$0"; exit 1 ;; esac
+cli() {
+  local from=../../cstate-cli
+  [[ -d $from/node_modules/commander && -d $from/node_modules/skills ]] || { echo "Run npm install in cstate-cli first."; exit 1 }
+  # One file is for every processor, so no package may have a native part.
+  [[ -z "$(find $from/node_modules -type f -name '*.node' -print -quit)" ]] || { echo "A package of the cstate command has a native file."; exit 1 }
+  mkdir -p dist
+  # Types and source maps are for development. Licenses stay. The two settings keep Mac file attributes out of the archive.
+  COPYFILE_DISABLE=1 tar --no-xattrs --exclude '*.map' --exclude '*.d.ts' --exclude '*.d.mts' --exclude '*.d.cts' --exclude 'node_modules/.bin' --exclude 'node_modules/@types' \
+    -czf dist/cstate-cli.tar.gz -C $from bin lib examples package.json README.md LICENSE node_modules
+}
+sums() { cd dist && shasum -a 256 cstate-monitor-* cstate-cli.tar.gz > SHA256SUMS && cat SHA256SUMS }
+case "${1:-}" in ios|mac|linux|cli|sums) $1 ;; *) sed -n '2,8s/^# *//p' "$0"; exit 1 ;; esac

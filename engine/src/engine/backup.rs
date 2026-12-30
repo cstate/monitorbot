@@ -26,7 +26,7 @@ pub const ROLE: &str = "backup";
 
 /// A computer that this one stands by for.
 #[derive(Serialize, Deserialize, Clone, Default, PartialEq)]
-pub struct Follow { pub name: String, #[serde(default)] kind: String, #[serde(default)] copy: Vec<Copy>, #[serde(default)] channels: Vec<Value>, #[serde(default)] tests: HashMap<String, Test> }
+pub struct Follow { pub name: String, #[serde(default)] kind: String, #[serde(default)] copy: Vec<Copy>, #[serde(default)] channels: Vec<Value>, #[serde(default)] pages: Vec<Value>, #[serde(default)] tests: HashMap<String, Test> }
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 struct Copy { site: Value, paused: bool, down: bool }
 /// Whether this computer reaches the target of a copy. One that never could must not say that the target is down.
@@ -115,8 +115,9 @@ impl Engine {
         // A monitor that is paused does not look again, so what it saw last says nothing about now.
         let offline = self.states().values().any(|s| s.offline && !s.paused);
         let channels = if list.is_empty() { vec![] } else { self.store.all(Table::Channels)? };
+        let pages = self.pages_for_backup(list.iter().map(|c| &c.site))?;
         let standby = match v["for"].as_str() { Some(main) => self.answer_later(&who.id, main, &v["down"])?, None => Value::Null };
-        Ok(json!({ "name": self.options.name, "kind": KIND, "offline": offline, "monitors": list, "channels": channels, "standby": standby }))
+        Ok(json!({ "name": self.options.name, "kind": KIND, "offline": offline, "monitors": list, "channels": channels, "pages": pages, "standby": standby }))
     }
     /// A later backup of the same computer asks what this one does. It also says which incidents it opened.
     fn answer_later(&self, asker: &str, main: &str, down: &Value) -> Result<Value, Refusal> {
@@ -221,6 +222,7 @@ impl Engine {
                 f.kind = v["kind"].as_str().unwrap_or(&f.kind).into();
                 f.copy = serde_json::from_value(v["monitors"].clone()).unwrap_or_default();
                 f.channels = v["channels"].as_array().cloned().unwrap_or_default();
+                f.pages = v["pages"].as_array().cloned().unwrap_or_default();
                 f.tests.retain(|m, _| f.copy.iter().any(|c| original(&c.site) == m));
                 self.rehearse(&mut f).await;
                 // The person can have stopped it while the tests ran.
@@ -306,6 +308,7 @@ impl Engine {
     fn hand_back(&self, id: &str) -> Result<usize, Refusal> {
         let count = { let mut states = self.states(); let all = states.len(); states.retain(|_, s| s.site["standbyOf"]["id"] != id); all - states.len() };
         self.memory().told.retain(|(main, _), _| main != id);
+        self.drop_feeds(id)?;
         self.resolve_key(&format!("away:{id}"))?;
         Ok(count)
     }
@@ -355,6 +358,8 @@ impl Engine {
             f.tests.insert(id.to_owned(), Test { print, at: now, ok, reason });
         }
     }
+    /// The status pages of the main computer that this one can reach.
+    pub(super) fn pages_of(&self, main: &str) -> Vec<Value> { self.follow(main).map(|f| f.pages).unwrap_or_default() }
     /// The channels of the main computer, so its people hear about a problem from the backup.
     pub(super) fn channels_of(&self, main: &str) -> Vec<Value> { self.follow(main).map(|f| f.channels).unwrap_or_default() }
 }

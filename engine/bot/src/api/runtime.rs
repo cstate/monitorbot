@@ -11,7 +11,7 @@ use crate::{
         heartbeats::Heartbeats,
         metrics::MonitorMetrics,
     },
-    monitors,
+    monitors::{self, probe::with_incidents},
     prelude::*,
     response::oncall::OnCall,
     utils::incident_manager::IncidentManager,
@@ -393,6 +393,22 @@ impl MonitorRuntime {
             return Ok(());
         }
         self.oncall.result(monitor, value).await
+    }
+    /// The result of a check that a Mac or another server of the owner runs for this page. Its own channels tell people, so nobody is paged here.
+    pub async fn take_result(&self, input: &V) -> Result<V> {
+        let (answer, publications) = with_incidents(async |manager| {
+            let answer = manager.take_result(input).await?;
+            Ok((answer, manager.take_publications()))
+        }).await?;
+        if publications.len() > 0 {
+            self.store.exclusive(async {
+                for publication in publications.list().iter() {
+                    self.events.enqueue("record.published", &obj! { ..publication, "automated": true }).await?;
+                }
+                self.store.save()
+            }).await?;
+        }
+        Ok(answer)
     }
     /// An MCP server that suddenly gives other tools can be an attack. It still works, so people get an alert and no incident.
     async fn watch_tools(&self, id: &str, site: &V, tools: &V) -> Result<()> {

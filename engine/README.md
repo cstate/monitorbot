@@ -12,8 +12,8 @@ curl -fsSL https://cstate.app/install.sh | sh
 ```
 
 With a code from the app (**Add a server**), put it at the end: `| sh -s -- <code>`. The server then shows up in the app.
-`install.sh` checks the download against `SHA256SUMS` and installs a systemd service with its own user.
-`--uninstall` removes the service and the program. The history and the key of the server stay in `/var/lib/private/cstate-monitor`. An update keeps the options of the service, such as `--public-only`. `service install --reset` removes them.
+`install.sh` checks the download against `SHA256SUMS` and installs a systemd service with its own user. It installs the `cstate` command too.
+`--uninstall` removes the service and both programs. The history and the key of the server stay in `/var/lib/private/cstate-monitor`. An update keeps the options of the service, such as `--public-only`. `service install --reset` removes them.
 
 ## Commands
 
@@ -32,7 +32,7 @@ cstate-monitor service install
 
 - A computer is known by its key: an id of 52 characters. It listens for apps on `127.0.0.1:8972` only, with a token in its folder.
 - Other devices connect with iroh: directly in the same network, directly over the internet, or through a relay that cannot read the traffic.
-- A device gets in with a one-time code (10 minutes) or because an own app allowed it. Roles: `admin`, `editor`, `viewer`, and `backup`, which may only ask what it must take over.
+- A device gets in with a one-time code (10 minutes) or because an own app allowed it. Roles: `admin`, `editor`, `viewer`, `backup`, which may only ask what it must take over, and `browser`, which may only look at monitors and alerts and always has an end time.
 - A device of a teammate has one workspace. It sees and changes nothing outside of it.
 
 ## Control from the phone
@@ -115,6 +115,7 @@ These settings are for the server of a status page (MonitorBot), on Node and in 
 cstate-monitor connect               # the AI apps on this computer
 cstate-monitor connect claude-code   # also codex, opencode, claude, cursor. --dry-run shows the change
 cstate-monitor disconnect claude-code
+cstate-monitor disconnect "Fixer 1"  # an agent that you named. connect "Fixer 1" gives its access back
 ```
 
 `connect` adds `cstate-monitor mcp` to the settings of the app. This MCP server has 26 tools and needs no Node. It can list and change monitors, read incidents, ask you, prepare posts and read your prompts. The `cstate` command has the same tools and four more: skills, and how a project runs.
@@ -154,12 +155,13 @@ The server of a status page has this, on Node and in Rust.
 ./build.sh ios
 ./build.sh mac
 ./build.sh linux
+./build.sh cli
 ./build.sh sums
 ```
 
 - `ios` makes `apple/` for the iPhone project. Without it the app builds, but it has no direct connections.
 - `mac` makes the program that `cstate-macos/build.sh` puts into the app.
-- A release on GitHub needs these files from `dist/`: `cstate-monitor-linux-x86_64`, `cstate-monitor-linux-aarch64`, `cstate-monitor-macos` and `SHA256SUMS`. `install.sh` downloads them from the latest release.
+- A release on GitHub needs these files from `dist/`: `cstate-monitor-linux-x86_64`, `cstate-monitor-linux-aarch64`, `cstate-monitor-macos`, `cstate-cli.tar.gz` and `SHA256SUMS`. `install.sh` downloads them from the latest release.
 
 ## MonitorBot in Rust
 

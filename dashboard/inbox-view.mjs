@@ -19,7 +19,7 @@ export function createInboxView({request,node,table,action,show,can,capabilities
   table('#ask-list',['Ask','From','State','Time',''],rows.map(a=>{
    const from=[a.agent,a.device].filter(Boolean).join(' on ') || '—';
    if(a.state!=='pending')return [titled(a.title,a.detail),from,state(a.state==='approved'?'Approved':a.state==='denied'?'Denied':'Expired',a.state==='approved'?'healthy':a.state==='denied'?'down':''),
-    a.answeredAt?node('span',`${a.answeredBy || 'Someone'} · ${new Date(a.answeredAt).toLocaleString()}${a.note?' · '+a.note:''}`):when(a.expiresAt),''];
+    a.answeredAt?node('span',`${a.answeredBy || 'Someone'}, ${new Date(a.answeredAt).toLocaleString()}${a.note?': '+a.note:''}`):when(a.expiresAt),''];
    const controls=node('div',undefined,{class:'actions'}),reason=node('input',undefined,{type:'text',maxlength:'1000','aria-label':'Reason',placeholder:'Reason (optional)'});
    const answer=decision=>async()=>{await request(`asks/${a.id}/answer`,{method:'POST',body:{decision,...(reason.value.trim()?{note:reason.value.trim()}:{})}});show(decision==='approve'?'Approved.':'Denied.');await asks();};
    controls.append(reason);
@@ -36,7 +36,7 @@ export function createInboxView({request,node,table,action,show,can,capabilities
    if(a.state==='open')controls.append(action('Acknowledge',async()=>{await request(`alerts/${a.id}/acknowledge`,{method:'POST'});show('Acknowledged.');await alerts();}));
    if(a.state!=='resolved')controls.append(action('Resolve',async()=>{await request(`alerts/${a.id}/resolve`,{method:'POST'});show('Resolved.');await alerts();}));
    const current=a.state==='resolved'?state('Resolved','healthy'):a.state==='acknowledged'?state(`Acknowledged${a.acknowledgedBy?' by '+a.acknowledgedBy:''}`):state('Open','down');
-   const sent=node('span');sent.append(when(a.updatedAt));if(a.count>1)sent.append(node('span',` · ${a.count} times`));
+   const sent=node('span');sent.append(when(a.updatedAt));if(a.count>1)sent.append(node('span',`, ${a.count} times`));
    return [titled(a.title,a.message,a.url),levels[a.level] || a.level,a.source || '—',current,sent,can('respond')?controls:''];
   }));
  }

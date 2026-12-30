@@ -54,7 +54,7 @@ impl Engine {
     }
     pub fn act_on_alert(&self, id: &str, action: &str, who: &str) -> Result<Value, Refusal> {
         let mut alert = self.store.one(Table::Alerts, id)?.ok_or_else(|| Refusal(404, "This alert does not exist.".into()))?;
-        if action == "resolve" { return self.close(alert); }
+        if action == "resolve" { alert["resolvedBy"] = json!(who); return self.close(alert); }
         if alert["state"] == "open" {
             alert["state"] = json!("acknowledged"); alert["acknowledgedAt"] = json!(iso(now_ms())); alert["acknowledgedBy"] = json!(who);
             self.store.save(Table::Alerts, &alert)?;
@@ -64,6 +64,16 @@ impl Engine {
     }
     pub fn alerts(&self, open_only: bool, seen: impl Fn(&Value) -> bool) -> Result<Vec<Value>, Refusal> {
         Ok(self.store.all(Table::Alerts)?.iter().filter(|a| seen(a) && (!open_only || a["state"] != "resolved")).map(public).collect())
+    }
+    /// The outages and urgent alerts of the last week that ended by themselves, so a person who looks later still sees them.
+    pub fn ended(&self, seen: impl Fn(&Value) -> bool) -> Result<Vec<Value>, Refusal> {
+        let week = now_ms() - 7 * 86_400_000;
+        let mut list: Vec<Value> = self.store.all(Table::Alerts)?.into_iter().filter(|a| {
+            let level = a["level"].as_str().unwrap_or("normal");
+            seen(a) && a["state"] == "resolved" && a["resolvedBy"].is_null() && a["resolvedMs"].as_i64().unwrap_or(0) > week && level != "quiet" && (!a["monitorId"].is_null() || level != "normal")
+        }).collect();
+        list.sort_by_key(|a| std::cmp::Reverse(a["resolvedMs"].as_i64()));
+        Ok(list.iter().take(20).map(public).collect())
     }
     /// The alerts that need a person now, in the shape of on-call pages.
     pub fn pages(&self, seen: impl Fn(&Value) -> bool) -> Result<Value, Refusal> {
@@ -108,7 +118,8 @@ impl Engine {
         };
         let enabled = input["enabled"].as_bool().or(old["enabled"].as_bool()).unwrap_or(true);
         let mut channel = json!({ "id": id, "name": name, "kind": kind, "enabled": enabled, "config": config, "last": old["last"] });
-        if fresh { self.test(&channel).await.map_err(|e| Refusal(422, format!("{e}. Nothing was saved.")))?; channel["last"] = json!({ "ok": true }); }
+        if fresh { channel["push"] = json!(self.test(&channel).await.map_err(|e| Refusal(422, format!("{e}. Nothing was saved.")))?); channel["last"] = json!({ "ok": true }); }
+        else if !old["push"].is_null() { channel["push"] = old["push"].clone(); }
         self.store.save(Table::Channels, &channel)?;
         Ok(public_channel(&channel))
     }
@@ -116,11 +127,12 @@ impl Engine {
         let mut channel = self.store.one(Table::Channels, id)?.ok_or_else(|| Refusal(404, "This channel does not exist.".into()))?;
         let result = self.test(&channel).await;
         channel["last"] = json!({ "ok": result.is_ok(), "detail": result.as_ref().err() });
+        if let Ok(Some(push)) = result { channel["push"] = json!(push); }
         self.store.save(Table::Channels, &channel)?;
         result.map_err(|e| Refusal(422, format!("{e}.")))?;
         Ok(public_channel(&channel))
     }
-    async fn test(&self, channel: &Value) -> Result<(), String> {
+    async fn test(&self, channel: &Value) -> Result<Option<bool>, String> {
         let now = now_ms();
         send(&self.http, channel, &json!({ "id": "test", "title": "This is a test", "message": format!("{} can reach this channel.", self.options.name), "level": "normal", "state": "open", "createdMs": now, "createdAt": iso(now), "test": true }), "alert.created").await.map_err(|m| m.text)
     }
@@ -170,7 +182,11 @@ impl Engine {
         if s.event == "alert.louder" && alert["state"] != "open" { return self.store.sent(s); }
         if s.event != "alert.resolved" && s.tries > 1 && alert["state"] == "resolved" { return self.store.sent(s); }
         match send(&self.http, &channel, &alert, &s.event).await {
-            Ok(()) => { if s.via.is_empty() && channel["kind"] != "cstate" { self.reached(&s.channel)?; } self.store.sent(s) }
+            Ok(push) => {
+                if s.via.is_empty() && channel["kind"] != "cstate" { self.reached(&s.channel)?; }
+                if s.via.is_empty() && let Some(push) = push { self.pushes(&s.channel, push)?; }
+                self.store.sent(s)
+            }
             Err(Miss { text, again }) => {
                 eprintln!("Channel {}: {text}", s.channel);
                 // A channel that says no three times does not change its mind. One that cannot be reached gets the message later.
@@ -188,19 +204,29 @@ impl Engine {
         self.store.save(Table::Channels, &channel)
     }
 }
+impl Engine {
+    /// cState Cloud took the alert and said whether a phone gets a notification of it. The Mac app uses another way when none does.
+    fn pushes(&self, id: &str, push: bool) -> rusqlite::Result<()> {
+        let Some(mut channel) = self.store.one(Table::Channels, id)? else { return Ok(()) };
+        if channel["push"] == push { return Ok(()); }
+        channel["push"] = json!(push);
+        self.store.save(Table::Channels, &channel)
+    }
+}
 /// The weekly test. It makes no sound where the channel can do that. An error says whether another try can help.
 pub(super) async fn quiet_test(http: &reqwest::Client, channel: &Value, name: &str) -> Result<(), (String, bool)> {
     let alert = json!({ "id": "test", "title": "Weekly test", "message": format!("Alerts from {name} arrive here."), "level": "quiet", "state": "open", "createdMs": now_ms(), "createdAt": iso(now_ms()) });
-    send(http, channel, &alert, "test.quiet").await.map_err(|m| (m.text, !m.again))
+    send(http, channel, &alert, "test.quiet").await.map(|_| ()).map_err(|m| (m.text, !m.again))
 }
-/// Who cState Cloud reached through this key, and when. An error holds the status of the answer.
-pub(super) async fn reach(http: &reqwest::Client, channel: &Value) -> Result<Vec<Value>, Option<u16>> {
+/// Who cState Cloud reached through this key, and when. The second value says whether it can notify a phone now; an older Cloud does not say.
+/// An error holds the status of the answer.
+pub(super) async fn reach(http: &reqwest::Client, channel: &Value) -> Result<(Vec<Value>, Option<bool>), Option<u16>> {
     let answer = http.get(format!("{}/reach", cloud())).bearer_auth(channel["config"]["key"].as_str().unwrap_or("")).header("Accept", "application/json").send().await.map_err(|_| None)?;
     let status = answer.status().as_u16();
     if status != 200 { return Err(Some(status)); }
     let v: Value = serde_json::from_str(&answer.text().await.map_err(|_| None)?).map_err(|_| None)?;
     let ms = |t: &Value| t.as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map(|t| t.timestamp_millis());
-    Ok(v["people"].as_array().into_iter().flatten().map(|p| json!({ "name": p["name"], "signedOut": p["signed_out"], "reachedMs": ms(&p["reached_at"]) })).collect())
+    Ok((v["people"].as_array().into_iter().flatten().map(|p| json!({ "name": p["name"], "signedOut": p["signed_out"], "reachedMs": ms(&p["reached_at"]) })).collect(), v["push"].as_bool()))
 }
 pub(super) async fn alive(http: &reqwest::Client, channel: &Value, name: &str) -> Result<(), String> {
     let answer = http.post(format!("{}/alive", cloud())).bearer_auth(channel["config"]["key"].as_str().unwrap_or("")).header("Accept", "application/json").header("Content-Type", "application/json")
@@ -235,6 +261,8 @@ fn public_channel(channel: &Value) -> Value {
     let mut c = json!({ "id": channel["id"], "kind": channel["kind"], "name": channel["name"], "enabled": channel["enabled"], "events": ["checks"], "hint": hint });
     if channel["last"].is_object() { c["last"] = channel["last"].clone(); }
     c["reachedAt"] = channel["provenMs"].as_i64().map(iso).into();
+    // Whether cState Cloud can notify a phone now. Null: it did not say.
+    if channel["kind"] == "cstate" { c["push"] = channel["push"].clone(); }
     if let Some(people) = channel["people"].as_array() { c["people"] = people.iter().map(|p| json!({ "name": p["name"], "signedOut": p["signedOut"], "reachedAt": p["reachedMs"].as_i64().map(iso) })).collect(); }
     c
 }
@@ -259,7 +287,8 @@ fn ago(ms: i64) -> String {
     match minutes { 0 => "less than a minute".into(), 1 => "1 minute".into(), 2..=119 => format!("{minutes} minutes"), 120..=2879 => format!("{} hours", minutes / 60), _ => format!("{} days", minutes / 1440) }
 }
 
-async fn send(http: &reqwest::Client, channel: &Value, alert: &Value, event: &str) -> Result<(), Miss> {
+/// `Some(false)`: cState Cloud keeps the alert in the Inbox, but no phone gets a notification.
+async fn send(http: &reqwest::Client, channel: &Value, alert: &Value, event: &str) -> Result<Option<bool>, Miss> {
     let kind = channel["kind"].as_str().unwrap_or("");
     let config = &channel["config"];
     let title = alert["title"].as_str().unwrap_or("");
@@ -277,9 +306,9 @@ async fn send(http: &reqwest::Client, channel: &Value, alert: &Value, event: &st
     let url = config["url"].as_str().unwrap_or("").to_owned();
     let request = match kind {
         // The person already reacted, so the phones stay quiet.
-        "cstate" if event == "alert.acknowledged" => return Ok(()),
+        "cstate" if event == "alert.acknowledged" => return Ok(None),
         // A chat got the message at the start. Only what can ring hears it again.
-        kind if event == "alert.louder" && !["cstate", "ntfy", "webhook"].contains(&kind) => return Ok(()),
+        kind if event == "alert.louder" && !["cstate", "ntfy", "webhook"].contains(&kind) => return Ok(None),
         "cstate" => {
             let base = cloud();
             let message: Option<String> = Some(body.chars().take(2000).collect()).filter(|m: &String| !m.is_empty());
@@ -310,5 +339,9 @@ async fn send(http: &reqwest::Client, channel: &Value, alert: &Value, event: &st
     };
     let answer = request.header("Content-Type", "application/json").send().await.map_err(|e| Miss::from(if e.is_timeout() { "The channel did not answer in time" } else { "The channel cannot be reached" }))?;
     let status = answer.status().as_u16();
-    if answer.status().is_success() { Ok(()) } else { Err(Miss { text: format!("The channel answered with status {status}"), again: status >= 500 || [408, 425, 429].contains(&status) }) }
+    if answer.status().is_success() {
+        if kind != "cstate" { return Ok(None); }
+        return Ok(answer.text().await.ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["push"].as_bool()));
+    }
+    Err(Miss { text: format!("The channel answered with status {status}"), again: status >= 500 || [408, 425, 429].contains(&status) })
 }

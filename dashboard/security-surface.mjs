@@ -45,8 +45,8 @@ export function createView(ctx){
   }
   const badge=!d.verified?Badge({value:'warning',text:'Not verified'}):!d.active?Badge({value:'neutral',text:'Paused'}):Badge({value:'healthy',text:'Watched'});
   return Row(h('div',{class:'sec-item'},h('span',{class:'sec-f-main'},h('span',{class:'sec-item-title'},h('span',{class:'sec-f-title'},d.name),badge),
-   h('span',{class:'sec-f-meta'},plural(d.hosts,'host'),` · ${plural(d.open,'open finding')}`,d.last_scan_at?[' · checked ',ageEl(d.last_scan_at)]:' · not checked yet'),
-   scan?h('span',{class:'sec-f-meta sec-now',role:'status'},scan.step||'Checking',scan.total?` · ${scan.done||0} of ${scan.total}`:''):null,
+   h('span',{class:'sec-f-meta'},plural(d.hosts,'host'),`, ${plural(d.open,'open finding')}`,d.last_scan_at?[', checked ',ageEl(d.last_scan_at)]:', not checked yet'),
+   scan?h('span',{class:'sec-f-meta sec-now',role:'status'},scan.step||'Checking',scan.total?`, ${scan.done||0} of ${scan.total}`:''):null,
    !d.verified?h('span',{class:'sec-f-meta sec-now'},'cState sends no request to the hosts until the domain is verified.'):null,d.error?h('span',{class:'sec-f-meta sec-now'},d.error):null),
    h('div',{class:'sec-item-act actions'},...act)));
  }
@@ -90,7 +90,7 @@ export function createView(ctx){
   if(x.ignored)marks.append(Badge({value:'neutral',quiet:true,text:'Ignored'}));
   if(x.public===true)marks.append(Badge({value:'neutral',quiet:true,text:'Meant to be public'}));
   return Row(h('button',{type:'button',class:'sec-finding sec-response ui-reset','data-key':x.name,'aria-haspopup':'dialog',on:{click:()=>open(x.name)}},Badge({value:HOST[x.state]?.[0]||'neutral',text:HOST[x.state]?.[1]||x.state}),
-   h('span',{class:'sec-f-main'},h('span',{class:'sec-f-title'},x.name),h('span',{class:'sec-f-meta'},[x.product,x.http?.title,x.http?.status?`answers ${x.http.status}`:null,x.behind?`behind ${x.behind}`:null].filter(Boolean).join(' · ')||x.addresses?.join(', ')||x.cname||'No address'),marks),h('span',{class:'sec-f-age'},ageEl(x.last_seen))));
+   h('span',{class:'sec-f-main'},h('span',{class:'sec-f-title'},x.name),h('span',{class:'sec-f-meta'},[x.product,x.http?.title,x.http?.status?`answers ${x.http.status}`:null,x.behind?`behind ${x.behind}`:null].filter(Boolean).join(', ')||x.addresses?.join(', ')||x.cname||'No address'),marks),h('span',{class:'sec-f-age'},ageEl(x.last_seen))));
  }
  async function open(name){
   sheet||=Sheet({className:'sec-host-sheet',onClose:()=>{const name=currentHost;currentHost=null;refocus(name);}});
@@ -154,7 +154,7 @@ export function createView(ctx){
   const TYPE={supplier:'Supplier',software:'Runs on',package:'Package'};
   return h('ul',{class:'sec-list'},...news.map(n=>{
    const marks=h('span',{class:'sec-f-marks'});if(n.exploited)marks.append(Badge({value:'danger',text:'Attackers use it'}));if(n.breach)marks.append(Badge({value:'warning',text:'Reports a breach'}));
-   return Row(h('div',{class:'sec-item sec-news'},h('span',{class:'sec-f-main'},outLink(n.url,n.title),h('span',{class:'sec-f-meta'},[n.source,...(n.matches||[]).map(m=>`${TYPE[m.type]||'Names'} ${m.name}${m.where?.length?` (${m.where.slice(0,4).join(', ')})`:''}`)].join(' · ')),marks),h('span',{class:'sec-f-age'},ageEl(n.at))));
+   return Row(h('div',{class:'sec-item sec-news'},h('span',{class:'sec-f-main'},outLink(n.url,n.title),h('span',{class:'sec-f-meta'},[n.source,...(n.matches||[]).map(m=>`${TYPE[m.type]||'Names'} ${m.name}${m.where?.length?` (${m.where.slice(0,4).join(', ')})`:''}`)].join(', ')),marks),h('span',{class:'sec-f-age'},ageEl(n.at))));
   }));
  }
  const PARTS={domains:domainsPart,hosts:hostsPart,findings:findingsPart,suppliers:suppliersPart,news:newsPart};

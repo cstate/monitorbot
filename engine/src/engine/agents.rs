@@ -49,7 +49,7 @@ impl Engine {
         let known = self.store.agents()?.into_iter().find(|a| a.name.to_lowercase() == name.to_lowercase());
         let agent = match known {
             Some(a) if a.ended.is_none() => a,
-            Some(a) if input["again"] != true => return Err(Refusal(403, format!("The access of {} ended. Connect it again in cState, or with: cstate connect", a.name))),
+            Some(a) if input["again"] != true => return Err(Refusal(403, format!("The access of {} ended. Connect it again in cState, or with: cstate connect \"{}\"", a.name, a.name))),
             // A new id gives a new token, so the old one stays dead.
             old => {
                 if let Some(old) = old { self.store.delete_agent(&old.id)?; }
@@ -209,7 +209,7 @@ struct Held { title: String, detail: String, action: Value }
 fn gone() -> Refusal { Refusal(404, "This does not exist.".into()) }
 fn kind(record: &Value) -> &str { record["kind"].as_str().filter(|k| !k.is_empty()).unwrap_or("incident") }
 /// The fields whose old value an agent may read. The list of monitors and the incidents show them too.
-const OPEN: [&str; 29] = ["name", "url", "host", "type", "interval", "timeout", "period", "grace", "failAfter", "ringAfter", "project", "dependsOn", "showOnPage", "pagesOnCall", "title", "kind", "state", "severity", "affected", "summary", "body", "pin", "date", "works", "broken", "workaround", "nextUpdate", "scheduledStart", "scheduledEnd"];
+const OPEN: [&str; 30] = ["name", "url", "host", "type", "interval", "timeout", "period", "grace", "failAfter", "ringAfter", "project", "dependsOn", "showOnPage", "pages", "pagesOnCall", "title", "kind", "state", "severity", "affected", "summary", "body", "pin", "date", "works", "broken", "workaround", "nextUpdate", "scheduledStart", "scheduledEnd"];
 /// One line for each field that changes, with the value of before.
 fn lines(new: &Value, old: &Value, skip: &[&str]) -> String {
     let text = |v: &Value| match v { Value::String(s) => s.clone(), Value::Null => "nothing".into(), Value::Array(a) if a.iter().all(Value::is_string) => a.iter().filter_map(|i| i.as_str()).collect::<Vec<_>>().join(", "), v => v.to_string() };

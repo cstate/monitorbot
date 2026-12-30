@@ -21,7 +21,9 @@ export function createView(ctx){
  const top=slot('div'),first=slot('div'),bare=slot('div'),reach=h('div',{}),list=h('div',{}),about=slot('div'),live=h('p',{class:'ui-sr',role:'status'});let lanes=null,threats=null;
  // The address holds the filter and the open threat, so a colleague can open the same place.
  const link=()=>{const url=new URL(location.href);url.searchParams.delete('threat');url.searchParams.delete('threats');if(state.tab==='threats'){url.searchParams.set('threats',filter);if(current)url.searchParams.set('threat',current);}history.replaceState(null,'',url);};
- const load=async()=>{data=await api('/threats');return data;};
+ const load=async()=>{data=named(await api('/threats'));return data;};
+ // The server names a port "web-1 · PostgreSQL 5432". People read "PostgreSQL 5432 on web-1".
+ const named=next=>{for(const rows of Object.values(next?.reach||{}))if(Array.isArray(rows))for(const row of rows){const parts=row.type==='port'?row.name.split(' \u00b7 '):[];if(parts.length===2){row.name=`${parts[1]} on ${parts[0]}`;row.on_server=true;}}return next;};
  async function render(alive){
   await load();if(!alive())return null;
   root=h('div',{class:'sec-threats'},live,top,first,bare,reach,list,about);lanes=null;threats=null;reach.replaceChildren();draw();link();
@@ -42,7 +44,7 @@ export function createView(ctx){
  }
  // A change plays in the order it happened: the row gets its tick, it leaves, and the lanes move the thing to its new place.
  async function play(next){
-  const old=data;data=next;if(!root?.isConnected)return;
+  const old=data;data=named(next);if(!root?.isConnected)return;
   const gone=old&&!document.hidden?old.first.filter(row=>!next.first.some(other=>other.id===row.id)&&(row.kind==='question'?next.questions.some(q=>q.id===row.question&&q.answer):row.kind==='hole'?next.holes<old.holes:next.holes<=old.holes&&next.first.length<old.first.length)).map(row=>first.querySelector(`[data-task="${CSS.escape(row.id)}"]`)).filter(Boolean):[];
   if(gone.length){
    for(const row of gone){const marker=row.querySelector('.ui-step-marker');row.dataset.state='done';marker.replaceChildren(icon('check'));marker.classList.add('is-new');}
@@ -73,7 +75,7 @@ export function createView(ctx){
 
  /* ================= Do first ================= */
  function firstPart(rows,leads){
-  const alarm=data.alarm&&h('div',{class:'sec-warn sec-alarm'},icon('shield-warning'),h('p',{},h('strong',{},data.alarm.title),data.alarm.place&&!data.alarm.title.includes(data.alarm.place)?` · ${data.alarm.place}`:'','. Look at this before anything else.'),
+  const alarm=data.alarm&&h('div',{class:'sec-warn sec-alarm'},icon('shield-warning'),h('p',{},h('strong',{},data.alarm.title),data.alarm.place&&!data.alarm.title.includes(data.alarm.place)?` on ${data.alarm.place}`:'','. Look at this before anything else.'),
    Button({label:data.alarm.response_id?'Open the response':'Open the finding',variant:'primary',onClick:()=>data.alarm.response_id?ctx.goTab('responses',{open:data.alarm.response_id}):ctx.openFinding(data.alarm.finding)}));
   const calm=data.holes||!leads?null:data.clear===null?factRow('hourglass-medium','The first check is not done yet','Holes show here as soon as cState finds one.'):data.clear?factRow('check','No open holes in the last check','A new one shows here first.',{tone:'good'}):
    factRow('info','No hole to close first','Other findings are still open.',{button:Button({label:'View findings',onClick:()=>ctx.goTab('findings')})});
@@ -136,7 +138,7 @@ export function createView(ctx){
   if(row.type==='device'&&admin())items.push({label:'Change',icon:'pencil-simple',onClick:()=>editDevice(row)},{label:'Remove',icon:'trash',tone:'danger',onClick:()=>removeDevice(row)});
   if(show&&row.type!=='device')items.push({label:'Open details',icon:'caret-right',onClick:show});
   return h('li',{class:'ui-lane-row','data-key':key},
-   h('div',{class:'ui-lane-main'},h('span',{class:'ui-lane-line'},show?h('button',{type:'button',class:'ui-lane-name ui-reset',on:{click:show}},row.name):h('span',{class:'ui-lane-name'},row.name)),h('span',{class:'ui-lane-note'},row.warn?`${SEVERITY_NAME[row.warn]} · `:null,row.stale?'Online for 90 days. Still needed?':row.note,row.type==='gone'?[' since ',longDate(row.checked_at)]:null)),
+   h('div',{class:'ui-lane-main'},h('span',{class:'ui-lane-line'},show?h('button',{type:'button',class:'ui-lane-name ui-reset',on:{click:show}},row.name):h('span',{class:'ui-lane-name'},row.name)),h('span',{class:'ui-lane-note'},row.warn?`${SEVERITY_NAME[row.warn]}. `:null,row.stale?'Online for 90 days. Still needed?':row.note,row.type==='gone'?[' since ',longDate(row.checked_at)]:null)),
    row.warn?h('span',{class:'sec-lane-warn','data-sev':row.warn,'aria-hidden':'true'},icon(SEVERITY_ICON[row.warn])):h('span',{}),items.length?MenuButton({items,ariaLabel:`Actions for ${row.name}`}):h('span',{}));
  }
  async function host(row,body,text){try{await api('/hosts/'+encode(row.id),{method:'PATCH',body});toast({text});await after();}catch(error){say(error);}}
@@ -146,7 +148,7 @@ export function createView(ctx){
 
  /* ================= Who needs this online? ================= */
  async function who(row){
-  await sheet?.close();const f=form(),name=row.name,question=row.type==='port'?`Who needs ${name.split(' · ')[1]} on ${name.split(' · ')[0]}?`:`Who needs ${name} online?`;sheetHead(f,question);f.swap(Skeleton({rows:3}));f.open();
+  await sheet?.close();const f=form(),name=row.name,question=row.on_server?`Who needs ${name}?`:`Who needs ${name} online?`;sheetHead(f,question);f.swap(Skeleton({rows:3}));f.open();
   let gate=null,server=null;
   try{if(row.type==='host')gate=await api(`/hosts/${encode(row.id)}/gate`);else server=(await api('/servers/'+encode(row.server_id))).server;}catch(error){f.swap(failed('This did not load.',error,()=>who(row)));return;}
   const body=slot('div'),status=Status();let pick=gate?.can||gate?.up?'us':'nobody',until='open';
@@ -219,8 +221,8 @@ export function createView(ctx){
   const out=[t.line];
   if(t.state==='accepted'&&t.until)out.push(` until ${longDate(t.until)}`);
   if(t.state==='done'&&t.said_at)out.push(`, ${longDate(t.said_at)}`);
-  if(!short&&['clear','yours'].includes(t.state)&&t.checked_at)out.push(t.state==='clear'?', checked ':' · checked ',ageEl(t.checked_at));
-  if(t.missed)out.push(` · ${t.missed} not reached`);
+  if(!short&&['clear','yours'].includes(t.state)&&t.checked_at)out.push(', checked ',ageEl(t.checked_at));
+  if(t.missed)out.push(`, ${t.missed} not reached`);
   return out;
  }
  function threatRow(t){

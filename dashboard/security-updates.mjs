@@ -54,11 +54,11 @@ export function createView(ctx){
    if(u.state==='held')act=ConfirmAction({label:'Update anyway',icon:'arrow-right',variant:'secondary',message:`Update ${u.package} to ${u.to}? Read the warnings on this row first.`,confirmLabel:'Update anyway',keepLabel:'Leave it',onConfirm:go});
   }
   return Row(h('div',{class:'sec-item'},h('span',{class:'sec-f-main'},h('span',{class:'sec-f-title'},mono(u.package),' ',mono(u.from),u.to?[' → ',mono(u.to)]:''),
-   h('span',{class:'sec-f-meta'},[u.repo_name||u.repo_id,u.ecosystem,u.direct?'direct':'indirect'].filter(Boolean).join(' · '),u.file?[' · ',mono(u.file)]:''),note&&h('span',{class:'sec-f-meta sec-now'},note),marks),act&&h('div',{class:'sec-item-act'},act)));
+   h('span',{class:'sec-f-meta'},[u.repo_name||u.repo_id,u.ecosystem,u.direct?'direct':'indirect'].filter(Boolean).join(', '),u.file?[', ',mono(u.file)]:''),note&&h('span',{class:'sec-f-meta sec-now'},note),marks),act&&h('div',{class:'sec-item-act'},act)));
  }
 
  /* ----- What cState may do without a person ----- */
- function summary(a){return a?.enabled?`On · ${LEVEL[a.level]?.toLowerCase()||a.level} · after ${plural(a.wait_days,'day')}`:'Off';}
+ function summary(a){return a?.enabled?`On, ${LEVEL[a.level]?.toLowerCase()||a.level}, after ${plural(a.wait_days,'day')}`:'Off';}
  function settings(r){
   const a={enabled:false,level:'minor',wait_days:7,deliver:'push',monitors:[],...r.autopilot},status=Status(),may=admin();
   const save=async patch=>{
